@@ -1,0 +1,32 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Snapshots and golden files are only compared here, never written.
+  INSTA_UPDATE: "no"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: devenv
+      - name: Install devenv
+        run: nix profile add nixpkgs#devenv
+      # The tools, both wt versions included, are the ones in devenv.nix.
+      - name: Formatting
+        run: devenv shell -- cargo fmt --check
+      - name: Clippy
+        run: devenv shell -- cargo clippy --locked --all-targets -- -D warnings
+      - name: Suite on the newest tested wt
+        run: devenv shell -- cargo test --locked
+      - name: Suite on the oldest supported wt
+        run: devenv shell -- test-oldest-wt --locked

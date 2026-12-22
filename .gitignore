@@ -1,0 +1,13 @@
+/target
+
+# insta: snapshots waiting for review
+*.snap.new
+*.pending-snap
+
+# devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv

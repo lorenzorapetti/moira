@@ -1,0 +1,147 @@
+//! What every command has in common: the error shape and the exit codes.
+
+use std::fmt::Write;
+
+use serde_json::json;
+
+use crate::sandbox::Sandbox;
+
+#[test]
+fn a_failure_exits_1_with_its_kind() {
+    let sandbox = Sandbox::without_wt();
+    let message = "can't run `wt`: is worktrunk installed and on PATH?";
+
+    let run = sandbox.moira(&["version", "--json"]);
+    assert_eq!(
+        run.json(),
+        json!({"error": {"kind": "wt_failed", "message": message}})
+    );
+    assert_eq!(run.stderr, "");
+    assert_eq!(run.code, Some(1));
+
+    let run = sandbox.moira(&["version"]);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, format!("error: {message}\n"));
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn a_wt_without_a_readable_version_is_a_failure() {
+    let run = Sandbox::with_stub_wt("next").moira(&["version", "--json"]);
+
+    assert_eq!(
+        run.json(),
+        json!({"error": {
+            "kind": "wt_failed",
+            "message": "can't read a version in the output of `wt --version`: wt next",
+        }})
+    );
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn a_failing_wt_is_a_failure_with_its_own_message() {
+    let run = Sandbox::with_stub_wt("broken").moira(&["version", "--json"]);
+
+    assert_eq!(
+        run.json(),
+        json!({"error": {
+            "kind": "wt_failed",
+            "message": "`wt --version` failed: wt: broken install",
+        }})
+    );
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn output_that_cannot_be_written_exits_1() {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Sandbox::with_stub_wt("0.84.0")
+        .command(env!("CARGO_BIN_EXE_moira"))
+        .arg("version")
+        .stdout(full)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("error: can't write to stdout: "),
+        "{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn wrong_usage_exits_2() {
+    let sandbox = Sandbox::new();
+    for (args, message) in [
+        (&["frobnicate"][..], "unrecognized subcommand 'frobnicate'"),
+        (
+            &["version", "--frobnicate"],
+            "unexpected argument '--frobnicate' found",
+        ),
+    ] {
+        let run = sandbox.moira(args);
+        assert_eq!(run.stdout, "");
+        assert!(
+            run.stderr.starts_with(&format!("error: {message}\n")),
+            "{run:?}"
+        );
+        assert_eq!(run.code, Some(2));
+
+        let run = sandbox.moira(&[args, &["--json"]].concat());
+        assert_eq!(
+            run.json(),
+            json!({"error": {"kind": "usage", "message": message}})
+        );
+        assert_eq!(run.stderr, "");
+        assert_eq!(run.code, Some(2));
+    }
+}
+
+#[test]
+fn a_missing_command_exits_2() {
+    let sandbox = Sandbox::new();
+
+    let run = sandbox.moira(&[]);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("Usage: moira"), "{run:?}");
+    assert_eq!(run.code, Some(2));
+
+    let run = sandbox.moira(&["--json"]);
+    assert_eq!(run.json()["error"]["kind"], "usage");
+    assert_eq!(run.code, Some(2));
+}
+
+/// The golden file of commands, flags and exit codes. Update it on purpose, by
+/// running the test with `INSTA_UPDATE=always` and reviewing the diff.
+#[test]
+fn the_commands_flags_and_exit_codes_match_the_golden_file() {
+    let mut golden = String::new();
+    describe(&Sandbox::new(), &[], &mut golden);
+    insta::assert_snapshot!("commands", golden);
+}
+
+/// Adds the help of the command at `path` and of every command below it.
+fn describe(sandbox: &Sandbox, path: &[&str], golden: &mut String) {
+    let run = sandbox.moira(&[path, &["--help"]].concat());
+    assert_eq!(run.code, Some(0), "{run:?}");
+    writeln!(golden, "$ {}\n", [&["moira"], path].concat().join(" ")).unwrap();
+    writeln!(golden, "{}", run.stdout).unwrap();
+
+    let commands = run
+        .stdout
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        // Longer descriptions wrap onto lines with a deeper indent.
+        .filter(|line| !line.starts_with("   "))
+        .filter_map(|line| line.split_whitespace().next());
+    for command in commands {
+        describe(sandbox, &[path, &[command]].concat(), golden);
+    }
+}
