@@ -4,6 +4,7 @@ mod automatic;
 mod config;
 mod contract;
 mod daemon;
+mod daemon_refresh;
 mod forge;
 mod github;
 mod hand_off;

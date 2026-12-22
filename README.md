@@ -153,7 +153,7 @@ start_on_open = false       # only `moira start` Starts an Issue
 
 ## Automatic refreshes
 
-After it has answered, `moira list` starts a refresh in the background of what was fetched over 60 s ago. To change that:
+After it has answered, `moira list` starts a refresh in the background of what was fetched over 60 s ago. While a Rex app is connected, `moira daemon` also refreshes what is over 5 min old, or over the interval if that is longer. To change that:
 
 ```toml
 [refresh]
@@ -164,7 +164,7 @@ If a source fails, its old data stays, and automatic refreshes leave it alone fo
 
 - **Too many requests:** for as long as it says. This holds for `moira refresh`, `moira start` and opening an Issue too.
 - **Unreachable:** for 1, 2, 4 and 8 minutes, and then 10 each time.
-- **Token rejected:** until `moira refresh` works.
+- **Token rejected:** until `moira refresh` works. `moira daemon` tries it once more when it starts.
 - **Under 10% left of the hourly budget** of GitHub or Linear, which you share with tools such as `gh`: until it starts again.
 
 ## PRs

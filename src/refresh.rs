@@ -5,7 +5,7 @@ mod prs;
 mod turn;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 
 use serde::Serialize;
@@ -37,6 +37,9 @@ pub struct Refreshed {
     pub error: Option<Error>,
     /// The Issues that weren't found.
     pub warnings: Vec<String>,
+    /// There is no token to ask it with.
+    #[serde(skip)]
+    pub lacks_token: bool,
 }
 
 /// What to fetch for one Project.
@@ -49,10 +52,11 @@ struct Wanted<'a> {
 
 /// What the refreshes of all sources share.
 struct Context<'a> {
-    trigger: Trigger,
+    trigger: Trigger<'a>,
     config: &'a Config,
     store: &'a Store,
-    wt: Result<Wt, Error>,
+    /// Found only once a source is due.
+    wt: LazyLock<Result<Wt, Error>>,
     /// The Projects whose `wt` failure was reported already.
     warned: Mutex<BTreeSet<String>>,
 }
@@ -74,8 +78,8 @@ impl Context<'_> {
 }
 
 /// Fetches from the sources of the Project asked for, or of all of them. It never
-/// writes the state. An automatic refresh leaves out the sources it had nothing
-/// to do for.
+/// writes the state. An automatic refresh, also one of the daemon, leaves out the
+/// sources it had nothing to do for.
 pub fn refresh(
     config: &Config,
     project: Option<&str>,
@@ -102,7 +106,7 @@ pub fn refresh(
         trigger,
         config,
         store: &store,
-        wt: Wt::find(),
+        wt: LazyLock::new(Wt::find),
         warned: Mutex::default(),
     };
     thread::scope(|scope| {
@@ -169,7 +173,11 @@ fn refresh_tracker(
         kind,
         error,
         warnings,
+        lacks_token: false,
     };
+    if context.trigger.leaves_out(source.name.as_str(), kind) {
+        return Ok(None);
+    }
     let file = TrackerFile::of(&source);
     let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
         Ok(Some(turn)) => turn,
@@ -182,6 +190,14 @@ fn refresh_tracker(
     turn.choose(&mut projects, |(path, tracker)| last(path, tracker));
     if projects.is_empty() {
         return Ok(None);
+    }
+    if !context.trigger.saves_missing_token()
+        && let Err(reason) = source.account.token()
+    {
+        return Ok(Some(Refreshed {
+            lacks_token: true,
+            ..report(Some(Error::new(Kind::Auth, reason)), Vec::new())
+        }));
     }
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.

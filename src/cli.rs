@@ -11,7 +11,6 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::cache::SourceKind;
 use crate::clock;
 use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
@@ -509,7 +508,7 @@ fn print_listed(Listed { projects, sources }: &Listed) {
         low_budget_left,
     } in sources
     {
-        let name = describe_source(name, *kind);
+        let name = kind.describe(name);
         match age {
             Some(age) => {
                 let age = describe_age(*age);
@@ -536,11 +535,6 @@ fn print_listed(Listed { projects, sources }: &Listed) {
             eprintln!("warning: {name}: {}", error.message);
         }
     }
-}
-
-/// A network source, by the name of its account or its host, and its kind.
-fn describe_source(name: &str, kind: SourceKind) -> String {
-    format!("{name} ({})", kind.name())
 }
 
 fn describe_age(seconds: u64) -> String {
@@ -576,7 +570,7 @@ fn refresh(
         print(&"No Project has a Tracker or a Forge moira can read.");
     }
     for source in &sources {
-        let name = describe_source(&source.name, source.kind);
+        let name = source.kind.describe(&source.name);
         match &source.error {
             Some(error) => eprintln!("error: {name}: {}", error.message),
             None => print(&format_args!("{name}  refreshed")),

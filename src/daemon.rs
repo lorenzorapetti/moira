@@ -1,5 +1,8 @@
 //! The daemon: one process that follows Rex for as long as it runs, records the Tabs
-//! the user creates, and remembers which were used last. Its output is its log.
+//! the user creates, remembers which were used last, and refreshes what is old while
+//! an app is connected. Its output is its log.
+
+mod refresher;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, TryLockError};
@@ -13,12 +16,13 @@ use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::cache;
+use crate::daemon::refresher::Refresher;
 use crate::error::{Error, Kind};
 use crate::lock;
 use crate::parallel;
 use crate::project;
 use crate::records::{self, NewTab};
-use crate::rex::{self, Created, Event, Events, Window};
+use crate::rex::{self, Client, Created, Event, Events, Window};
 use crate::state::{State, Store};
 use crate::xdg;
 
@@ -61,7 +65,10 @@ pub fn run() -> Result<AlreadyRunning, Error> {
             Event::Activated(window) => used.add(window),
             // It can have ended a `rex` too, and that is no failure.
             Event::Signal(signal) => end = Ok(signal),
-            Event::Created(_) => {}
+            Event::Created(_)
+            | Event::AppJoined(_)
+            | Event::ConnectionChanged { .. }
+            | Event::ClientLeft(_) => {}
         }
     }
     used.finish();
@@ -98,12 +105,19 @@ fn ignored_signals() -> Option<u64> {
 /// Handles the events until something fails, or returns the signal that asks the
 /// daemon to end.
 fn follow(events: &mut Events, watch: &mut Watch, used: &mut UsedWindows) -> Result<i32, Error> {
+    let mut apps = Apps::find()?;
     watch.check(None)?;
+    let mut checked_at = Instant::now();
     loop {
         watch.record()?;
         used.save_if_due();
+        // Other events don't put it off.
+        if checked_at.elapsed() >= STATE_CHECK {
+            watch.store.read()?;
+            checked_at = Instant::now();
+        }
         let timeout = if watch.waiting.is_empty() {
-            STATE_CHECK
+            STATE_CHECK.saturating_sub(checked_at.elapsed())
         } else {
             RETRY
         };
@@ -111,8 +125,69 @@ fn follow(events: &mut Events, watch: &mut Watch, used: &mut UsedWindows) -> Res
         match events.next(timeout)? {
             Some(Event::Created(created)) => watch.check(Some(&created))?,
             Some(Event::Activated(window)) => used.add(window),
+            Some(Event::AppJoined(app)) => apps.join(&app),
+            Some(Event::ConnectionChanged {
+                client,
+                is_connected,
+            }) => apps.change(&client, is_connected),
+            Some(Event::ClientLeft(client)) => apps.leave(&client),
             Some(Event::Signal(signal)) => return Ok(signal),
-            None => drop(watch.store.read()?),
+            None => {}
+        }
+    }
+}
+
+/// The apps that are clients of Rex. Without one that is connected, nobody can see
+/// what is refreshed.
+struct Apps {
+    /// Whether each has a connection now, by its ID.
+    connected: HashMap<String, bool>,
+    refresher: Refresher,
+}
+
+impl Apps {
+    fn find() -> Result<Self, Error> {
+        let mut apps = Self {
+            connected: HashMap::new(),
+            refresher: Refresher::start(),
+        };
+        for app in rex::apps()? {
+            apps.join(&app);
+        }
+        Ok(apps)
+    }
+
+    fn join(&mut self, app: &Client) {
+        self.update(|connected| {
+            connected.insert(app.id.clone(), app.is_connected());
+        });
+    }
+
+    /// Rex doesn't say what kind of client it is, so only known apps count.
+    fn change(&mut self, client: &str, is_connected: bool) {
+        self.update(|connected| {
+            if let Some(known) = connected.get_mut(client) {
+                *known = is_connected;
+            }
+        });
+    }
+
+    fn leave(&mut self, client: &str) {
+        self.update(|connected| {
+            connected.remove(client);
+        });
+    }
+
+    /// Applies a change, and tells the refresher if it matters.
+    fn update(&mut self, change: impl FnOnce(&mut HashMap<String, bool>)) {
+        let count = |connected: &HashMap<String, bool>| {
+            connected.values().filter(|connected| **connected).count()
+        };
+        let before = count(&self.connected);
+        change(&mut self.connected);
+        let now = count(&self.connected);
+        if now != before {
+            self.refresher.set_app_connected(now > 0);
         }
     }
 }

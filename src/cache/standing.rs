@@ -17,9 +17,9 @@ const LONGEST: Time = 10 * MINUTE;
 pub struct Standing {
     /// Why the source can't be asked for a while.
     trouble: Option<Trouble>,
-    /// Only the user can tell when it is worth trying again. A source that couldn't
-    /// be reached since then says nothing about it.
-    token_rejected: bool,
+    /// When it last rejected the token. Only the user can tell when it is worth trying
+    /// again. A source that couldn't be reached since then says nothing about it.
+    token_rejected_at: Option<Time>,
     /// While little is left of an hourly budget.
     low_budget: Option<Wait>,
 }
@@ -94,10 +94,10 @@ impl Standing {
                 })
             }
         });
-        let token_rejected = match failure {
-            Some(error) if error.kind == Kind::Auth => true,
-            Some(_) => self.token_rejected && !outcome.has_answered,
-            None => false,
+        let token_rejected_at = match failure {
+            Some(error) if error.kind == Kind::Auth => Some(now),
+            Some(_) => self.token_rejected_at.filter(|_| !outcome.has_answered),
+            None => None,
         };
         let low_budget = match &outcome.budget {
             Some(budget) => budget.low_until.map(|until| Wait { since: now, until }),
@@ -105,7 +105,7 @@ impl Standing {
         };
         let mut next = Self {
             trouble,
-            token_rejected,
+            token_rejected_at,
             low_budget,
         };
         if self.rate_limit_left(now) > next.rate_limit_left(now) {
@@ -137,7 +137,22 @@ impl Standing {
     /// Whether an automatic refresh should fetch a Project whose last refresh was
     /// this one, if any. `max_age` is how old what it fetched may be.
     pub fn is_due(&self, last: Option<&LastRefresh>, max_age: Time, now: Time) -> bool {
-        if self.token_rejected || self.low_budget_left(now).is_some() {
+        self.is_due_since(0, last, max_age, now)
+    }
+
+    /// The same for a process that runs since `started` and gives a token that was
+    /// rejected before that one more try.
+    pub fn is_due_since(
+        &self,
+        started: Time,
+        last: Option<&LastRefresh>,
+        max_age: Time,
+        now: Time,
+    ) -> bool {
+        let was_rejected = self.token_rejected_at.is_some();
+        if self.token_rejected_at.is_some_and(|at| at >= started)
+            || self.low_budget_left(now).is_some()
+        {
             return false;
         }
         let retry_at = match self.trouble {
@@ -154,7 +169,9 @@ impl Standing {
             return true;
         };
         let is_old = now.checked_sub(tried).is_none_or(|age| age >= max_age);
-        is_old || retry_at.is_some_and(|retry_at| tried < retry_at)
+        is_old
+            || retry_at.is_some_and(|retry_at| tried < retry_at)
+            || (was_rejected && tried < started)
     }
 }
 
@@ -239,6 +256,27 @@ mod tests {
 
         let standing = Standing::default().after(&failed(Kind::RateLimited), NOW);
         assert_eq!(standing.rate_limit_left(NOW), Some(MINUTE));
+    }
+
+    #[test]
+    fn a_rejected_token_gets_one_more_try_by_what_started_since() {
+        let is_due_since = |standing: &Standing, started, last, now| {
+            standing.is_due_since(started, Some(&tried(last)), 5 * MINUTE, now)
+        };
+        let rejected = Standing::default().after(&failed(Kind::Auth), NOW);
+        assert!(!is_due_since(&rejected, NOW, NOW, NOW + 100 * MINUTE));
+        // At once, however new the last try is.
+        let started = NOW + 1;
+        assert!(is_due_since(&rejected, started, NOW, started));
+
+        let again = rejected.after(&failed(Kind::Auth), started + 1);
+        assert!(!is_due_since(&again, started, started, NOW + 100 * MINUTE));
+
+        // Nobody looked at the token, so the try is still to come.
+        let unreachable = rejected.after(&failed(Kind::Unavailable), started);
+        let retry = started + MINUTE;
+        assert!(!is_due_since(&unreachable, started, started, retry - 1));
+        assert!(is_due_since(&unreachable, started, started, retry));
     }
 
     /// Such as one that moira start ran into while a refresh was at its end.

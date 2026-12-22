@@ -127,6 +127,11 @@ impl SourceKind {
             Self::Forge(ForgeKind::Github) => "GitHub",
         }
     }
+
+    /// The source with this name, for people.
+    pub fn describe(self, name: &str) -> String {
+        format!("{name} ({})", self.name())
+    }
 }
 
 /// Which Tracker account or Forge a file is about.

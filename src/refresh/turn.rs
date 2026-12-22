@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::cache::standing::{Outcome, Standing};
-use crate::cache::{LastRefresh, NetworkFile, RefreshLock};
+use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceKind};
 use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
 use crate::http::Limit;
@@ -16,19 +16,43 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// What a refresh is for.
 #[derive(Clone, Copy)]
-pub enum Trigger {
+pub enum Trigger<'a> {
     /// The user wants everything as it is at this time or later.
     Typed { at: Time },
     /// Only what is at least this old, in milliseconds, and only from sources
     /// that nobody else asks and that can take it.
     Automatic { max_age: Time },
+    /// The same for the daemon, which does it again and again.
+    Daemon {
+        max_age: Time,
+        /// When it started. A token rejected before that gets one more try.
+        started: Time,
+        /// The sources to leave alone for now, by name.
+        resting: &'a [(String, SourceKind)],
+    },
+}
+
+impl Trigger<'_> {
+    /// Whether this refresh leaves out a source, whatever the cache says.
+    pub fn leaves_out(self, name: &str, kind: SourceKind) -> bool {
+        let Self::Daemon { resting, .. } = self else {
+            return false;
+        };
+        resting.iter().any(|rest| rest.0 == name && rest.1 == kind)
+    }
+
+    /// Whether the cache should say that there is no token. The daemon can lack one
+    /// that the user's shell has.
+    pub fn saves_missing_token(self) -> bool {
+        !matches!(self, Self::Daemon { .. })
+    }
 }
 
 pub struct Turn<'a> {
     file: &'a NetworkFile,
     /// Held until the end of the turn.
     _lock: RefreshLock,
-    trigger: Trigger,
+    trigger: Trigger<'a>,
     began: Time,
     standing: Standing,
     /// Why the source may not be asked for anything now.
@@ -41,17 +65,17 @@ impl<'a> Turn<'a> {
     /// Waits for the turn if the user asked for the refresh. Otherwise it is None
     /// if another process has it. `service` is the source for people.
     pub fn take(
-        trigger: Trigger,
+        trigger: Trigger<'a>,
         file: &'a NetworkFile,
         service: &str,
     ) -> Result<Option<Self>, Error> {
         let patience = match trigger {
             Trigger::Typed { .. } => PATIENCE,
-            Trigger::Automatic { .. } => Duration::ZERO,
+            Trigger::Automatic { .. } | Trigger::Daemon { .. } => Duration::ZERO,
         };
         let lock = match (file.lock_refresh(patience), trigger) {
             (Some(lock), _) => lock,
-            (None, Trigger::Automatic { .. }) => return Ok(None),
+            (None, Trigger::Automatic { .. } | Trigger::Daemon { .. }) => return Ok(None),
             (None, Trigger::Typed { .. }) => {
                 let time = patience.as_secs();
                 let message = format!("another moira kept asking {service} for {time} s");
@@ -89,6 +113,11 @@ impl<'a> Turn<'a> {
         match self.trigger {
             Trigger::Typed { .. } => true,
             Trigger::Automatic { max_age } => self.standing.is_due(last, max_age, self.began),
+            Trigger::Daemon {
+                max_age, started, ..
+            } => self
+                .standing
+                .is_due_since(started, last, max_age, self.began),
         }
     }
 

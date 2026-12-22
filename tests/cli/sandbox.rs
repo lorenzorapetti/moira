@@ -177,6 +177,17 @@ impl Sandbox {
         self.reply(&read_windows(only), &format!("echo '{reply}'"));
     }
 
+    /// Rex answers which apps are its clients, each with its ID and the state of its
+    /// connection.
+    pub fn rex_apps(&self, apps: &[(&str, &str)]) {
+        let clients: Vec<Value> = apps
+            .iter()
+            .map(|(id, connection)| client(id, "app", connection))
+            .collect();
+        let reply = json!({ "clients": clients });
+        self.reply(LIST_APPS, &format!("echo '{reply}'"));
+    }
+
     /// Rex runs, and `rex events` plays back what is sent to the returned stream.
     pub fn rex_events(&self) -> EventStream {
         self.rex_service("active");
@@ -188,6 +199,7 @@ impl Sandbox {
         file.write_all(b"{\"type\":\"client_joined\",\"payload\":{}}\n")
             .expect("send the first event");
         self.rex_windows(&json!({}), &[]);
+        self.rex_apps(&[]);
         File::create(&open).expect("open the event stream");
         // It looks whether the stream is open before it reads, so that it never
         // misses the last events. Without the sandbox it ends too.
@@ -268,7 +280,8 @@ done",
     }
 
     /// Makes everything the cache knows about its sources this much older, as if
-    /// moira had waited.
+    /// moira had waited. When a token was rejected stays, because a daemon that runs
+    /// compares it with its own start.
     pub fn time_passes(&self, time: Duration) {
         let time = u64::try_from(time.as_millis()).unwrap();
         for file in self.source_files(".json") {
@@ -554,6 +567,20 @@ pub const EVENTS: &str = "rex --autostart=false events --all --json";
 
 /// How moira checks that Rex answers.
 pub const STATUS: &str = "rex --autostart=false api call server.status";
+
+/// How the daemon asks which apps are connected.
+pub const LIST_APPS: &str = r#"rex --autostart=false api call client.list {"kinds":["app"]}"#;
+
+/// A client of this kind as Rex describes it.
+pub fn client(id: &str, kind: &str, connection: &str) -> Value {
+    json!({
+        "client_id": id,
+        "info": {"kind": kind, "platform": "linux", "name": "Rex", "version": "1.0.1"},
+        "principal": {"kind": "peer", "transport": "unix", "display": "uid 1000"},
+        "connected_at": "2026-12-22T16:48:28.651566378+01:00",
+        "connection_state": connection,
+    })
+}
 
 /// How the daemon reads the tabs of Rex, or only these.
 pub fn read_windows(only: &Value) -> String {

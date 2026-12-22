@@ -194,23 +194,29 @@ struct AbsolutePath(String);
 pub struct BaseUrl(String);
 
 impl Config {
-    /// Reads the user's own config, which doesn't have to exist.
+    /// Reads the user's own config, which doesn't have to exist, and warns about
+    /// Projects that are gone.
     pub fn load() -> Result<Self, Error> {
-        let Some(file) = xdg::config_dir().map(|dir| dir.join("config.toml")) else {
+        let config = Self::load_quietly()?;
+        for AbsolutePath(path) in config.projects.keys() {
+            if let Some(file) = own_file().filter(|_| !Path::new(path).exists()) {
+                let file = file.display();
+                eprintln!("warning: {file}: [project.{path:?}]: this path doesn't exist");
+            }
+        }
+        Ok(config)
+    }
+
+    /// The same without the warnings, for whoever reads it again and again.
+    pub fn load_quietly() -> Result<Self, Error> {
+        let Some(file) = own_file() else {
             return Self::parse("").map_err(|problem| Error::new(Kind::Config, problem));
         };
         let config = match fs::read_to_string(&file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             config => config.map_err(|error| unreadable(&file, &error))?,
         };
-        let config = Self::parse(&config).map_err(|problem| malformed(&file, &problem))?;
-        for AbsolutePath(path) in config.projects.keys() {
-            if !Path::new(path).exists() {
-                let file = file.display();
-                eprintln!("warning: {file}: [project.{path:?}]: this path doesn't exist");
-            }
-        }
-        Ok(config)
+        Self::parse(&config).map_err(|problem| malformed(&file, &problem))
     }
 
     /// Checks a file on its own: it can be meant for another machine, so the
@@ -464,6 +470,11 @@ impl Config {
         let mut categories = self.state_categories.iter();
         categories.find(|category| category.name.is(name))
     }
+}
+
+/// Where the user's own config is.
+fn own_file() -> Option<PathBuf> {
+    Some(xdg::config_dir()?.join("config.toml"))
 }
 
 fn unreadable(file: &Path, error: &io::Error) -> Error {

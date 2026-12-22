@@ -21,7 +21,11 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         kind,
         error,
         warnings: Vec::new(),
+        lacks_token: false,
     };
+    if context.trigger.leaves_out(source.host, kind) {
+        return None;
+    }
     let file = ForgeFile::of(source);
     let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
         Ok(turn) => turn?,
@@ -39,6 +43,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     // Without branches there is no need for a token.
     let mut github = None;
     let mut has_answered = false;
+    let mut lacks_token = false;
     let mut errors = Vec::new();
     for ((path, forge), heads) in projects.into_iter().zip(heads) {
         let began = clock::now();
@@ -70,6 +75,12 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
             let connect = || Github::connect(source.host, source.access, turn.limit);
             match github.get_or_insert_with(connect) {
                 Ok(github) => github.pull_requests(&forge.repository, &heads),
+                // Without a token it doesn't connect.
+                Err(error) if !context.trigger.saves_missing_token() => {
+                    lacks_token = true;
+                    errors.push(error.clone());
+                    continue;
+                }
                 Err(error) => heads.iter().map(|_| Err(error.clone())).collect(),
             }
         };
@@ -97,7 +108,10 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         budget: github.budget(),
     });
     turn.end(outcome.as_ref());
-    Some(report(Error::join(errors)))
+    Some(Refreshed {
+        lacks_token,
+        ..report(Error::join(errors))
+    })
 }
 
 /// The branches of each Project's Worktrees, or why moira can't tell which it has.

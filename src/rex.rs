@@ -138,8 +138,61 @@ pub fn windows(only: Option<&Created>) -> Result<Vec<Window>, Unavailable> {
     Ok(answer.tabs)
 }
 
+/// A program connected to Rex, such as an app.
+#[derive(Deserialize)]
+pub struct Client {
+    #[serde(rename = "client_id")]
+    pub id: String,
+    #[serde(default)]
+    connection_state: String,
+    #[serde(default)]
+    info: ClientInfo,
+}
+
+#[derive(Default, Deserialize)]
+struct ClientInfo {
+    #[serde(default)]
+    kind: String,
+}
+
+/// What Rex calls the kind of client that shows its tabs to the user.
+const APP: &str = "app";
+
+impl Client {
+    pub fn is_connected(&self) -> bool {
+        is_connected(&self.connection_state)
+    }
+}
+
+/// Rex's docs say to treat a state they don't list as connected.
+fn is_connected(state: &str) -> bool {
+    state != "lost"
+}
+
+/// The apps that are clients of Rex, also those that lost their connection just now.
+pub fn apps() -> Result<Vec<Client>, Unavailable> {
+    #[derive(Deserialize)]
+    struct Answer {
+        clients: Option<Vec<Client>>,
+    }
+    let args = json!({ "kinds": [APP] }).to_string();
+    let stdout = call(&["api", "call", "client.list", &args])?;
+    let answer: Answer = serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its clients: {error}")))?;
+    Ok(answer.clients.unwrap_or_default())
+}
+
 /// What the daemon wants to know of what happens in Rex, or that it has to end.
 pub enum Event {
+    AppJoined(Client),
+    /// The connection of the client with this ID, which can be of any kind, dropped
+    /// or is back.
+    ConnectionChanged {
+        client: String,
+        is_connected: bool,
+    },
+    /// The client with this ID, which can be of any kind, is gone.
+    ClientLeft(String),
     Created(Created),
     /// The window with this ID became the active one of its session.
     Activated(String),
@@ -185,6 +238,16 @@ impl Event {
                 window_id: Some(window()?),
             }),
             ("session_event", Some("active_window_changed")) => Self::Activated(window()?),
+            ("client_joined", _) => {
+                let client = Client::deserialize(event.pointer("/payload/client")?).ok()?;
+                return (client.info.kind == APP).then_some(Self::AppJoined(client));
+            }
+            ("session_event", Some("client_connection_changed")) => Self::ConnectionChanged {
+                client: text("/payload/event/payload/client_id")?.to_owned(),
+                is_connected: text("/payload/event/payload/connection_state")
+                    .is_none_or(is_connected),
+            },
+            ("client_left", _) => Self::ClientLeft(text("/payload/client_id")?.to_owned()),
             _ => return None,
         })
     }

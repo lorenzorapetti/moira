@@ -11,15 +11,16 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
 use crate::sandbox::{
-    EVENTS, EventStream, LIST_SOCKETS, Run, STATUS, Sandbox, lookup, read_windows, wait_until,
+    EVENTS, EventStream, LIST_APPS, LIST_SOCKETS, Run, STATUS, Sandbox, lookup, read_windows,
+    wait_until,
 };
 
 /// A daemon in the background, killed at the end of the test.
-struct Daemon(Option<Child>);
+pub struct Daemon(Option<Child>);
 
 impl Daemon {
     /// Starts it and waits until it listens to Rex and checks the open tabs.
-    fn start(sandbox: &Sandbox) -> Self {
+    pub fn start(sandbox: &Sandbox) -> Self {
         Self::start_as(sandbox, sandbox.command(env!("CARGO_BIN_EXE_moira")))
     }
 
@@ -46,24 +47,24 @@ impl Daemon {
         daemon
     }
 
-    fn is_running(&mut self) -> bool {
+    pub fn is_running(&mut self) -> bool {
         let child = self.0.as_mut().unwrap();
         child.try_wait().unwrap().is_none()
     }
 
     /// Waits until it ends by itself.
-    fn end(&mut self) -> Run {
+    pub fn end(&mut self) -> Run {
         wait_until("the daemon ends", || !self.is_running());
         Run::from(self.0.take().unwrap().wait_with_output().unwrap())
     }
 
     /// Asks it to end, as systemd, Ctrl-C or a terminal that closes do.
-    fn signal(&self, signal: Signal) {
+    pub fn signal(&self, signal: Signal) {
         let child = self.0.as_ref().unwrap();
         kill_process(Pid::from_child(child), signal).unwrap();
     }
 
-    fn kill(mut self) {
+    pub fn kill(mut self) {
         self.stop();
     }
 
@@ -82,8 +83,13 @@ impl Drop for Daemon {
 }
 
 /// What a daemon calls when nothing is created.
-fn listening() -> [String; 3] {
-    [EVENTS.into(), STATUS.into(), read_windows(&json!({}))]
+fn listening() -> [String; 4] {
+    [
+        EVENTS.into(),
+        STATUS.into(),
+        LIST_APPS.into(),
+        read_windows(&json!({})),
+    ]
 }
 
 #[test]
@@ -291,7 +297,7 @@ fn created(window: &str, session: &str) -> String {
 }
 
 /// The line for something that happened in a session.
-fn session_event(session: &str, kind: &str, payload: &Value) -> String {
+pub fn session_event(session: &str, kind: &str, payload: &Value) -> String {
     let event = json!({"type": "session_event", "payload": {
         "session_id": session,
         "event": {"type": kind, "payload": payload},
