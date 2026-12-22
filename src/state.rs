@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Kind};
+use crate::lock;
 use crate::xdg;
 
 const VERSION: u64 = 1;
@@ -151,11 +152,7 @@ impl Store {
     /// lock ends when the returned file is dropped or the process dies.
     fn lock(&self) -> Result<File, Error> {
         fs::create_dir_all(&self.dir).map_err(|error| self.failed("write", &error))?;
-        let lock = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(self.dir.join("state.lock"))
+        let lock = lock::open(&self.dir.join("state.lock"))
             .map_err(|error| self.failed("lock", &error))?;
         let start = Instant::now();
         loop {

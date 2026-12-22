@@ -21,6 +21,7 @@ use crate::clock::{self, Time};
 use crate::config::{BaseUrl, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::ForgeKind;
+use crate::lock;
 use crate::tracker::Issue;
 use crate::wt::Listing;
 use crate::xdg;
@@ -443,7 +444,7 @@ impl NetworkFile {
             if let Some(folder) = file.parent() {
                 fs::create_dir_all(folder)?;
             }
-            File::options().create(true).append(true).open(&file)
+            lock::open(&file)
         };
         Some(open())
     }

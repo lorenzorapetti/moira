@@ -5,6 +5,7 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 
 use crate::error::{Error, Kind};
+use crate::lock;
 use crate::rex;
 use crate::state::Store;
 use crate::xdg;
@@ -28,10 +29,8 @@ pub fn run() -> Result<AlreadyRunning, Error> {
 /// Takes the lock that only one daemon can hold, or returns None if another one
 /// has it. It ends when the returned file is dropped or the process dies.
 fn lock() -> Result<Option<File>, Error> {
-    let base = xdg::runtime_base().map_err(|error| {
-        let message = format!("can't find the runtime folder: {error}");
-        Error::new(Kind::LockFailed, message)
-    })?;
+    let base =
+        xdg::runtime_base().map_err(|error| Error::new(Kind::LockFailed, error.to_string()))?;
     let folder = base.join("moira");
     let file = folder.join("daemon.lock");
     let failed = |error: io::Error| {
@@ -39,8 +38,7 @@ fn lock() -> Result<Option<File>, Error> {
         Error::new(Kind::LockFailed, message)
     };
     fs::create_dir_all(&folder).map_err(failed)?;
-    let lock = File::options().create(true).append(true).open(&file);
-    let lock = lock.map_err(failed)?;
+    let lock = lock::open(&file).map_err(failed)?;
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),

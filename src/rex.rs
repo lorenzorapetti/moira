@@ -110,9 +110,9 @@ pub fn follow(on_event: impl FnMut(Value)) -> Unavailable {
     };
     match stream(&mut command, on_event) {
         Err(error) => failed("rex", &error.to_string()),
-        Ok(Some(status)) if status.code() == Some(NO_SERVER) => Unavailable::NotRunning,
-        Ok(Some(status)) if !status.success() => failed("rex", &status.to_string()),
-        Ok(_) => Unavailable::CantTell("its event stream ended".to_owned()),
+        Ok(status) => status
+            .and_then(|status| rex_failure(status, b""))
+            .unwrap_or_else(|| Unavailable::CantTell("its event stream ended".to_owned())),
     }
 }
 
@@ -154,10 +154,10 @@ fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable>
             .output()
             .map_err(|error| failed("rex", &error.to_string()))?,
     };
-    if output.status.code() == Some(NO_SERVER) {
-        return Err(Unavailable::NotRunning);
+    match rex_failure(output.status, &output.stderr) {
+        Some(unavailable) => Err(unavailable),
+        None => Ok(output.stdout),
     }
-    succeeded("rex", output)
 }
 
 /// A call of `rex` that is safe to make now. Every call goes through here.
@@ -166,9 +166,8 @@ fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable>
 /// says. So this first asks systemd about the service behind the socket, every
 /// time. If Rex stops between that and the call, the call starts it again.
 fn command(args: &[&str]) -> Result<Command, Unavailable> {
-    let runtime_dir = xdg::runtime_base().map_err(|error| {
-        Unavailable::CantTell(format!("can't find the runtime folder: {error}"))
-    })?;
+    let runtime_dir =
+        xdg::runtime_base().map_err(|error| Unavailable::CantTell(error.to_string()))?;
     let socket = socket(&runtime_dir)?;
     let systemctl = Systemctl {
         runtime_dir,
@@ -272,12 +271,28 @@ fn found_no_systemd(output: &Output) -> bool {
 }
 
 fn succeeded(program: &str, output: Output) -> Result<Vec<u8>, Unavailable> {
-    if output.status.success() {
-        return Ok(output.stdout);
+    match failure(program, output.status, &output.stderr) {
+        Some(unavailable) => Err(unavailable),
+        None => Ok(output.stdout),
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    Err(match stderr.trim() {
-        "" => failed(program, &output.status.to_string()),
+}
+
+/// Why `rex` failed, or None if it didn't.
+fn rex_failure(status: ExitStatus, stderr: &[u8]) -> Option<Unavailable> {
+    if status.code() == Some(NO_SERVER) {
+        return Some(Unavailable::NotRunning);
+    }
+    failure("rex", status, stderr)
+}
+
+/// Why a program failed, in its own words if it said any, or None if it didn't.
+fn failure(program: &str, status: ExitStatus, stderr: &[u8]) -> Option<Unavailable> {
+    if status.success() {
+        return None;
+    }
+    let stderr = String::from_utf8_lossy(stderr);
+    Some(match stderr.trim() {
+        "" => failed(program, &status.to_string()),
         stderr => failed(program, stderr),
     })
 }

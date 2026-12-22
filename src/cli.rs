@@ -272,6 +272,11 @@ pub fn run() -> ExitCode {
 }
 
 fn fail(error: &Error, json: bool) -> ExitCode {
+    report(error, json);
+    ExitCode::from(error.exit_code())
+}
+
+fn report(error: &Error, json: bool) {
     if json {
         print(&json!({ "error": error }));
     } else {
@@ -280,7 +285,6 @@ fn fail(error: &Error, json: bool) -> ExitCode {
             eprintln!("  {hook}");
         }
     }
-    ExitCode::from(error.exit_code())
 }
 
 /// The options among the raw arguments, for when clap didn't parse them.
@@ -395,11 +399,11 @@ fn run_daemon(json: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let code = fail(&error, json);
-            if error.kind == Kind::StateTooNew {
-                return ExitCode::from(STATE_TOO_NEW);
-            }
-            code
+            report(&error, json);
+            ExitCode::from(match error.kind {
+                Kind::StateTooNew => STATE_TOO_NEW,
+                _ => error.exit_code(),
+            })
         }
     }
 }

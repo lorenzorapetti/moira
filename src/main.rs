@@ -13,6 +13,7 @@ mod issue_key;
 mod keys;
 mod links;
 mod list;
+mod lock;
 mod open;
 mod parallel;
 mod process;

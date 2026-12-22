@@ -27,8 +27,11 @@ pub fn runtime_base() -> io::Result<PathBuf> {
     match env::var_os("XDG_RUNTIME_DIR") {
         Some(folder) if !folder.is_empty() => Ok(folder.into()),
         _ => {
-            let user = fs::metadata("/proc/self")?.uid();
-            Ok(PathBuf::from(format!("/run/user/{user}")))
+            let user = fs::metadata("/proc/self").map_err(|error| {
+                let message = format!("can't find the runtime folder: {error}");
+                io::Error::new(error.kind(), message)
+            })?;
+            Ok(PathBuf::from(format!("/run/user/{}", user.uid())))
         }
     }
 }
