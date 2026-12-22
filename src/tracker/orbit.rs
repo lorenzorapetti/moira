@@ -300,11 +300,11 @@ impl Orbit {
         self.read(&task_path(me, key), &[], &format!("Issue {key}"))
     }
 
-    /// Makes the change, and returns the Issue as it is then. An error forgets
+    /// Makes the change, and returns the task as it is then. An error forgets
     /// the facts that can be the reason, such as a state that is gone.
-    fn change(&self, me: &Me, key: &str, project: &str, change: &Change) -> Result<Issue, Error> {
-        let changed: Result<Task, Error> = self.client.patch(&task_path(me, key), change);
-        let task = changed.map_err(|error| {
+    fn change(&self, me: &Me, key: &str, project: &str, change: &Change) -> Result<Task, Error> {
+        let changed = self.client.patch(&task_path(me, key), change);
+        changed.map_err(|error| {
             let mut facts = self.lock_facts();
             forget_wrong(&mut facts, &error);
             if error.kind == Kind::Conflict {
@@ -314,8 +314,7 @@ impl Orbit {
                 Kind::NotFound => not_found(&format!("Issue {key}")),
                 _ => error,
             }
-        })?;
-        self.issue(me, task)
+        })
     }
 
     /// Reads the Issue and Starts it once. The flag tells whether it has to be
@@ -330,6 +329,7 @@ impl Orbit {
             None => self.find_state(me, &task.project_id, |states| rules.target(states))?,
         };
         let is_mine = task.assignee_ids.contains(&me.user_id);
+        // Here `Done` is what the change below is about to do.
         let mut started = Started {
             moving: match (is_over, &target) {
                 (Some(over), _) => Outcome::Skipped(over),
@@ -357,8 +357,15 @@ impl Orbit {
             assignee_ids: assigns.then(|| assignees.map(String::as_str).collect()),
         };
         match self.change(me, key, &task.project_id, &change) {
-            Ok(issue) => {
-                started.issue = issue;
+            Ok(task) => {
+                match self.issue(me, task) {
+                    Ok(issue) => started.issue = issue,
+                    // The change is made, even if Orbit can't say to what.
+                    Err(_) if moves => {
+                        started.issue.state = target.map(|state| state.name).unwrap_or_default();
+                    }
+                    Err(_) => {}
+                }
                 Ok((started, false))
             }
             Err(error) => {
@@ -408,11 +415,22 @@ impl Tracker for Orbit {
 
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {
         let me = self.me()?;
-        let (started, again) = self.try_start(&me, key, rules)?;
-        if again {
-            return Ok(self.try_start(&me, key, rules)?.0);
+        let (mut started, again) = self.try_start(&me, key, rules)?;
+        if !again {
+            return Ok(started);
         }
-        Ok(started)
+        match self.try_start(&me, key, rules) {
+            Ok((started, _)) => Ok(started),
+            Err(error) => {
+                // What was skipped the first time stays that.
+                for part in [&mut started.moving, &mut started.assigning] {
+                    if matches!(part, Outcome::Failed(old) if old.kind == Kind::Conflict) {
+                        *part = Outcome::Failed(error.clone());
+                    }
+                }
+                Ok(started)
+            }
+        }
     }
 
     fn facts(&self) -> Value {

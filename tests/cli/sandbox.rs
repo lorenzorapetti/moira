@@ -217,6 +217,15 @@ scope = [\"MOIRA\"]
         ));
     }
 
+    /// Adds a line to the account of `bind_to_orbit`, and one to its Project.
+    pub fn configure_start(&self, account: &str, project: &str) {
+        let file = self.dir("config/moira/config.toml");
+        let config = fs::read_to_string(&file).expect("read the config");
+        let kind = "kind = \"orbit\"\n";
+        let config = config.replace(kind, &format!("{kind}{account}\n"));
+        self.config(&format!("{config}{project}\n"));
+    }
+
     /// A program that gets only the sandbox's own environment.
     pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
@@ -330,6 +339,14 @@ impl Drop for Sandbox {
             panic!("calls the test didn't prepare:\n{calls}");
         }
     }
+}
+
+/// What moira says about the two parts of a Start that didn't fail.
+pub fn writes(moving: &str, assigning: &str) -> Value {
+    json!([
+        {"intent": "start", "part": "move", "outcome": moving, "error_kind": null},
+        {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
+    ])
 }
 
 /// How moira asks for the systemd sockets.

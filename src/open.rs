@@ -120,6 +120,10 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         }
         _ => Writes::default(),
     };
+    // Mostly known since the branch was chosen.
+    let is_new = |warning: &String| !warnings.contains(warning);
+    let warning = writes.warning().filter(is_new);
+    warnings.extend(warning);
     let (tab, session_id) = if request.ask_rex {
         find_tab_and_session(&store, &project, branch).map_err(|error| {
             for warning in warnings.iter().chain(&writes.failures()) {

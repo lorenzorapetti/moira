@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::http::{COLLEAGUE_ID, Orbit, USER_ID, fixture};
-use crate::sandbox::{Run, Sandbox};
+use crate::sandbox::{Run, Sandbox, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
 fn sandbox(orbit: &Orbit) -> Sandbox {
@@ -18,14 +18,6 @@ fn sandbox(orbit: &Orbit) -> Sandbox {
 
 fn start(sandbox: &Sandbox, key: &str) -> Run {
     sandbox.moira_in("home/moira", &["start", key, "--json"])
-}
-
-/// What moira says about the two parts of a Start that didn't fail.
-fn writes(moving: &str, assigning: &str) -> Value {
-    json!([
-        {"intent": "start", "part": "move", "outcome": moving, "error_kind": null},
-        {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
-    ])
 }
 
 #[test]
@@ -56,17 +48,6 @@ fn start_moves_the_issue_forward_and_adds_me() {
             "assignee_ids": [COLLEAGUE_ID, USER_ID],
         })]
     );
-}
-
-/// Adds a line to the account in the sandbox's config, and one to the Project.
-fn configure(sandbox: &Sandbox, account: &str, project: &str) {
-    let file = sandbox.dir("config/moira/config.toml");
-    let config = std::fs::read_to_string(&file).unwrap();
-    let config = config.replace(
-        "kind = \"orbit\"\n",
-        &format!("kind = \"orbit\"\n{account}\n"),
-    );
-    std::fs::write(&file, format!("{config}{project}\n")).unwrap();
 }
 
 #[test]
@@ -115,7 +96,7 @@ fn each_part_is_skipped_on_its_own() {
         assert_eq!(json["writes"], writes(outcomes[0], outcomes[1]), "{state}");
         let warnings = match state {
             "Done" | "Duplicate" => {
-                json!([format!("MOIRA-9 is already {state}, so it stays as it is")])
+                json!([format!("MOIRA-9 is already {state}")])
             }
             _ => json!([]),
         };
@@ -134,7 +115,7 @@ fn the_config_chooses_the_start_state() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
     // Both states are of one category, so Orbit's order says which is further.
-    configure(&sandbox, "start_state = \"in review\"", "");
+    sandbox.configure_start("start_state = \"in review\"", "");
     orbit.has_issue_9_in("In Progress", &[USER_ID]);
     let run = start(&sandbox, "MOIRA-9");
     assert_eq!(run.json()["writes"][0]["outcome"], "moved");
@@ -144,7 +125,7 @@ fn the_config_chooses_the_start_state() {
     );
 
     // The Project's own choice wins.
-    configure(&sandbox, "", "start_state = \"In Progress\"");
+    sandbox.configure_start("", "start_state = \"In Progress\"");
     orbit.has_issue_9_in("In Review", &[USER_ID]);
     let run = start(&sandbox, "MOIRA-9");
     assert_eq!(
@@ -158,14 +139,14 @@ fn a_start_state_orbit_does_not_have_fails_only_the_move() {
     let orbit = Orbit::start();
     orbit.has_issue_9_in("Todo", &[]);
     let sandbox = sandbox(&orbit);
-    configure(&sandbox, "start_state = \"Doing\"", "");
+    sandbox.configure_start("start_state = \"Doing\"", "");
     // The states are known, but this one can be new.
     sandbox.moira(&["refresh"]);
     orbit.server.take_requests();
 
     let run = start(&sandbox, "MOIRA-9");
 
-    let reason = "the Tracker has no state Doing, the start_state";
+    let reason = "the start_state Doing isn't a state of the Tracker with the kind started";
     let mut expected = writes(&format!("failed: {reason}"), "assigned");
     expected[0]["error_kind"] = json!("config");
     assert_eq!(run.json()["writes"], expected);
@@ -179,6 +160,60 @@ fn a_start_state_orbit_does_not_have_fails_only_the_move() {
         run.stderr,
         format!("error: can't move MOIRA-9 forward: {reason}\n")
     );
+}
+
+#[test]
+fn a_start_state_has_to_be_of_the_kind_started() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    sandbox.configure_start("start_state = \"Done\"", "");
+
+    let run = start(&sandbox, "MOIRA-9");
+
+    assert_eq!(run.json()["writes"][0]["error_kind"], "config");
+    assert_eq!(run.code, Some(1));
+    assert!(orbit.take_changes().is_empty());
+}
+
+#[test]
+fn what_was_skipped_stays_so_if_the_issue_cannot_be_read_again() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    let issue = Orbit::issue_9("Todo", &[USER_ID]).to_string();
+    orbit.fails(&Orbit::change("MOIRA-9"), 409, "conflict");
+    orbit.fails(&Orbit::issue("MOIRA-9"), 500, "rate_limited");
+    let server = &orbit.server;
+    server.reply_once(&Orbit::issue("MOIRA-9"), 200, "", &issue);
+
+    let run = start(&sandbox, "MOIRA-9");
+
+    let mut expected = writes(
+        "failed: Orbit answered 500: Try again later.",
+        "skipped: already mine",
+    );
+    expected[0]["error_kind"] = json!("unavailable");
+    assert_eq!(run.json()["writes"], expected);
+}
+
+#[test]
+fn a_change_that_was_made_counts_even_if_its_state_is_unknown() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    let mut changed = Orbit::issue_9("In Progress", &[USER_ID]);
+    changed["status_id"] = json!("01a00000-0000-7000-8000-000000000019");
+    let change = Orbit::change("MOIRA-9");
+    orbit.server.reply(&change, 200, &changed.to_string());
+
+    let run = start(&sandbox, "MOIRA-9");
+
+    assert_eq!(
+        run.json()["writes"],
+        writes("moved", "skipped: already mine")
+    );
+    assert_eq!(run.code, Some(0));
 }
 
 #[test]
@@ -272,8 +307,9 @@ fn a_rate_limit_is_waited_for_once_if_it_is_short() {
     assert!(began.elapsed() >= Duration::from_secs(1));
     assert_eq!(orbit.take_changes().len(), 2);
 
-    // How often it asks: once more after a short wait, but not after a long one.
-    for (wait, times) in [("1", 2), ("30", 1)] {
+    // How often it asks: once more after a short wait, but not after one that
+    // leaves too little of the 5 s.
+    for (wait, times) in [("1", 2), ("4", 1), ("30", 1)] {
         let headers = format!("Retry-After: {wait}\r\n");
         server.reply_with(&change, 429, &headers, &limited);
         let began = Instant::now();
@@ -357,10 +393,7 @@ fn says_in_words_what_start_did() {
     orbit.has_issue_9_in("Done", &[]);
     let run = start();
     assert_eq!(run.stdout, "");
-    assert_eq!(
-        run.stderr,
-        "warning: MOIRA-9 is already Done, so it stays as it is\n"
-    );
+    assert_eq!(run.stderr, "warning: MOIRA-9 is already Done\n");
     assert_eq!(run.code, Some(0));
 }
 

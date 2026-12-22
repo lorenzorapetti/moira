@@ -108,7 +108,7 @@ An Issue that is already further stays where it is, and one that is done or canc
 Both settings go in the `[tracker]` table, or in a `[project]` table, which wins:
 
 ```toml
-start_state = "In Progress" # the default is the first state of a started kind
+start_state = "In Progress" # has to be of the kind started; the default is the first such state
 start_on_open = false       # only `moira start` Starts an Issue
 ```
 

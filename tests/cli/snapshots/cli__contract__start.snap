@@ -31,7 +31,7 @@ $ moira start MOIRA-3 --json
   "project": "moira",
   "project_path": "[sandbox]/home/moira",
   "warnings": [
-    "MOIRA-3 is already Done, so it stays as it is"
+    "MOIRA-3 is already Done"
   ],
   "writes": [
     {

@@ -27,6 +27,22 @@ pub struct Client {
     has_waited: AtomicBool,
 }
 
+/// How much of the time has to be left for the request after a wait.
+const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
+
+/// Why a request failed.
+struct Failure {
+    error: Error,
+    /// How long the service wants moira to wait, if it wants fewer requests.
+    wait: Option<Duration>,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self { error, wait: None }
+    }
+}
+
 /// The part of an RFC 9457 error moira shows.
 #[derive(Deserialize)]
 struct Problem {
@@ -100,11 +116,14 @@ impl Client {
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
     ) -> Result<T, Error> {
         loop {
-            let (error, wait) = match self.ask_once(&send)? {
+            let Failure { error, wait } = match self.ask_once(&send) {
                 Ok(answer) => return Ok(answer),
-                Err(limited) => limited,
+                Err(failure) => failure,
             };
-            let fits = |wait: &Duration| self.left().is_some_and(|left| *wait < left);
+            let fits = |wait: &Duration| {
+                let left = self.left();
+                left.is_some_and(|left| *wait + TIME_TO_ANSWER < left)
+            };
             match wait.filter(fits) {
                 Some(wait) if !self.has_waited.swap(true, Ordering::Relaxed) => thread::sleep(wait),
                 _ => return Err(error),
@@ -118,12 +137,10 @@ impl Client {
         Some(until.saturating_duration_since(Instant::now()))
     }
 
-    /// The inner error is that the service wants fewer requests, with how long
-    /// to wait.
     fn ask_once<T: DeserializeOwned>(
         &self,
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
-    ) -> Result<Result<T, (Error, Option<Duration>)>, Error> {
+    ) -> Result<T, Failure> {
         let service = self.service;
         let unreachable = |error: ureq::Error| {
             let message = format!("can't reach {service}: {error}");
@@ -132,7 +149,7 @@ impl Client {
         let time = self.left().map_or(TIMEOUT, |left| left.min(TIMEOUT));
         if time.is_zero() {
             let message = format!("{service} took too long to answer");
-            return Err(Error::new(Kind::Unavailable, message));
+            return Err(Error::new(Kind::Unavailable, message).into());
         }
         let mut response = send(time).map_err(unreachable)?;
         let status = response.status().as_u16();
@@ -140,9 +157,9 @@ impl Client {
         let wait = wait.and_then(|wait| wait.to_str().ok()?.parse::<u64>().ok());
         let body = response.body_mut().read_to_vec().map_err(unreachable)?;
         if status == 200 {
-            return serde_json::from_slice(&body).map(Ok).map_err(|error| {
+            return serde_json::from_slice(&body).map_err(|error| {
                 let message = format!("can't read the answer of {service}: {error}");
-                Error::new(Kind::Unavailable, message)
+                Error::new(Kind::Unavailable, message).into()
             });
         }
         let detail = serde_json::from_slice(&body).map_or_else(
@@ -166,8 +183,10 @@ impl Client {
             429 => {
                 let time = wait.map_or_else(|| "a while".to_owned(), |wait| format!("{wait} s"));
                 let message = format!("{service} allows no more requests for {time}");
-                let error = Error::new(Kind::RateLimited, message);
-                return Ok(Err((error, wait.map(Duration::from_secs))));
+                return Err(Failure {
+                    error: Error::new(Kind::RateLimited, message),
+                    wait: wait.map(Duration::from_secs),
+                });
             }
             // It read the change and can't make it, such as to a state that is gone.
             422 => (
@@ -179,6 +198,6 @@ impl Client {
                 format!("{service} answered {status}: {detail}"),
             ),
         };
-        Err(Error::new(kind, message))
+        Err(Error::new(kind, message).into())
     }
 }

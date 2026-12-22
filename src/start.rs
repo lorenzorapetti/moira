@@ -107,12 +107,12 @@ impl<'a> Rules<'a> {
     /// The state a Start moves to: the one the config names, or else the first
     /// one of a started kind.
     pub fn target(&self, states: &[State]) -> Option<State> {
+        let mut started = states
+            .iter()
+            .filter(|state| self.place(state).1 == StateKind::Started);
         let state = match self.config.start_state(self.project) {
-            Some(name) => states.iter().find(|state| name.is(&state.name)),
-            None => states
-                .iter()
-                .filter(|state| self.place(state).1 == StateKind::Started)
-                .min_by_key(|state| state.position),
+            Some(name) => started.find(|state| name.is(&state.name)),
+            None => started.min_by_key(|state| state.position),
         };
         state.cloned()
     }
@@ -121,7 +121,7 @@ impl<'a> Rules<'a> {
     pub fn no_target(&self) -> Error {
         let message = match self.config.start_state(self.project) {
             Some(name) => format!(
-                "the Tracker has no state {}, the start_state",
+                "the start_state {} isn't a state of the Tracker with the kind started",
                 name.as_str()
             ),
             None => "the Tracker has no state of the kind started, so set a start_state".to_owned(),
@@ -210,17 +210,17 @@ impl Writes {
         failed.into_iter().map(describe).collect()
     }
 
-    /// The state of an Issue left alone because it is done or cancelled.
-    fn over(&self) -> Option<&str> {
+    /// What to say about an Issue left alone because it is done or cancelled.
+    pub fn warning(&self) -> Option<String> {
         let is_over = |write: &Write| {
             matches!(
                 write.outcome,
                 Outcome::Skipped(Skip::Done | Skip::Cancelled)
             )
         };
-        self.state
-            .as_deref()
-            .filter(|_| self.parts.iter().any(is_over))
+        let state = self.state.as_deref()?;
+        let warning = || format!("{} is already {state}", self.key);
+        self.parts.iter().any(is_over).then(warning)
     }
 }
 
@@ -248,8 +248,7 @@ pub fn start(config: &Config, project: Option<&str>, key: &str) -> Result<Report
     let project = project::find_for(config, &state, project, key)?;
     let key = links::parse_key(config, &project, key)?;
     let writes = run(config, &project, &key);
-    let warning = |state| format!("{key} is already {state}, so it stays as it is");
-    let warnings = writes.over().map(warning).into_iter().collect();
+    let warnings = writes.warning().into_iter().collect();
     Ok(Report {
         project: project::name(config, &project).to_owned(),
         project_path: project,

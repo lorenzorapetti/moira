@@ -4,8 +4,8 @@ use std::fs::{self, File};
 
 use serde_json::{Value, json};
 
-use crate::http::{COLLEAGUE_ID, Orbit};
-use crate::sandbox::{Run, Sandbox};
+use crate::http::{COLLEAGUE_ID, Orbit, fixture};
+use crate::sandbox::{Run, Sandbox, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
 fn sandbox(orbit: &Orbit) -> Sandbox {
@@ -34,14 +34,6 @@ fn opened(sandbox: &Sandbox, branch: &str, created: bool, warnings: &[&str]) -> 
         "writes": writes,
         "warnings": warnings,
     })
-}
-
-/// What moira says about the two parts of a Start that didn't fail.
-fn writes(moving: &str, assigning: &str) -> Value {
-    json!([
-        {"intent": "start", "part": "move", "outcome": moving, "error_kind": null},
-        {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
-    ])
 }
 
 #[test]
@@ -408,10 +400,7 @@ fn start_can_be_turned_off() {
     orbit.has_issue_9();
     let new = |account: &str, project: &str| {
         let sandbox = sandbox(&orbit);
-        let file = sandbox.dir("config/moira/config.toml");
-        let config = fs::read_to_string(&file).unwrap();
-        let config = config.replace("kind = \"orbit\"", &format!("kind = \"orbit\"\n{account}"));
-        fs::write(&file, format!("{config}{project}\n")).unwrap();
+        sandbox.configure_start(account, project);
         sandbox
     };
     let off = "start_on_open = false";
@@ -432,6 +421,28 @@ fn start_can_be_turned_off() {
         assert_eq!(json["writes"] != json!([]), starts, "{account} {project}");
         assert_eq!(orbit.take_changes().len(), usize::from(starts));
     }
+}
+
+#[test]
+fn a_start_that_finds_the_issue_done_says_so() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9_in("Done", &[]);
+    let sandbox = sandbox(&orbit);
+    sandbox.run_in("home/moira", "git", &["branch", "moira-9"]);
+    // Only the Start gets to read it.
+    let error = fixture("rate_limited");
+    let server = &orbit.server;
+    server.reply_once(&Orbit::issue("MOIRA-9"), 500, "", &error);
+
+    let run = open(&sandbox, "moira-9");
+
+    assert_eq!(
+        run.json()["warnings"],
+        json!([
+            "can't tell whether MOIRA-9 is done: Orbit answered 500: Try again later.",
+            "MOIRA-9 is already Done",
+        ])
+    );
 }
 
 #[test]
