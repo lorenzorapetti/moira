@@ -1,25 +1,30 @@
 //! `moira refresh`: fetching from the network sources into the cache.
 
-use std::collections::BTreeMap;
+mod prs;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use serde::Serialize;
 
-use crate::cache::{Found, Refresh, SourceFile};
+use crate::cache::{Found, Refresh, Role, SourceFile};
 use crate::clock;
 use crate::config::{Config, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::forge::{self, ForgeOf};
 use crate::links;
 use crate::project;
 use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
-use crate::worktrees;
+use crate::worktrees::{self, Worktrees};
 use crate::wt::Wt;
 
 /// How the refresh of one source went.
 #[derive(Serialize)]
 pub struct Refreshed {
-    /// The name of the account.
+    pub role: Role,
+    /// The name of the account, or the host of the Forge.
     pub name: String,
     pub kind: TrackerKind,
     /// What failed, for any of its Projects. The others can be fine.
@@ -36,6 +41,31 @@ struct Wanted<'a> {
     keys: Vec<String>,
 }
 
+/// What the refreshes of all sources share.
+struct Context<'a> {
+    config: &'a Config,
+    store: &'a Store,
+    wt: Result<Wt, Error>,
+    /// The Projects whose `wt` failure was reported already.
+    warned: Mutex<BTreeSet<String>>,
+}
+
+impl Context<'_> {
+    /// Lists the Worktrees of the Project at this path, and warns once if `wt`
+    /// failed.
+    fn worktrees(&self, path: &str) -> Worktrees {
+        let read = worktrees::read(&self.wt, path);
+        if let Some(error) = &read.failure {
+            let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+            if warned.insert(path.to_owned()) {
+                let name = project::name(self.config, path);
+                eprintln!("warning: {name}: {}", error.message);
+            }
+        }
+        read
+    }
+}
+
 /// Fetches from every source of the Project asked for, or of all of them,
 /// however new the cache is. It never writes the state.
 pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>, Error> {
@@ -49,15 +79,27 @@ pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>,
             .or_default()
             .push((path, tracker));
     }
-    if sources.is_empty() {
+    let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
+    for (path, forge) in forge::of_projects(config, &paths) {
+        forges.entry(forge.host).or_default().push((path, forge));
+    }
+    if sources.is_empty() && forges.is_empty() {
         return Ok(Vec::new());
     }
-    let wt = Wt::find();
+    let context = &Context {
+        config,
+        store: &store,
+        wt: Wt::find(),
+        warned: Mutex::default(),
+    };
     thread::scope(|scope| {
-        let threads: Vec<_> = sources
+        let trackers = sources
             .values()
-            .map(|projects| scope.spawn(|| refresh_source(config, &store, &wt, projects)))
-            .collect();
+            .map(|projects| scope.spawn(move || refresh_source(context, projects)));
+        let forges = forges
+            .values()
+            .map(|projects| scope.spawn(move || Ok(prs::refresh(context, projects))));
+        let threads: Vec<_> = trackers.chain(forges).collect();
         threads
             .into_iter()
             .map(|thread| thread.join().expect("refreshing a source doesn't panic"))
@@ -67,12 +109,10 @@ pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>,
 
 /// Reads which Issues the Worktrees of these Projects are for.
 fn read_wanted<'a>(
-    config: &Config,
-    store: &Store,
-    wt: &Result<Wt, Error>,
+    context: &Context,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
-    let state = store.read()?;
+    let state = context.store.read()?;
     Ok(thread::scope(|scope| {
         let threads: Vec<_> = projects
             .iter()
@@ -81,7 +121,7 @@ fn read_wanted<'a>(
                 scope.spawn(move || Wanted {
                     path,
                     tracker,
-                    keys: worktree_issues(config, wt, path, records),
+                    keys: worktree_issues(context, path, records),
                 })
             })
             .collect();
@@ -93,19 +133,11 @@ fn read_wanted<'a>(
 }
 
 /// The keys of the Issues of a Project's Worktrees, stored or guessed.
-fn worktree_issues(
-    config: &Config,
-    wt: &Result<Wt, Error>,
-    path: &str,
-    records: &state::Project,
-) -> Vec<String> {
-    let read = worktrees::read(wt, path);
-    if let Some(error) = &read.failure {
-        let name = project::name(config, path);
-        eprintln!("warning: {name}: {}", error.message);
-    }
+fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> Vec<String> {
+    let config = context.config;
     let format = config.key_format(path);
-    let mut keys: Vec<String> = read
+    let mut keys: Vec<String> = context
+        .worktrees(path)
         .listing
         .worktrees
         .iter()
@@ -120,18 +152,13 @@ fn worktree_issues(
 
 /// Refreshes one source for these Projects, which all have it, one after the
 /// other. Each is saved as it arrives.
-fn refresh_source(
-    config: &Config,
-    store: &Store,
-    wt: &Result<Wt, Error>,
-    projects: &[(&str, TrackerOf)],
-) -> Result<Refreshed, Error> {
+fn refresh_source(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<Refreshed, Error> {
     let source = projects[0].1;
     let file = SourceFile::of(&source);
     let _lock = file.lock_refresh();
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
-    let wanted = read_wanted(config, store, wt, projects)?;
+    let wanted = read_wanted(context, projects)?;
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     // Why there is no use in asking for the next Project.
@@ -142,7 +169,7 @@ fn refresh_source(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
-                let result = fetch(config, tracker.as_ref(), wanted);
+                let result = fetch(context.config, tracker.as_ref(), wanted);
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),
@@ -173,6 +200,7 @@ fn refresh_source(
     warnings.sort_unstable();
     warnings.dedup();
     Ok(Refreshed {
+        role: Role::Tracker,
         name: source.name.as_str().to_owned(),
         kind: source.account.kind,
         error: Error::join(errors),

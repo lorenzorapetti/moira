@@ -2,6 +2,7 @@
 
 mod config;
 mod contract;
+mod forge;
 mod github;
 mod hand_off;
 mod http;

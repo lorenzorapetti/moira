@@ -145,6 +145,14 @@ fn check_names_the_problem() {
             "[state_map]: \"In Review\" maps to \"Reviewing\", which isn't a state_category",
         ),
         (
+            "[project.\"/code/moira\"]\nforge = \"acme/shop\"".to_owned(),
+            "line 2: a forge is a repository such as \"github.com/owner/name\"",
+        ),
+        (
+            "[project.\"/code/moira\"]\nforge = \"git.example.com/acme/shop\"".to_owned(),
+            "[project.\"/code/moira\"]: forge: there is no [forge.\"git.example.com\"]",
+        ),
+        (
             "[state_map]\nReview = \"started\"\nreview = \"done\"".to_owned(),
             "[state_map]: \"review\" is there twice, since case is ignored",
         ),

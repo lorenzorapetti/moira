@@ -9,6 +9,7 @@ $ moira refresh --json
       "error": null,
       "kind": "orbit",
       "name": "lab",
+      "role": "tracker",
       "warnings": [
         "Orbit has no Issue MOIRA-404, or the token has no access to it"
       ]
@@ -27,6 +28,7 @@ $ moira refresh --json
       },
       "kind": "orbit",
       "name": "lab",
+      "role": "tracker",
       "warnings": []
     }
   ]
@@ -75,7 +77,11 @@ $ moira list --json
             "key": "MOIRA-404",
             "shared": false
           },
-          "path": "[sandbox]/home/moira.moira-404"
+          "path": "[sandbox]/home/moira.moira-404",
+          "pr": null,
+          "pr_lookup": {
+            "outcome": "no_forge"
+          }
         },
         {
           "branch": "moira-6-model",
@@ -89,7 +95,11 @@ $ moira list --json
             "title": "Domain model",
             "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
           },
-          "path": "[sandbox]/home/moira.moira-6-model"
+          "path": "[sandbox]/home/moira.moira-6-model",
+          "pr": null,
+          "pr_lookup": {
+            "outcome": "no_forge"
+          }
         }
       ]
     }
@@ -103,7 +113,8 @@ $ moira list --json
       },
       "kind": "orbit",
       "name": "lab",
-      "never_fetched": []
+      "never_fetched": [],
+      "role": "tracker"
     }
   ]
 }

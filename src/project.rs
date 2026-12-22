@@ -1,5 +1,6 @@
 //! Which repo is which Project.
 
+use std::collections::HashMap;
 use std::env;
 use std::path::{self, Path};
 
@@ -247,6 +248,26 @@ pub fn current_branch() -> Result<Option<String>, Error> {
 pub fn origin(project: &str) -> Option<String> {
     let url = git(Path::new(project), &["remote", "get-url", "origin"]).ok()?;
     Some(url.trim_end().to_owned())
+}
+
+/// The URLs of the remotes the branches of the Project at this path are pushed to,
+/// by branch. One git has no setting for is missing.
+pub fn push_urls(project: &str) -> HashMap<String, String> {
+    let read = |args: &[&str]| git(Path::new(project), args).unwrap_or_default();
+    let remotes = read(&["remote", "--verbose"]);
+    let remotes: HashMap<&str, &str> = remotes
+        .lines()
+        .filter_map(|line| line.strip_suffix(" (push)")?.split_once('\t'))
+        .collect();
+    let format = "--format=%(refname:lstrip=2) %(push:remotename)";
+    let branches = read(&["for-each-ref", format, "refs/heads"]);
+    let branches = branches.lines().filter_map(|line| line.split_once(' '));
+    branches
+        .filter(|(_, remote)| !remote.is_empty())
+        // Without a name, as for the PR of a fork, the setting is the URL itself.
+        .map(|(branch, remote)| (branch, *remotes.get(remote).unwrap_or(&remote)))
+        .map(|(branch, url)| (branch.to_owned(), url.to_owned()))
+        .collect()
 }
 
 /// Where a branch exists.

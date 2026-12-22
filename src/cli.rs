@@ -13,13 +13,14 @@ use serde_json::json;
 
 use crate::config::{Config, TrackerKind};
 use crate::error::{Error, Kind};
+use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::links::{self, Linked, Target};
-use crate::list::{self, Details, Issue, Listed, SourceRow, Worktree};
+use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
 use crate::refresh;
 use crate::start;
-use crate::wt::{Hooks, Wt};
+use crate::wt::{self, Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
 const PROTOCOL: u32 = 1;
@@ -50,14 +51,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List every Project with its Worktrees and my Issues, as last fetched
+    /// List every Project with its Worktrees, their PRs and my Issues, as last fetched
     #[command(after_help = EXIT_CODES)]
     List {
         /// List only this Project, given by name or path
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
     },
-    /// Fetch my Issues and those of the Worktrees now, and wait for them
+    /// Fetch my Issues, and the Issues and PRs of the Worktrees now, and wait for them
     #[command(after_help = EXIT_CODES)]
     Refresh {
         /// Refresh only this Project, given by name or path
@@ -405,12 +406,11 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
         let old = if project.old { "  old" } else { "" };
         print(&format_args!("{}{old}", line.join("  ")));
-        for Worktree { worktree, issue } in &project.worktrees {
-            let issue = issue.as_ref().map(describe_issue).unwrap_or_default();
-            print(&format_args!(
-                "  {}  {}{issue}{old}",
-                worktree.branch, worktree.path
-            ));
+        for row in &project.worktrees {
+            let wt::Worktree { branch, path } = &row.worktree;
+            let issue = row.issue.as_ref().map(describe_issue).unwrap_or_default();
+            let pr = describe_pr(row.pr.as_ref(), &row.pr_lookup);
+            print(&format_args!("  {branch}  {path}{issue}{pr}{old}"));
         }
         for worktree in &project.unmanaged {
             print(&format_args!(
@@ -436,6 +436,7 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
     }
     for SourceRow {
+        role: _,
         name,
         kind,
         age,
@@ -486,7 +487,7 @@ fn refresh(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCod
         return Ok(code);
     }
     if sources.is_empty() {
-        print(&"No Project has a Tracker moira can read.");
+        print(&"No Project has a Tracker or a Forge moira can read.");
     }
     for source in &sources {
         let name = describe_source(&source.name, source.kind);
@@ -534,6 +535,42 @@ fn describe_issue(issue: &Issue) -> String {
         return format!("  {}{details}", issue.key);
     }
     format!("  {} ({}){details}", issue.key, notes.join(", "))
+}
+
+/// The PR as the end of a Worktree's line. Nothing if there is none.
+fn describe_pr(pr: Option<&PullRequest>, lookup: &PrLookup) -> String {
+    let failed = matches!(lookup, PrLookup::Failed { .. });
+    let Some(pr) = pr else {
+        let unknown = if failed { "  PR unknown" } else { "" };
+        return unknown.to_owned();
+    };
+    let mut notes = vec![match pr.state {
+        PrState::Open if pr.draft => "draft",
+        PrState::Open => "open",
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    }];
+    // The rest doesn't matter once it is over.
+    if pr.state == PrState::Open {
+        notes.extend(pr.reviews.map(|reviews| match reviews {
+            Reviews::Approved => "approved",
+            Reviews::ChangesRequested => "changes requested",
+            Reviews::ReviewRequired => "review required",
+        }));
+        if pr.mergeability == Mergeability::Conflict {
+            notes.push("conflict");
+        }
+        notes.extend(pr.checks.as_ref().map(|checks| match checks.state {
+            ChecksState::Passed => "checks passed",
+            ChecksState::Failed => "checks failed",
+            ChecksState::Pending => "checks pending",
+            ChecksState::Cancelled => "checks cancelled",
+        }));
+    }
+    if failed {
+        notes.push("not up to date");
+    }
+    format!("  PR #{} {}", pr.number, notes.join(", "))
 }
 
 /// The title, the Tracker's state and the State category, which often has the same name.

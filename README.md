@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, Linear or GitHub, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
+It is still being built. Today it lists Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -128,7 +128,7 @@ An Issue's state is its [planning status](https://docs.github.com/graphql/refere
 ### Commands
 
 - **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
-- **`moira refresh`** fetches your Issues that aren't done or cancelled and those of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
+- **`moira refresh`** fetches your Issues that aren't done or cancelled, and the Issues and [PRs](#prs) of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
 
 What was fetched is in `~/.cache/moira`, which is safe to delete.
@@ -150,6 +150,30 @@ start_on_open = false       # only `moira start` Starts an Issue
 ```
 
 `moira open --no-start` leaves the Issue alone once.
+
+## PRs
+
+`moira list` shows the PR of each Worktree's branch with its checks, as `moira refresh` last fetched them, wherever the Project's Issues live. moira never creates or changes a PR, and never pushes.
+
+- **Which PR:** the newest open one, or else the newest. One from a fork with a branch of the same name isn't yours, unless your branch is pushed to that fork.
+- **Checks** are summed up as `gh pr checks` does.
+- **`PR unknown`** and `not up to date` mean that the last refresh couldn't tell. Without a PR there is nothing. In JSON, `pr_lookup` says which it is.
+
+For github.com nothing has to be set up. The token comes from `GH_TOKEN` or `GITHUB_TOKEN`, or else from `gh auth token`. To use another one, or a GitHub Enterprise Server:
+
+```toml
+[forge."github.com"]
+token_file = "/run/secrets/github_token" # or token_command
+
+[forge."github.example.com"] # its API is at https://github.example.com/api/v3, or else set the base_url
+```
+
+moira finds the repository from the remote `origin`. If that is your fork, or has an alias from your ssh config as its host, name the repository the PRs are in:
+
+```toml
+[project."/path/to/repo"]
+forge = "github.com/owner/name"
+```
 
 ## Development
 

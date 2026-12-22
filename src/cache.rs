@@ -1,11 +1,15 @@
 //! The cache: copies of what other tools said, always safe to delete.
 
+pub mod forge;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,7 +58,10 @@ fn replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
-    let temporary = file.with_extension(format!("{}.tmp", process::id()));
+    // Two threads can save the same listing at once.
+    static WRITES: AtomicU32 = AtomicU32::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let temporary = file.with_extension(format!("{}-{write}.tmp", process::id()));
     fs::write(&temporary, serde_json::to_vec(entry)?)?;
     fs::rename(temporary, file)
 }
@@ -64,18 +71,34 @@ fn listing_file(project: &str) -> Option<PathBuf> {
     Some(xdg::cache_dir()?.join(VERSION).join("wt-list").join(name))
 }
 
-/// Which Tracker account a file is about.
-#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
+/// What moira uses a network source for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Tracker,
+    Forge,
+}
+
+/// Which Tracker account or Forge a file is about.
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Identity {
+    /// The name of the account, or the host.
     account: String,
     base_url: String,
 }
 
-/// What the cache has of one network source: a Tracker account.
-#[derive(Default, Deserialize, Serialize)]
-pub struct Source {
+/// A file of a network source.
+#[derive(Deserialize, Serialize)]
+struct Identified<T> {
     /// A file about another account or server counts as missing.
     identity: Identity,
+    #[serde(flatten)]
+    content: T,
+}
+
+/// What the cache has of one Tracker account.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Source {
     /// What its adapter remembers.
     pub facts: Option<Value>,
     /// By the path of the Project's main worktree.
@@ -235,64 +258,50 @@ fn is_newer(at: Time, began: Time, now: Time) -> bool {
 }
 
 /// The file of one network source, with its two locks.
-pub struct SourceFile {
+struct NetworkFile {
     /// Without its extension. None if there is no place for a cache.
     path: Option<PathBuf>,
     identity: Identity,
-    /// Of the Project it was opened for.
-    scope: Vec<Text>,
 }
 
-impl SourceFile {
-    pub fn of(tracker: &TrackerOf) -> Self {
-        let name = tracker.name.as_str();
-        let url = tracker.account.base_url.as_ref();
-        let file = format!("tracker-{:016x}", hash(name));
+impl NetworkFile {
+    fn new(role: Role, name: &str, base_url: &str) -> Self {
+        let role = match role {
+            Role::Tracker => "tracker",
+            Role::Forge => "forge",
+        };
+        let file = format!("{role}-{:016x}", hash(name));
         Self {
             path: xdg::cache_dir().map(|dir| dir.join(VERSION).join("sources").join(file)),
             identity: Identity {
                 account: name.to_owned(),
-                base_url: url.map_or("", BaseUrl::as_str).to_owned(),
+                base_url: base_url.to_owned(),
             },
-            scope: tracker.scope.to_vec(),
         }
     }
 
     /// A damaged file counts as missing. Takes no lock: writers replace the
     /// file in one step.
-    pub fn load(&self) -> Source {
+    fn load<T: Default + DeserializeOwned>(&self) -> T {
         let read = || {
             let bytes = fs::read(self.path.as_ref()?.with_extension("json")).ok()?;
-            let source: Source = serde_json::from_slice(&bytes).ok()?;
-            (source.identity == self.identity).then_some(source)
+            let file: Identified<T> = serde_json::from_slice(&bytes).ok()?;
+            (file.identity == self.identity).then_some(file.content)
         };
-        read().unwrap_or_else(|| Source {
-            identity: self.identity.clone(),
-            ..Source::default()
-        })
+        read().unwrap_or_default()
     }
 
     /// Waits until no other process refreshes this source. Hold the lock for
     /// the whole fetch. Without a lock file it goes on: saving will warn.
-    pub fn lock_refresh(&self) -> Option<File> {
+    fn lock_refresh(&self) -> Option<File> {
         self.lock("refresh.lock")?.ok()
     }
 
-    /// Saves what a refresh got for one Project.
-    pub fn save(&self, refresh: Refresh, facts: Option<Value>) {
-        self.change(facts, |source| source.add(refresh, clock::now()));
-    }
-
-    /// Saves one Issue, or why it can't be read, as moira began to ask for it
-    /// at this time.
-    pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
-        self.change(Some(facts), |source| {
-            source.put(issue_id(&self.scope, key), began, issue, clock::now());
-        });
-    }
-
     /// Applies one change to the newest file. A failure is only worth a warning.
-    fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut Source)) {
+    fn change<T>(&self, change: impl FnOnce(&mut T))
+    where
+        T: Default + Serialize + DeserializeOwned,
+    {
         let Some(path) = &self.path else {
             return;
         };
@@ -300,10 +309,10 @@ impl SourceFile {
         let save = || {
             // Only for this moment, unlike the other lock.
             let _lock = self.lock("write.lock").transpose()?;
-            let mut source = self.load();
-            source.facts = facts.or(source.facts);
-            change(&mut source);
-            replace(&file, &source)
+            let mut content = self.load();
+            change(&mut content);
+            let identity = self.identity.clone();
+            replace(&file, &Identified { identity, content })
         };
         if let Err(error) = save() {
             eprintln!("warning: can't cache {}: {error}", file.display());
@@ -322,6 +331,52 @@ impl SourceFile {
             Ok(lock)
         };
         Some(lock())
+    }
+}
+
+/// The file of one Tracker account.
+pub struct SourceFile {
+    file: NetworkFile,
+    /// Of the Project it was opened for.
+    scope: Vec<Text>,
+}
+
+impl SourceFile {
+    pub fn of(tracker: &TrackerOf) -> Self {
+        let url = tracker.account.base_url.as_ref();
+        let url = url.map_or("", BaseUrl::as_str);
+        Self {
+            file: NetworkFile::new(Role::Tracker, tracker.name.as_str(), url),
+            scope: tracker.scope.to_vec(),
+        }
+    }
+
+    pub fn load(&self) -> Source {
+        self.file.load()
+    }
+
+    pub fn lock_refresh(&self) -> Option<File> {
+        self.file.lock_refresh()
+    }
+
+    /// Saves what a refresh got for one Project.
+    pub fn save(&self, refresh: Refresh, facts: Option<Value>) {
+        self.change(facts, |source| source.add(refresh, clock::now()));
+    }
+
+    /// Saves one Issue, or why it can't be read, as moira began to ask for it
+    /// at this time.
+    pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
+        self.change(Some(facts), |source| {
+            source.put(issue_id(&self.scope, key), began, issue, clock::now());
+        });
+    }
+
+    fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut Source)) {
+        self.file.change(|source: &mut Source| {
+            source.facts = facts.or(source.facts.take());
+            change(source);
+        });
     }
 }
 

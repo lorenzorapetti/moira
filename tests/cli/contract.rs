@@ -4,7 +4,8 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
-use crate::http::Orbit;
+use crate::forge;
+use crate::http::{Github, Orbit};
 use crate::sandbox::Sandbox;
 
 #[test]
@@ -247,6 +248,26 @@ fn the_json_of_refresh_matches_its_snapshot() {
     add(&["list"]);
 
     insta::assert_snapshot!("refresh", snapshot);
+}
+
+/// The same for the PRs of a Forge, before and after a lookup that failed.
+#[test]
+fn the_json_of_prs_matches_its_snapshot() {
+    let github = Github::start();
+    let sandbox = forge::sandbox(&github);
+    let mut snapshot = String::new();
+
+    let mut add = |args| {
+        add_json(&sandbox, args, &mut snapshot);
+    };
+    add(&["refresh"]);
+    let operation = Github::operation("PullRequests");
+    let rejected = Github::fixture("unauthorized").to_string();
+    github.server.reply(&operation, 401, &rejected);
+    add(&["refresh"]);
+    add(&["list"]);
+
+    insta::assert_snapshot!("prs", snapshot);
 }
 
 /// The same for a Start, also of an Issue that gets a Worktree.

@@ -32,7 +32,11 @@ $ moira list --json
             "key": "ENG-12",
             "shared": true
           },
-          "path": "[sandbox]/home/moira.eng-12-login"
+          "path": "[sandbox]/home/moira.eng-12-login",
+          "pr": null,
+          "pr_lookup": {
+            "outcome": "no_forge"
+          }
         },
         {
           "branch": "feature",
@@ -41,12 +45,20 @@ $ moira list --json
             "key": "ENG-12",
             "shared": true
           },
-          "path": "[sandbox]/home/moira.feature"
+          "path": "[sandbox]/home/moira.feature",
+          "pr": null,
+          "pr_lookup": {
+            "outcome": "no_forge"
+          }
         },
         {
           "branch": "other",
           "issue": null,
-          "path": "[sandbox]/home/moira.other"
+          "path": "[sandbox]/home/moira.other",
+          "pr": null,
+          "pr_lookup": {
+            "outcome": "no_forge"
+          }
         }
       ]
     }
@@ -59,7 +71,8 @@ $ moira list --json
       "name": "work",
       "never_fetched": [
         "moira"
-      ]
+      ],
+      "role": "tracker"
     }
   ]
 }

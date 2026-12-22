@@ -9,8 +9,8 @@ use tempfile::TempDir;
 use crate::http::Orbit;
 
 /// A temporary home for one test. Programs run in it see none of the
-/// developer's own files, tokens or `REX_*` variables. `rex` and `systemctl`
-/// are always fakes, which fail the test on a call it didn't prepare.
+/// developer's own files, tokens or `REX_*` variables. `gh`, `rex` and
+/// `systemctl` are always fakes, which fail the test on a call it didn't prepare.
 pub struct Sandbox {
     root: TempDir,
     path: String,
@@ -40,7 +40,7 @@ impl Sandbox {
         let bin = root.path().join("fakes/bin");
         fs::create_dir_all(&bin).expect("create the folder of the fakes");
         fs::create_dir(root.path().join("fakes/replies")).expect("create the folder of replies");
-        for program in ["rex", "systemctl"] {
+        for program in ["gh", "rex", "systemctl"] {
             let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fakes/fake");
             symlink(fake, bin.join(program)).expect("link a fake");
         }
@@ -374,7 +374,13 @@ pub fn refresh(sandbox: &Sandbox) -> Run {
 /// What a refresh of the account of `bind` says when nothing went wrong but
 /// these warnings.
 pub fn assert_refreshed(run: &Run, kind: &str, warnings: &[&str]) {
-    let source = json!({"name": "lab", "kind": kind, "error": null, "warnings": warnings});
+    let source = json!({
+        "role": "tracker",
+        "name": "lab",
+        "kind": kind,
+        "error": null,
+        "warnings": warnings,
+    });
     assert_eq!(run.json(), json!({"sources": [source]}));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));

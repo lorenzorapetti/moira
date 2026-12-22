@@ -2,7 +2,7 @@
 //! its planning status, which is a public preview: an older GitHub has none, and
 //! an Issue can be without one.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -13,18 +13,19 @@ use serde_json::{Value, json};
 use crate::config::{BaseUrl, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::Repository;
-use crate::http::{self, Client, GraphqlError, Query, Reason, Refusal};
+use crate::github::{self, not_found, refusal};
+use crate::graphql::{Nodes, Page, pages};
+use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::graphql::{Nodes, Page, pages};
-use crate::tracker::{self, Issue, State, Tracker};
+use crate::tracker::{Issue, State, Tracker};
 
 /// A query with planning statuses, and the same for a GitHub that doesn't know
 /// them.
 struct Versions {
-    with_statuses: Query,
-    without: Query,
+    with_statuses: Query<'static>,
+    without: Query<'static>,
 }
 
 macro_rules! issue_fields {
@@ -266,19 +267,12 @@ impl Github {
                 );
                 Error::new(Kind::Config, message)
             })?;
-        let origin = account.base_url.as_ref();
-        let origin = origin.map_or("https://api.github.com", BaseUrl::as_str);
-        let origin = origin.trim_end_matches('/');
-        // A GitHub Enterprise Server has its REST API at `/api/v3`.
-        let url = match origin.strip_suffix("/v3") {
-            Some(api) => format!("{api}/graphql"),
-            None => format!("{origin}/graphql"),
-        };
-        let authorization = format!("Bearer {}", token.secret());
+        let api = account.base_url.as_ref();
+        let api = api.map_or(github::API, BaseUrl::as_str);
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Ok(Self {
-            client: Client::new("GitHub", url, authorization, until),
+            client: github::client(api, token, until),
             repository,
             facts: Mutex::new(facts.unwrap_or_default()),
         })
@@ -339,34 +333,9 @@ impl Github {
     ) -> Result<T, Error> {
         variables["owner"] = json!(self.repository.owner);
         variables["name"] = json!(self.repository.name);
-        let repository = format!("repository {}", self.repository);
-        // An error that names what moira asked for.
-        let specific = RefCell::new(None);
-        let explain = |error: &GraphqlError| {
-            let what = match error.path[..] {
-                [_] => &repository,
-                _ => what,
-            };
-            let refusal = refusal(error, None);
-            specific.replace(match error.error_type.as_deref() {
-                _ if refusal.reason.is_some() => None,
-                Some("NOT_FOUND") => Some(not_found(what)),
-                // Such as an organization that wants another kind of token. The
-                // token can still be fine for the next repository.
-                Some("FORBIDDEN") => {
-                    let detail = &error.message;
-                    let message = format!("GitHub doesn't let the token see {what}: {detail}");
-                    Some(Error {
-                        only_here: true,
-                        ..Error::new(Kind::Auth, message)
-                    })
-                }
-                _ => None,
-            });
-            refusal
-        };
-        self.ask(versions, variables, explain)
-            .map_err(|error| specific.take().unwrap_or(error))
+        github::read(&self.repository, what, |explain| {
+            self.ask(versions, variables, explain)
+        })
     }
 
     /// Reads something about one Issue.
@@ -562,23 +531,4 @@ impl Closing {
             position: -1,
         }
     }
-}
-
-/// What this error means, if it isn't about the token or its limits `otherwise`.
-fn refusal(error: &GraphqlError, otherwise: Option<Reason>) -> Refusal {
-    let reason = match error.error_type.as_deref() {
-        Some("RATE_LIMITED" | "RATE_LIMIT") => Some(Reason::TooManyRequests),
-        // The limit on many requests at once has no type.
-        _ if http::is_rate_limit(&error.message) => Some(Reason::TooManyRequests),
-        Some("INSUFFICIENT_SCOPES") => Some(Reason::NoAccess),
-        _ => otherwise,
-    };
-    Refusal {
-        reason,
-        detail: error.message.clone(),
-    }
-}
-
-fn not_found(what: &str) -> Error {
-    tracker::not_found("GitHub", what)
 }

@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::graphql::{Nodes, Page, pages};
 use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::graphql::{Nodes, Page, pages};
 use crate::tracker::{self, Issue, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.

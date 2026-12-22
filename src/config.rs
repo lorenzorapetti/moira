@@ -1,9 +1,10 @@
 //! `config.toml`: what the user chose. moira only reads it.
 #![expect(
     dead_code,
-    reason = "everything is checked here, but the Forge, automatic refresh and the dashboard aren't all there yet to use it"
+    reason = "everything is checked here, but automatic refresh and the dashboard aren't all there yet to use it"
 )]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -14,7 +15,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Kind};
-use crate::forge::{self, Repository};
+use crate::forge::{self, Location, Repository};
+use crate::github;
 use crate::issue_key::KeyFormat;
 use crate::keys::Keys;
 use crate::token::{self, Service, Token};
@@ -38,7 +40,10 @@ pub struct Config {
     pub accounts: BTreeMap<Text, Account>,
     /// By host.
     #[serde(default, rename = "forge")]
-    pub forges: BTreeMap<Text, Forge>,
+    forges: BTreeMap<Text, ForgeAccess>,
+    /// The one of github.com, which needs no table.
+    #[serde(skip)]
+    default_forge: ForgeAccess,
     /// By the path of the Project's main worktree.
     #[serde(default, rename = "project")]
     projects: BTreeMap<AbsolutePath, Binding>,
@@ -130,10 +135,11 @@ pub struct TrackerOf<'a> {
     pub scope: &'a [Text],
 }
 
-#[derive(Debug, Deserialize)]
+/// How moira gets to the Forge of a host.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Forge {
-    pub base_url: Option<BaseUrl>,
+pub struct ForgeAccess {
+    base_url: Option<BaseUrl>,
     token_file: Option<AbsolutePath>,
     token_command: Option<Text>,
     #[serde(skip)]
@@ -147,6 +153,8 @@ pub struct Binding {
     name: Option<Text>,
     pub account: Option<Text>,
     pub scope: Option<Vec<Text>>,
+    /// Where its PRs are, if `origin` doesn't tell.
+    forge: Option<Location>,
     pub start_state: Option<Text>,
     pub start_on_open: Option<bool>,
     #[serde(default)]
@@ -316,8 +324,28 @@ impl Config {
             None if scoped => return Err("scope needs an account".to_owned()),
             None => {}
         }
+        if let Some(Location { host, .. }) = &binding.forge
+            && self.forge_access(host).is_none()
+        {
+            return Err(format!("forge: there is no [forge.{host:?}]"));
+        }
         self.validate_state_map(&binding.state_map)
             .map_err(|problem| format!("state_map: {problem}"))
+    }
+
+    /// Where the config says the PRs of the Project at this path are.
+    pub fn chosen_forge(&self, path: &str) -> Option<&Location> {
+        self.binding(path)?.forge.as_ref()
+    }
+
+    /// The host as the config spells it and how to get to its Forge. None if
+    /// moira knows no Forge there.
+    pub fn forge_access(&self, host: &str) -> Option<(&str, &ForgeAccess)> {
+        let mut forges = self.forges.iter();
+        let configured = forges.find(|(name, _)| name.is(host));
+        let configured = configured.map(|(name, access)| (name.as_str(), access));
+        let default = || (github::HOST, &self.default_forge);
+        configured.or_else(|| host.eq_ignore_ascii_case(github::HOST).then(default))
     }
 
     /// The name chosen for the Project at this path.
@@ -359,7 +387,13 @@ impl Config {
         let mut scope = binding.scope.as_deref().unwrap_or_default();
         if scope.is_empty() && account.kind == TrackerKind::Github {
             scope = binding.default_scope.get_or_init(|| {
-                let repository = forge::repository(path, account.github_host());
+                let host = account.github_host();
+                let chosen = binding.forge.as_ref();
+                let chosen = chosen.filter(|forge| forge.host.eq_ignore_ascii_case(host));
+                let repository = match chosen {
+                    Some(forge) => Some(forge.repository.clone()),
+                    None => forge::repository(path, host),
+                };
                 let scope = repository.map(|repository| Text(repository.to_string()));
                 scope.into_iter().collect()
             });
@@ -471,11 +505,20 @@ impl Account {
 
     /// The host of its repositories, if it is one of GitHub.
     pub fn github_host(&self) -> &str {
-        self.base_url.as_ref().map_or("github.com", BaseUrl::host)
+        self.base_url.as_ref().map_or(github::HOST, BaseUrl::host)
     }
 }
 
-impl Forge {
+impl ForgeAccess {
+    /// Its REST API, which GitHub Enterprise Servers have in one place.
+    pub fn api(&self, host: &str) -> Cow<'_, str> {
+        match &self.base_url {
+            Some(url) => url.as_str().into(),
+            None if host.eq_ignore_ascii_case(github::HOST) => github::API.into(),
+            None => format!("https://{host}/api/v3").into(),
+        }
+    }
+
     /// The token for this host, read the first time it is asked for.
     pub fn token(&self, host: &str) -> Result<&Token, &str> {
         let service = Service::Github { host };

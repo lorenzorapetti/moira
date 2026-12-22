@@ -87,10 +87,10 @@ struct Problem {
 }
 
 /// What to ask a GraphQL API.
-pub struct Query {
+pub struct Query<'a> {
     /// The one in the text.
     pub name: &'static str,
-    pub text: &'static str,
+    pub text: &'a str,
     /// Whether it is a mutation.
     pub is_change: bool,
 }

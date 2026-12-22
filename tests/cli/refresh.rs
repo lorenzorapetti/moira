@@ -83,6 +83,7 @@ fn refresh_fetches_my_issues_that_are_not_done_for_list() {
     assert_eq!(
         before["sources"],
         json!([{
+            "role": "tracker",
             "name": "lab",
             "kind": "orbit",
             "age": null,
@@ -571,7 +572,10 @@ fn without_a_tracker_there_is_nothing_to_refresh() {
     assert_eq!(run.code, Some(0));
 
     let run = sandbox.moira(&["refresh"]);
-    assert_eq!(run.stdout, "No Project has a Tracker moira can read.\n");
+    assert_eq!(
+        run.stdout,
+        "No Project has a Tracker or a Forge moira can read.\n"
+    );
 
     let run = sandbox.moira(&["refresh", "--project", "nowhere", "--json"]);
     assert_eq!(run.json()["error"]["kind"], "not_a_project");

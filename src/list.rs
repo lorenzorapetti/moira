@@ -5,10 +5,12 @@ use std::thread;
 
 use serde::Serialize;
 
-use crate::cache::{Source, SourceFile};
+use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
+use crate::cache::{Role, Source, SourceFile};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerKind, TrackerOf};
 use crate::error::Error;
+use crate::forge::{self, ForgeOf, PullRequest};
 use crate::links::{self, Link};
 use crate::project;
 use crate::reconcile::{self, Stale};
@@ -27,7 +29,8 @@ pub struct Listed {
 /// What the cache has of a network source.
 #[derive(Serialize)]
 pub struct SourceRow {
-    /// The name of the account.
+    pub role: Role,
+    /// The name of the account, or the host of the Forge.
     pub name: String,
     pub kind: TrackerKind,
     /// Seconds since it was fetched for the Project where that is the longest
@@ -45,6 +48,24 @@ pub struct Worktree {
     pub worktree: wt::Worktree,
     /// From the stored Issue Link, or else guessed.
     pub issue: Option<Issue>,
+    /// The PR of its branch, as last fetched. Only `pr_lookup` tells whether
+    /// None means that there is no PR.
+    pub pr: Option<PullRequest>,
+    pub pr_lookup: PrLookup,
+}
+
+/// What came of looking for the PR of a Worktree.
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PrLookup {
+    /// The Project has no Forge moira knows.
+    NoForge,
+    /// No refresh asked for it yet.
+    Never,
+    /// The last refresh knows whether there is a PR.
+    Done,
+    /// The last refresh couldn't tell, so a PR is from an earlier one.
+    Failed { error: Error },
 }
 
 #[derive(Serialize)]
@@ -116,6 +137,49 @@ pub struct Row {
 /// The Trackers' part of the cache, by the name of the account.
 type Sources<'a> = BTreeMap<&'a Text, Source>;
 
+/// The Projects' Forges, with their part of the cache by host.
+struct Forges<'a> {
+    projects: Vec<(&'a str, ForgeOf<'a>)>,
+    sources: BTreeMap<&'a str, ForgeSource>,
+}
+
+impl<'a> Forges<'a> {
+    fn load(config: &'a Config, paths: &[&'a str]) -> Self {
+        let projects = forge::of_projects(config, paths);
+        let mut sources = BTreeMap::new();
+        for (_, forge) in &projects {
+            let load = || ForgeFile::of(forge).load();
+            sources.entry(forge.host).or_insert_with(load);
+        }
+        Self { projects, sources }
+    }
+
+    /// What was fetched for the Project at this path. The outer None is for one
+    /// without a Forge.
+    fn fetched(&self, path: &str) -> Option<Option<&FetchedPrs>> {
+        let mut projects = self.projects.iter();
+        let (_, forge) = projects.find(|(project, _)| *project == path)?;
+        Some(self.sources[forge.host].project(path, forge))
+    }
+}
+
+/// The PR of a branch, from what was fetched for its Project.
+fn look_up(fetched: Option<Option<&FetchedPrs>>, branch: &str) -> (Option<PullRequest>, PrLookup) {
+    let Some(fetched) = fetched else {
+        return (None, PrLookup::NoForge);
+    };
+    let Some(lookup) = fetched.and_then(|fetched| fetched.lookup(branch)) else {
+        return (None, PrLookup::Never);
+    };
+    let outcome = match &lookup.error {
+        Some(error) => PrLookup::Failed {
+            error: error.clone(),
+        },
+        None => PrLookup::Done,
+    };
+    (lookup.pr.clone(), outcome)
+}
+
 /// Registers the Project moira runs in, if it is new. Then lists the Project
 /// asked for, by name or path, or all of them, and forgets their stale records.
 pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
@@ -128,6 +192,7 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
         let load = || SourceFile::of(tracker).load();
         sources.entry(tracker.name).or_insert_with(load);
     }
+    let forges = Forges::load(config, &paths);
     // A broken wt is each Project's error, so that the cache still helps.
     let wt = Wt::find();
     let (mut rows, stale): (Vec<Row>, Vec<Vec<Stale>>) = thread::scope(|scope| {
@@ -135,7 +200,7 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
             .iter()
             .map(|path| {
                 let records = &state.projects[*path];
-                scope.spawn(|| row(config, &wt, &sources, path, records))
+                scope.spawn(|| row(config, &wt, &sources, &forges, path, records))
             })
             .collect();
         threads
@@ -150,45 +215,77 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     rows.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
     Ok(Listed {
         projects: rows,
-        sources: source_rows(config, &trackers, &sources),
+        sources: tracker_rows(config, &trackers, &sources)
+            .chain(forge_rows(config, &forges))
+            .collect(),
     })
 }
 
-fn source_rows(
-    config: &Config,
-    trackers: &[(&str, TrackerOf)],
-    sources: &Sources,
-) -> Vec<SourceRow> {
-    let now = clock::now();
-    let row = |(name, source): (&&Text, &Source)| {
+fn tracker_rows<'a>(
+    config: &'a Config,
+    trackers: &'a [(&str, TrackerOf)],
+    sources: &'a Sources,
+) -> impl Iterator<Item = SourceRow> + 'a {
+    sources.iter().map(|(name, source)| {
         let trackers = trackers.iter().filter(|(_, tracker)| tracker.name == *name);
-        let kind = trackers.clone().next()?.1.account.kind;
-        let mut oldest: Option<Time> = None;
-        let mut never_fetched = Vec::new();
-        let mut errors = Vec::new();
-        for (path, tracker) in trackers {
+        let fetched = trackers.map(|(path, tracker)| {
             let fetched = source.project(path, tracker.scope);
-            match fetched.and_then(|fetched| fetched.at) {
-                Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
-                None => never_fetched.push(project::name(config, path).to_owned()),
-            }
-            errors.extend(fetched.and_then(|fetched| fetched.error.clone()));
+            let fetched = fetched.map(|fetched| (fetched.at, fetched.error.as_ref()));
+            (*path, fetched.unwrap_or_default())
+        });
+        let kind = config.accounts[*name].kind;
+        source_row(config, Role::Tracker, name.as_str(), kind, fetched)
+    })
+}
+
+fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item = SourceRow> + 'a {
+    forges.sources.iter().map(|(host, source)| {
+        let projects = forges.projects.iter();
+        let projects = projects.filter(|(_, forge)| forge.host == *host);
+        let fetched = projects.map(|(path, forge)| {
+            let fetched = source.project(path, forge);
+            let fetched = fetched.map(|fetched| (fetched.at, fetched.error.as_ref()));
+            (*path, fetched.unwrap_or_default())
+        });
+        source_row(config, Role::Forge, host, TrackerKind::Github, fetched)
+    })
+}
+
+/// Sums up a source from when it was fetched for each of its Projects, and what
+/// failed.
+fn source_row<'a>(
+    config: &Config,
+    role: Role,
+    name: &str,
+    kind: TrackerKind,
+    fetched: impl Iterator<Item = (&'a str, (Option<Time>, Option<&'a Error>))>,
+) -> SourceRow {
+    let now = clock::now();
+    let mut oldest: Option<Time> = None;
+    let mut never_fetched = Vec::new();
+    let mut errors = Vec::new();
+    for (path, (at, error)) in fetched {
+        match at {
+            Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
+            None => never_fetched.push(project::name(config, path).to_owned()),
         }
-        Some(SourceRow {
-            name: name.as_str().to_owned(),
-            kind,
-            age: oldest.map(|at| now.saturating_sub(at) / 1000),
-            never_fetched,
-            error: Error::join(errors),
-        })
-    };
-    sources.iter().filter_map(row).collect()
+        errors.extend(error.cloned());
+    }
+    SourceRow {
+        role,
+        name: name.to_owned(),
+        kind,
+        age: oldest.map(|at| now.saturating_sub(at) / 1000),
+        never_fetched,
+        error: Error::join(errors),
+    }
 }
 
 fn row(
     config: &Config,
     wt: &Result<Wt, Error>,
     sources: &Sources,
+    forges: &Forges,
     path: &str,
     records: &state::Project,
 ) -> (Row, Vec<Stale>) {
@@ -220,6 +317,7 @@ fn row(
             details: Details::of(config, path, issue),
         })
         .collect();
+    let prs = forges.fetched(path);
     let row = Row {
         name: project::name(config, path).to_owned(),
         path: path.to_owned(),
@@ -228,18 +326,19 @@ fn row(
         error: failure,
         session_id: records.session_id.clone(),
         branch: listing.branch,
-        worktrees: with_issues(config, source, scope, path, records, listing.worktrees),
+        worktrees: with_details(config, source, scope, prs, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
         issues,
     };
     (row, stale)
 }
 
-/// Adds the Issue of each Worktree of the Project at this path.
-fn with_issues(
+/// Adds the Issue and the PR of each Worktree of the Project at this path.
+fn with_details(
     config: &Config,
     source: Option<&Source>,
     scope: &[Text],
+    prs: Option<Option<&FetchedPrs>>,
     path: &str,
     records: &state::Project,
     worktrees: Vec<wt::Worktree>,
@@ -259,7 +358,13 @@ fn with_issues(
                     key,
                 }
             });
-            Worktree { worktree, issue }
+            let (pr, pr_lookup) = look_up(prs, &worktree.branch);
+            Worktree {
+                worktree,
+                issue,
+                pr,
+                pr_lookup,
+            }
         })
         .collect();
     let mut uses: HashMap<String, u32> = HashMap::new();

@@ -2,7 +2,6 @@
 
 mod facts;
 mod github;
-mod graphql;
 mod linear;
 mod orbit;
 
@@ -120,7 +119,7 @@ fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Erro
     errors.next().filter(|_| all_failed)
 }
 
-fn not_found(service: &str, what: &str) -> Error {
+pub fn not_found(service: &str, what: &str) -> Error {
     let message = format!("{service} has no {what}, or the token has no access to it");
     Error::new(Kind::NotFound, message)
 }

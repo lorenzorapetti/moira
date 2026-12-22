@@ -145,7 +145,7 @@ fn the_scope_defaults_to_the_repository_of_origin() {
                    scope such as [\"owner/name\"]";
     let problem = ("config".to_owned(), problem.to_owned());
     assert_eq!(failure(&refresh_other()), problem);
-    let elsewhere = "git@github.com:acme/other.git";
+    let elsewhere = "git@gitlab.example.com:acme/other.git";
     sandbox.run_in("home/other", "git", &["remote", "add", "origin", elsewhere]);
     assert_eq!(failure(&refresh_other()), problem);
     assert_eq!(github.server.take_paths(), [""; 0]);

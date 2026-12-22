@@ -1,0 +1,219 @@
+{
+  "data": {
+    "repository": {
+      "branch0": {
+        "nodes": [
+          {
+            "number": 51,
+            "title": "Fix the login",
+            "url": "https://github.com/acme/shop/pull/51",
+            "state": "OPEN",
+            "isDraft": false,
+            "baseRefName": "main",
+            "headRefOid": "5151515151515151515151515151515151515151",
+            "headRepositoryOwner": {
+              "login": "acme"
+            },
+            "reviewDecision": "REVIEW_REQUIRED",
+            "mergeable": "MERGEABLE",
+            "statusCheckRollup": {
+              "contexts": {
+                "nodes": [
+                  {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T22:09:16Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request",
+                        "workflow": {
+                          "name": "Lint"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "build (ubuntu-latest)",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T22:09:16Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request",
+                        "workflow": {
+                          "name": "Tests"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "label-external",
+                    "status": "COMPLETED",
+                    "conclusion": "SKIPPED",
+                    "startedAt": "2026-12-21T22:09:49Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request_target",
+                        "workflow": {
+                          "name": "Triage"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "requirements",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T22:09:16Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request_target",
+                        "workflow": {
+                          "name": "Triage"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "requirements",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T22:09:55Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request_target",
+                        "workflow": {
+                          "name": "Triage"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "scan",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T22:09:43Z",
+                    "checkSuite": {
+                      "workflowRun": null
+                    }
+                  },
+                  {
+                    "__typename": "StatusContext",
+                    "context": "tide",
+                    "state": "PENDING",
+                    "createdAt": "2026-12-22T13:14:24Z"
+                  },
+                  {
+                    "__typename": "StatusContext",
+                    "context": "cla",
+                    "state": "SUCCESS",
+                    "createdAt": "2026-12-22T13:13:19Z"
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "OA"
+                }
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "cursor-51"
+        }
+      },
+      "branch1": {
+        "nodes": [
+          {
+            "number": 47,
+            "title": "Rotate the keys",
+            "url": "https://github.com/acme/shop/pull/47",
+            "state": "MERGED",
+            "isDraft": false,
+            "baseRefName": "main",
+            "headRefOid": "4747474747474747474747474747474747474747",
+            "headRepositoryOwner": {
+              "login": "acme"
+            },
+            "reviewDecision": "APPROVED",
+            "mergeable": "UNKNOWN",
+            "statusCheckRollup": {
+              "contexts": {
+                "nodes": [
+                  {
+                    "__typename": "CheckRun",
+                    "name": "label-external",
+                    "status": "COMPLETED",
+                    "conclusion": "SKIPPED",
+                    "startedAt": "2026-12-21T14:02:14Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request_target",
+                        "workflow": {
+                          "name": "Triage"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "label-external",
+                    "status": "COMPLETED",
+                    "conclusion": "SKIPPED",
+                    "startedAt": "2026-12-21T14:02:23Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request_target",
+                        "workflow": {
+                          "name": "Triage"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "__typename": "CheckRun",
+                    "name": "lint",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-12-21T14:02:22Z",
+                    "checkSuite": {
+                      "workflowRun": {
+                        "event": "pull_request",
+                        "workflow": {
+                          "name": "Lint"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "pageInfo": {
+                  "hasNextPage": false,
+                  "endCursor": "Mw"
+                }
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "cursor-47"
+        }
+      },
+      "branch2": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}

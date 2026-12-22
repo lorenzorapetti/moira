@@ -22,6 +22,17 @@ fn project(sandbox: &Sandbox, name: &str, folder: &str) -> Value {
     })
 }
 
+/// A Worktree without an Issue, of a Project without a Tracker and a Forge.
+fn worktree(sandbox: &Sandbox, branch: &str, folder: &str) -> Value {
+    json!({
+        "branch": branch,
+        "path": sandbox.path(folder),
+        "issue": null,
+        "pr": null,
+        "pr_lookup": {"outcome": "no_forge"},
+    })
+}
+
 #[test]
 fn the_first_run_in_a_repo_registers_it_as_a_project() {
     let sandbox = Sandbox::new();
@@ -72,8 +83,7 @@ fn a_run_in_a_worktree_or_a_subfolder_registers_the_main_worktree() {
     let run = sandbox.moira_in("home/moira.feature/src", &["list", "--json"]);
 
     let mut expected = project(&sandbox, "moira", "home/moira");
-    expected["worktrees"] =
-        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature"), "issue": null}]);
+    expected["worktrees"] = json!([worktree(&sandbox, "feature", "home/moira.feature")]);
     assert_eq!(run.json(), json!({"projects": [expected], "sources": []}));
 }
 
@@ -100,8 +110,8 @@ fn shows_every_project_with_its_worktrees_and_unmanaged_ones() {
     let run = sandbox.moira(&["list", "--json"]);
     let mut alpha = project(&sandbox, "alpha", "home/alpha");
     alpha["worktrees"] = json!([
-        {"branch": "feature/login", "path": sandbox.path("home/alpha.feature-login"), "issue": null},
-        {"branch": "fix", "path": sandbox.path("home/elsewhere"), "issue": null},
+        worktree(&sandbox, "feature/login", "home/alpha.feature-login"),
+        worktree(&sandbox, "fix", "home/elsewhere"),
     ]);
     alpha["unmanaged"] = json!([{"path": sandbox.path("home/loose")}]);
     assert_eq!(
@@ -146,8 +156,7 @@ fn a_project_in_a_bare_repo_lists_every_worktree() {
 
     let mut expected = project(&sandbox, "bare", "home/bare");
     expected["branch"] = Value::Null;
-    expected["worktrees"] =
-        json!([{"branch": "main", "path": sandbox.path("home/main"), "issue": null}]);
+    expected["worktrees"] = json!([worktree(&sandbox, "main", "home/main")]);
     assert_eq!(run.json(), json!({"projects": [expected], "sources": []}));
 }
 
@@ -220,8 +229,7 @@ fn a_failing_wt_list_shows_the_last_known_worktrees_as_old() {
     let mut expected = project(&sandbox, "moira", "home/moira");
     expected["old"] = json!(true);
     expected["error"] = json!({"kind": "wt_failed", "message": "`wt list` failed: boom"});
-    expected["worktrees"] =
-        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature"), "issue": null}]);
+    expected["worktrees"] = json!([worktree(&sandbox, "feature", "home/moira.feature")]);
     assert_eq!(run.json(), json!({"projects": [expected], "sources": []}));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));

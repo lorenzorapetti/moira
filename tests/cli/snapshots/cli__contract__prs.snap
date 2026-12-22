@@ -1,0 +1,142 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira refresh --json
+{
+  "sources": [
+    {
+      "error": null,
+      "kind": "github",
+      "name": "127.0.0.1",
+      "role": "forge",
+      "warnings": []
+    }
+  ]
+}
+exit 0
+
+$ moira refresh --json
+{
+  "sources": [
+    {
+      "error": {
+        "kind": "auth",
+        "message": "GitHub rejected the token: Bad credentials"
+      },
+      "kind": "github",
+      "name": "127.0.0.1",
+      "role": "forge",
+      "warnings": []
+    }
+  ]
+}
+exit 1
+
+$ moira list --json
+{
+  "projects": [
+    {
+      "branch": "main",
+      "error": null,
+      "issues": [],
+      "missing": false,
+      "name": "moira",
+      "old": false,
+      "path": "[sandbox]/home/moira",
+      "session_id": null,
+      "unmanaged": [],
+      "worktrees": [
+        {
+          "branch": "login",
+          "issue": null,
+          "path": "[sandbox]/home/moira.login",
+          "pr": {
+            "base": "main",
+            "checks": {
+              "cancelled": 0,
+              "failed": 0,
+              "passed": 5,
+              "pending": 1,
+              "skipped": 1,
+              "state": "pending"
+            },
+            "draft": false,
+            "head": "5151515151515151515151515151515151515151",
+            "mergeability": "mergeable",
+            "number": 51,
+            "reviews": "review_required",
+            "state": "open",
+            "title": "Fix the login",
+            "url": "https://github.com/acme/shop/pull/51"
+          },
+          "pr_lookup": {
+            "error": {
+              "kind": "auth",
+              "message": "GitHub rejected the token: Bad credentials"
+            },
+            "outcome": "failed"
+          }
+        },
+        {
+          "branch": "rotate-keys",
+          "issue": null,
+          "path": "[sandbox]/home/moira.rotate-keys",
+          "pr": {
+            "base": "main",
+            "checks": {
+              "cancelled": 0,
+              "failed": 0,
+              "passed": 1,
+              "pending": 0,
+              "skipped": 1,
+              "state": "passed"
+            },
+            "draft": false,
+            "head": "4747474747474747474747474747474747474747",
+            "mergeability": "unknown",
+            "number": 47,
+            "reviews": "approved",
+            "state": "merged",
+            "title": "Rotate the keys",
+            "url": "https://github.com/acme/shop/pull/47"
+          },
+          "pr_lookup": {
+            "error": {
+              "kind": "auth",
+              "message": "GitHub rejected the token: Bad credentials"
+            },
+            "outcome": "failed"
+          }
+        },
+        {
+          "branch": "unpushed",
+          "issue": null,
+          "path": "[sandbox]/home/moira.unpushed",
+          "pr": null,
+          "pr_lookup": {
+            "error": {
+              "kind": "auth",
+              "message": "GitHub rejected the token: Bad credentials"
+            },
+            "outcome": "failed"
+          }
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "age": "[seconds]",
+      "error": {
+        "kind": "auth",
+        "message": "GitHub rejected the token: Bad credentials"
+      },
+      "kind": "github",
+      "name": "127.0.0.1",
+      "never_fetched": [],
+      "role": "forge"
+    }
+  ]
+}
+exit 0

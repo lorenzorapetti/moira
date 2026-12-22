@@ -339,8 +339,10 @@ impl Linear {
 
 /// GitHub's GraphQL API with the repository `acme/shop`. My Issues there are
 /// #42 (Todo), #12 (In progress), #9 (open, without a planning status), #3
-/// (Done), #4 (Not planned) and #6 (Duplicate). Its replies were recorded, and
-/// then the names, titles and numbers replaced.
+/// (Done), #4 (Not planned) and #6 (Duplicate). Of three branches asked for
+/// together, the first has the open PR #51, the second the merged PR #47 and the
+/// last none. Its replies were recorded, and then the names, titles and numbers
+/// replaced.
 pub struct Github {
     pub server: Server,
 }
@@ -352,6 +354,7 @@ impl Github {
         };
         github.replies("Viewer", "viewer");
         github.replies("Issues", "mine");
+        github.replies("PullRequests", "pull_requests");
         github
     }
 
