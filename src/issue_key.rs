@@ -33,6 +33,56 @@ impl KeyFormat<'_> {
         }
     }
 
+    /// The keys a text mentions, each once, in the order they come. `is_ours` says
+    /// whether a number is of an Issue of this Project, from the repository in front
+    /// of it, such as `owner/name#42`, or None if there is only `#42`.
+    pub fn mentions(self, text: &str, is_ours: impl Fn(Option<&str>) -> bool) -> Vec<Mention> {
+        let mut found: Vec<Mention> = Vec::new();
+        // Whether the mention before this one closes, and where it ends.
+        let mut last = (false, 0);
+        let mut previous = None;
+        for (at, character) in text.char_indices() {
+            let before = previous.replace(character);
+            let (start, key, rest) = match self {
+                Self::Prefixed(scope) => {
+                    if before.is_some_and(char::is_alphanumeric) {
+                        continue;
+                    }
+                    let Some((key, rest)) = prefixed(scope, &text[at..]) else {
+                        continue;
+                    };
+                    (at, key, rest)
+                }
+                Self::Number => {
+                    let Some((key, rest)) = text[at..].strip_prefix('#').and_then(numbered) else {
+                        continue;
+                    };
+                    let start = text[..at].trim_end_matches(is_of_repository).len();
+                    let repository = &text[start..at];
+                    // `&#42;` is a character in HTML.
+                    if before == Some('&')
+                        || !is_ours((!repository.is_empty()).then_some(repository))
+                    {
+                        continue;
+                    }
+                    (start, key, rest)
+                }
+            };
+            if rest.starts_with(char::is_alphanumeric) {
+                continue;
+            }
+            let (last_closes, last_end) = last;
+            let closes = ends_with_closing_word(&text[..start])
+                || (last_closes && start >= last_end && is_and(&text[last_end..start]));
+            last = (closes, text.len() - rest.len());
+            match found.iter_mut().find(|mention| mention.key == key) {
+                Some(mention) => mention.closes |= closes,
+                None => found.push(Mention { key, closes }),
+            }
+        }
+        found
+    }
+
     /// The key a branch name seems to be about: the first one in it.
     pub fn guess(self, branch: &str) -> Option<String> {
         let find = |text| match self {
@@ -52,6 +102,48 @@ impl KeyFormat<'_> {
             .find(|(_, rest)| !rest.starts_with(char::is_alphanumeric))
             .map(|(key, _)| key)
     }
+}
+
+/// A key in the text of a PR.
+#[derive(Debug, PartialEq)]
+pub struct Mention {
+    pub key: String,
+    /// The text says that the PR closes the Issue.
+    pub closes: bool,
+}
+
+/// The words GitHub and Linear take for closing an Issue.
+const CLOSING_WORDS: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+/// Whether what comes next in the text is closed by it, as in `Closes: ENG-12`. The
+/// key can be in a link or the URL of the Issue.
+fn ends_with_closing_word(text: &str) -> bool {
+    let last = text.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let text = match last.contains("://") {
+        true => &text[..text.len() - last.len()],
+        false => text,
+    };
+    let is_between = |character: char| character.is_whitespace() || ":[(<*_".contains(character);
+    let text = text.trim_end_matches(is_between);
+    let mut words = text.rsplit(|character: char| !character.is_alphanumeric());
+    let word = words.next().unwrap_or_default();
+    CLOSING_WORDS
+        .iter()
+        .any(|closing| word.eq_ignore_ascii_case(closing))
+}
+
+/// Whether this only joins two keys, as in `Closes ENG-12, ENG-13 and ENG-14`.
+fn is_and(text: &str) -> bool {
+    let words = text.split(|character: char| character.is_whitespace() || character == ',');
+    let mut words = words.filter(|word| !word.is_empty());
+    !text.is_empty() && words.all(|word| word == "and" || word == "&")
+}
+
+/// Whether the character can be in `owner/name`.
+fn is_of_repository(character: char) -> bool {
+    character.is_alphanumeric() || "-_./".contains(character)
 }
 
 /// How long the title's part of a branch name can be, in characters.
@@ -174,6 +266,54 @@ mod tests {
         ] {
             let guess = KeyFormat::Prefixed(&scope).guess(branch);
             assert_eq!(guess.as_deref(), key, "{branch}");
+        }
+    }
+
+    /// The keys, with a `!` if the text closes them.
+    fn mentions(format: KeyFormat, text: &str) -> String {
+        let is_ours = |repository: Option<&str>| repository.is_none_or(|name| name == "acme/shop");
+        let found = format.mentions(text, is_ours).into_iter();
+        let found: Vec<String> = found
+            .map(|Mention { key, closes }| format!("{key}{}", if closes { "!" } else { "" }))
+            .collect();
+        found.join(" ")
+    }
+
+    #[test]
+    fn a_text_mentions_every_key_of_the_scope() {
+        let scope = scope(&["ENG", "OPS"]);
+        for (text, keys) in [
+            ("Fix the login", ""),
+            ("[ENG-12] Fix the login", "ENG-12"),
+            ("ENG-12: like OPS-3, not UTF-8 or eng-12", "ENG-12 OPS-3"),
+            ("challeng-12, ENG-12th, ENG-012", ""),
+            ("Closes ENG-12, after OPS-3", "ENG-12! OPS-3"),
+            ("After ENG-12.\n\nFixes: ops-3", "ENG-12 OPS-3!"),
+            ("ENG-12 again. Resolved **ENG-12**", "ENG-12!"),
+            (
+                "closes ENG-1, ENG-2 and ENG-3. ENG-4",
+                "ENG-1! ENG-2! ENG-3! ENG-4",
+            ),
+            ("Closes [ENG-1](https://linear.app/x/issue/ENG-1)", "ENG-1!"),
+            ("Closes https://linear.app/x/issue/ENG-1/login", "ENG-1!"),
+            ("Discloses ENG-1", "ENG-1"),
+            ("é ENG-1 é", "ENG-1"),
+        ] {
+            assert_eq!(mentions(KeyFormat::Prefixed(&scope), text), keys, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_mentions_github_issues_by_their_hash() {
+        for (text, keys) in [
+            ("Fix 42 things", ""),
+            ("Fix the login (#42)", "#42"),
+            ("Closes #42, #43", "#42! #43!"),
+            ("Fixes acme/shop#42", "#42!"),
+            ("Fixes acme/other#42", ""),
+            ("&#42; and #0 and #12a", ""),
+        ] {
+            assert_eq!(mentions(KeyFormat::Number, text), keys, "{text}");
         }
     }
 

@@ -77,7 +77,6 @@ pub trait Tracker: Send + Sync {
     fn list_all(&self) -> Result<Vec<Issue>, Error>;
 
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.
-    #[expect(dead_code, reason = "guesses come from the branch's name alone")]
     fn find_by_branch(&self, _branch: &str) -> Result<Option<Issue>, Error> {
         Ok(None)
     }
@@ -99,7 +98,7 @@ pub trait Tracker: Send + Sync {
 }
 
 /// Why the Tracker failed, and not just some of these Issues.
-fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Error> {
+pub fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Error> {
     let mut errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
     if let Some(error) = errors.clone().find(|error| error.is_of_account()) {
         return Some(error);

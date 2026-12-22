@@ -1,0 +1,112 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira link --guess --json
+{
+  "errors": [],
+  "matches": [
+    {
+      "branch": "eng-1",
+      "key": "ENG-1",
+      "origin": {
+        "from": "branch_name"
+      },
+      "title": "First"
+    },
+    {
+      "branch": "plain",
+      "key": "ENG-2",
+      "origin": {
+        "from": "pr_title",
+        "pr": 3
+      },
+      "title": "Second"
+    }
+  ],
+  "not_found": [
+    {
+      "branch": "eng-404",
+      "error": {
+        "kind": "not_found",
+        "message": "Linear has no Issue ENG-404, or the token has no access to it"
+      },
+      "key": "ENG-404",
+      "origin": {
+        "from": "branch_name"
+      }
+    }
+  ],
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "unmatched": [
+    {
+      "branch": "eng-404",
+      "several": []
+    },
+    {
+      "branch": "login",
+      "several": [
+        {
+          "key": "ENG-2",
+          "title": "Second"
+        },
+        {
+          "key": "ENG-3",
+          "title": "Third"
+        }
+      ]
+    }
+  ]
+}
+exit 0
+
+$ moira link --guess --json
+{
+  "errors": [
+    {
+      "kind": "auth",
+      "message": "GitHub rejected the token: Bad credentials"
+    }
+  ],
+  "matches": [
+    {
+      "branch": "eng-1",
+      "key": "ENG-1",
+      "origin": {
+        "from": "branch_name"
+      },
+      "title": "First"
+    }
+  ],
+  "not_found": [
+    {
+      "branch": "eng-404",
+      "error": {
+        "kind": "not_found",
+        "message": "Linear has no Issue ENG-404, or the token has no access to it"
+      },
+      "key": "ENG-404",
+      "origin": {
+        "from": "branch_name"
+      }
+    }
+  ],
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "unmatched": [
+    {
+      "branch": "eng-404",
+      "several": []
+    },
+    {
+      "branch": "login",
+      "several": []
+    },
+    {
+      "branch": "plain",
+      "several": []
+    }
+  ]
+}
+exit 1

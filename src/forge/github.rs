@@ -104,6 +104,13 @@ struct GithubPr {
 }
 
 #[derive(Deserialize)]
+struct WithBody {
+    number: u64,
+    /// Empty without one.
+    body: String,
+}
+
+#[derive(Deserialize)]
 struct Owner {
     login: String,
 }
@@ -293,6 +300,40 @@ impl Github {
             }
         }
         lookups
+    }
+
+    /// Reads the descriptions of these PRs, by their numbers.
+    pub fn bodies(
+        &self,
+        repository: &Repository,
+        numbers: &[u64],
+    ) -> Result<BTreeMap<u64, String>, Error> {
+        let mut bodies = BTreeMap::new();
+        for numbers in numbers.chunks(AT_ONCE) {
+            let mut fields = String::new();
+            for number in numbers {
+                let _ = write!(
+                    fields,
+                    "
+    pr{number}: pullRequest(number: {number}) {{ number body }}"
+                );
+            }
+            let query = Query {
+                name: "Bodies",
+                text: &format!(
+                    "query Bodies($owner: String!, $name: String!) {{
+  repository(owner: $owner, name: $name) {{{fields}
+  }}
+}}"
+                ),
+                is_change: false,
+            };
+            let what = "the descriptions of its PRs";
+            let reply: BTreeMap<String, WithBody> =
+                self.read(repository, what, &query, json!({}))?;
+            bodies.extend(reply.into_values().map(|pr| (pr.number, pr.body)));
+        }
+        Ok(bodies)
     }
 
     fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<PrResult>, Error> {

@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
+use crate::issue_key::KeyFormat;
 use crate::project;
 use crate::state::{self, Store};
 
@@ -67,19 +68,48 @@ pub fn link(config: &Config, target: &Target, key: &str) -> Result<Linked, Error
 /// The key an argument means in the Project at this path, in the Tracker's own
 /// spelling.
 pub fn parse_key(config: &Config, project: &str, key: &str) -> Result<String, Error> {
-    let usage = |message| Error::new(Kind::Usage, message);
-    let format = config.key_format(project).ok_or_else(|| {
-        usage(format!(
+    let format = key_format(config, project)?;
+    format.parse(key).ok_or_else(|| {
+        let example = format.example();
+        let message = format!("{key} isn't an Issue key of this Project, such as {example}");
+        Error::new(Kind::Usage, message)
+    })
+}
+
+/// How the keys of the Project at this path look. It fails without a Tracker.
+pub fn key_format<'a>(config: &'a Config, project: &str) -> Result<KeyFormat<'a>, Error> {
+    config.key_format(project).ok_or_else(|| {
+        let message = format!(
             "{} has no Tracker: give its [project] table in config.toml an account and a scope",
             project::name(config, project)
-        ))
-    })?;
-    format.parse(key).ok_or_else(|| {
-        usage(format!(
-            "{key} isn't an Issue key of this Project, such as {}",
-            format.example()
-        ))
+        );
+        Error::new(Kind::Usage, message)
     })
+}
+
+/// Stores the Issue Link of a branch, unless its link changed since moira saw it as
+/// `seen`. Returns the link it has then, if that is to another Issue.
+pub fn store_unless_changed(
+    store: &Store,
+    project: &str,
+    branch: &str,
+    key: &str,
+    seen: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let state = store.update(|state| {
+        let worktrees = &mut state.project_mut(project).worktrees;
+        let issue = &mut worktrees.entry(branch.to_owned()).or_default().issue;
+        if issue.is_none() || issue.as_deref() == seen {
+            *issue = Some(key.to_owned());
+        }
+    })?;
+    let stored = state.projects[project].issue_key(branch);
+    Ok(stored.filter(|stored| *stored != key).map(str::to_owned))
+}
+
+/// What to say when a branch got this other link while moira was busy.
+pub fn linked_meanwhile(branch: &str, other: &str) -> String {
+    format!("{branch} was linked to {other} in the meantime, so it stays that")
 }
 
 /// Stores that the Worktree moira just opened is for this Issue, unless its link
@@ -95,34 +125,21 @@ pub fn store_opened(
     if seen == Some(key) {
         return None;
     }
-    let updated = store.update(|state| {
-        let worktrees = &mut state.project_mut(project).worktrees;
-        let issue = &mut worktrees.entry(branch.to_owned()).or_default().issue;
-        if issue.is_none() || issue.as_deref() == seen {
-            *issue = Some(key.to_owned());
-        }
-    });
-    let state = match updated {
-        Ok(state) => state,
-        Err(error) => {
-            return Some(format!(
-                "the Worktree isn't linked to {key}: {}. To link it, run `moira link {} \
-                 --branch {} --project {}`",
-                error.message,
-                quoted(key),
-                quoted(branch),
-                quoted(project)
-            ));
-        }
-    };
-    state.projects[project]
-        .issue_key(branch)
-        .filter(|stored| *stored != key)
-        .map(|other| format!("{branch} was linked to {other} in the meantime, so it stays that"))
+    match store_unless_changed(store, project, branch, key, seen) {
+        Ok(other) => other.map(|other| linked_meanwhile(branch, &other)),
+        Err(error) => Some(format!(
+            "the Worktree isn't linked to {key}: {}. To link it, run `moira link {} \
+             --branch {} --project {}`",
+            error.message,
+            quoted(key),
+            quoted(branch),
+            quoted(project)
+        )),
+    }
 }
 
 /// The text as one argument of a shell.
-fn quoted(text: &str) -> Cow<'_, str> {
+pub fn quoted(text: &str) -> Cow<'_, str> {
     let is_plain = |character: char| character.is_alphanumeric() || "-_./".contains(character);
     if text.chars().all(is_plain) {
         return text.into();

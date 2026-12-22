@@ -7,6 +7,7 @@ mod daemon;
 mod daemon_refresh;
 mod forge;
 mod github;
+mod guess;
 mod hand_off;
 mod http;
 mod include;

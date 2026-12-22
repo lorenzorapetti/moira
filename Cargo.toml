@@ -15,4 +15,5 @@ ureq = "3"
 
 [dev-dependencies]
 insta = "1.49.0"
+rustix = { version = "1", features = ["pty"] }
 tempfile = "3.27.0"

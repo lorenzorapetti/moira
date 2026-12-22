@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fmt::Display;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
+use crate::guess::{self, Match, Named, Origin, Unmatched};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
@@ -23,6 +24,7 @@ use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
 use crate::session_link;
 use crate::start;
+use crate::state::Store;
 use crate::wt::{self, Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -134,8 +136,12 @@ enum Command {
     #[command(after_help = EXIT_CODES)]
     Link {
         /// The key of the Issue, such as ENG-12 or '#42'
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        key: String,
+        #[arg(value_parser = NonEmptyStringValueParser::new(), required_unless_present = "guess")]
+        key: Option<String>,
+
+        /// Look for the Issues of all Worktrees without a stored link, and ask about each one found
+        #[arg(long, conflicts_with_all = ["key", "branch"])]
+        guess: bool,
 
         #[command(flatten)]
         target: TargetArgs,
@@ -361,7 +367,10 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             // The plugin itself calls moira with `--json`, so that never hands off.
             open(&config, &request, cli.json, in_rex && !no_tab && !cli.json)
         }
-        Command::Link { key, target } => {
+        Command::Link { key, target, .. } => {
+            let Some(key) = key else {
+                return guess(&config, target.project.as_deref(), cli.json);
+            };
             print_linked(&links::link(&config, &target.target(), key)?, cli.json);
             Ok(())
         }
@@ -689,6 +698,110 @@ fn print_linked(linked: &Linked, json: bool) {
         Some(key) => print(&format_args!("{branch} is for {key}")),
         None => print(&format_args!("{branch} has no stored Issue Link")),
     }
+}
+
+/// Asks about each Issue found for a Worktree without a stored link, if somebody is
+/// there to answer. Exits 1 if the Tracker or the Forge failed, after the rest.
+fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode, Error> {
+    let guesses = guess::find(config, project)?;
+    let code = ExitCode::from(u8::from(!guesses.errors.is_empty()));
+    if json {
+        print(&json!(guesses));
+        return Ok(code);
+    }
+    for error in &guesses.errors {
+        eprintln!("error: {}", error.message);
+    }
+    for missing in &guesses.not_found {
+        let origin = describe_origin(missing.origin);
+        eprintln!(
+            "warning: {}: {} ({origin})",
+            missing.branch, missing.error.message
+        );
+    }
+    if guesses.matches.is_empty() && guesses.unmatched.is_empty() {
+        print(&"No Worktree is without a stored Issue Link");
+    }
+    let mut asks = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !asks && !guesses.matches.is_empty() {
+        eprintln!("warning: this only shows the matches: run it in a terminal to store them");
+    }
+    let path = &guesses.project_path;
+    for found in &guesses.matches {
+        let Match {
+            branch,
+            key,
+            title,
+            origin,
+        } = found;
+        let title = describe_title(title.as_deref());
+        let origin = describe_origin(*origin);
+        print(&format_args!("{branch}  {key}  {title}  ({origin})"));
+        if !asks {
+            continue;
+        }
+        match confirm(&format!("Link {branch} to {key}?")) {
+            Some(true) => {
+                match links::store_unless_changed(&Store::open()?, path, branch, key, None)? {
+                    None => print(&format_args!("{branch} is for {key}")),
+                    Some(other) => {
+                        eprintln!("warning: {}", links::linked_meanwhile(branch, &other));
+                    }
+                }
+            }
+            Some(false) => {}
+            // Nobody answers the others either.
+            None => asks = false,
+        }
+    }
+    for Unmatched { branch, several } in &guesses.unmatched {
+        if several.is_empty() {
+            print(&format_args!("{branch}  no Issue found"));
+        } else {
+            print(&format_args!("{branch}  its PR names several Issues:"));
+            for Named { key, title } in several {
+                let title = describe_title(title.as_deref());
+                print(&format_args!("  {key}  {title}"));
+            }
+        }
+        let project = match guesses.is_current {
+            true => String::new(),
+            false => format!(" --project {}", links::quoted(path)),
+        };
+        let branch = links::quoted(branch);
+        print(&format_args!(
+            "  to link it: moira link KEY --branch {branch}{project}"
+        ));
+    }
+    Ok(code)
+}
+
+fn describe_title(title: Option<&str>) -> &str {
+    title.unwrap_or("title unknown")
+}
+
+fn describe_origin(origin: Origin) -> String {
+    match origin {
+        Origin::BranchName => "from the branch's name".to_owned(),
+        Origin::Tracker => "the Tracker ties it to the branch".to_owned(),
+        Origin::PrTitle { pr } => format!("from the title of PR #{pr}"),
+        Origin::PrBody { pr } => format!("from the body of PR #{pr}"),
+    }
+}
+
+/// Asks the user in the terminal. Anything but a yes is a no, and None is the end of
+/// the input.
+fn confirm(question: &str) -> Option<bool> {
+    let mut stdout = io::stdout();
+    let asked = write!(stdout, "{question} [y/N] ").and_then(|()| stdout.flush());
+    let mut answer = String::new();
+    let read = asked.and_then(|()| io::stdin().read_line(&mut answer));
+    if !read.is_ok_and(|length| length > 0) {
+        print(&"");
+        return None;
+    }
+    let answer = answer.trim().to_lowercase();
+    Some(answer == "y" || answer == "yes")
 }
 
 /// `hand_off` has the Rex plugin open the Tab.

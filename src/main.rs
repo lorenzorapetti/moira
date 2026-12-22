@@ -7,6 +7,7 @@ mod error;
 mod forge;
 mod github;
 mod graphql;
+mod guess;
 mod http;
 mod issue_branch;
 mod issue_key;

@@ -120,12 +120,13 @@ $ moira link
 
 Store which Issue a Worktree is for
 
-Usage: moira link [OPTIONS] <KEY>
+Usage: moira link [OPTIONS] [KEY]
 
 Arguments:
-  <KEY>  The key of the Issue, such as ENG-12 or '#42'
+  [KEY]  The key of the Issue, such as ENG-12 or '#42'
 
 Options:
+      --guess              Look for the Issues of all Worktrees without a stored link, and ask about each one found
       --branch <BRANCH>    The branch of the Worktree, instead of the one checked out here
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --json               Print JSON on stdout, errors included

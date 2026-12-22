@@ -180,7 +180,29 @@ scope = ["ENG"] # the prefixes of its keys; for GitHub see below
 ```
 
 - **`moira link ENG-12`** stores that the current Worktree is for that Issue, and **`moira unlink`** clears it. `--branch` chooses another Worktree. In a shell, a GitHub key needs quotes: `moira link '#42'`.
-- **Guesses:** a Worktree without a stored link gets one from its branch's name, such as `eng-12-login` or, for GitHub, `42-login`. `moira list` marks it as a guess, and moira never stores it.
+- **Guesses:** a Worktree without a stored link gets one from its branch's name, such as `eng-12-login` or, for GitHub, `42-login`. `moira list` marks it as a guess, and it isn't stored unless you confirm it with `moira link --guess` or open the Issue.
+- **`moira link --guess`** looks for the Issues of all the Project's Worktrees without a stored link, such as those you made without moira. `--project` chooses another Project.
+
+### Finding the Issues of existing Worktrees
+
+Run `moira link --guess` in the Project's repo. For each Worktree without a stored link, it takes the first of these that gives an Issue:
+
+1. The key in the branch's name, as in `moira list`.
+2. The Issue the Tracker itself ties to the branch. Only Linear does that.
+3. A key in the title, or else in the body, of the branch's [PR](#prs). If there are several, the one after a word such as `Closes` or `Fixes` wins. If that leaves several, moira shows them and you choose.
+
+It shows each match with the Issue's title and where it comes from, and asks before it stores the link:
+
+```
+login  ENG-12  Fix the login  (from the title of PR #51)
+Link login to ENG-12? [y/N]
+```
+
+Only keys in the Project's `scope` count. In a PR, `#42` is an Issue of the PR's own repository, and `owner/name#42` one of another. A key the Tracker doesn't have is reported and not offered. For Worktrees without a match, it prints the `moira link KEY --branch BRANCH` to run yourself.
+
+Unlike `moira list`, it asks the Tracker and the Forge right away. If one of them fails, it says so, goes on with what it can still find, and exits 1. A match it couldn't check with the Tracker has the title "title unknown". It never Starts an Issue or changes anything in the Tracker or the Forge. With `--json`, or without a terminal, it only shows the matches and stores nothing.
+
+### How long a link lasts
 
 A stored link lasts as long as the branch, even without a Worktree. Renaming the branch loses it.
 

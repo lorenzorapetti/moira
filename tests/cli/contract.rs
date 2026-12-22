@@ -5,7 +5,8 @@ use std::fmt::Write;
 use serde_json::{Value, json};
 
 use crate::forge;
-use crate::http::{Github, Orbit};
+use crate::guess;
+use crate::http::{Github, Linear, Orbit};
 use crate::sandbox::Sandbox;
 
 #[test]
@@ -225,6 +226,24 @@ fn the_json_of_links_matches_its_snapshot() {
     add(&["link", "feature", "--branch", "feature"]);
 
     insta::assert_snapshot!("links", snapshot);
+}
+
+/// The same for the Issues found for Worktrees without a link.
+#[test]
+fn the_json_of_guesses_matches_its_snapshot() {
+    let linear = Linear::start();
+    let github = Github::start();
+    let sandbox = guess::sandbox(&linear, &github, &["eng-1", "eng-404", "login", "plain"]);
+    guess::prs(&github, &[("", ""), ("ENG-2 and ENG-3", ""), ("ENG-2", "")]);
+    let mut snapshot = String::new();
+
+    add_json(&sandbox, &["link", "--guess"], &mut snapshot);
+    let operation = Github::operation("PullRequests");
+    let rejected = Github::fixture("unauthorized").to_string();
+    github.server.reply(&operation, 401, &rejected);
+    add_json(&sandbox, &["link", "--guess"], &mut snapshot);
+
+    insta::assert_snapshot!("guesses", snapshot);
 }
 
 /// The same for the Issues of a Tracker.
