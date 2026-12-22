@@ -12,6 +12,16 @@ It is still being built. Today it lists Projects, their Worktrees with their PRs
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
 - Remote Control turned on in the settings of Rex's app, so that `moira open` typed in a terminal can switch to the Tab. Without it the Tab is still made.
 
+## Installation
+
+In a clone of this repo:
+
+```sh
+devenv shell -- cargo build --release
+```
+
+This makes `target/release/moira`. Put it on the PATH of the Rex server, or set `bin` in the plugin's [options](#options). Then set up the [plugin](#rex-plugin), and tell moira where your [Issues](#issues) live.
+
 ## Rex plugin
 
 Add this to Rex's `init.lua`, with the path of your clone:
@@ -56,6 +66,12 @@ require("moira").setup{
 - **Your Issues without a Worktree.** Picking one makes the Worktree and its Tab, and [Starts](#start) the Issue.
 - **Projects.** Picking one shows its session. If it has none, moira asks for one, and a new session gets a shell in the Project's folder.
 - **Folders from zoxide** that are the main worktree of a git repo. Picking one makes it a Project and asks for its session.
+
+To use it for the first time:
+
+1. Add a Project: run `moira list` anywhere in its repo, or pick its folder if zoxide knows it.
+2. For its Issues to show up, set its `account` and `scope` in the [config](#issues) and run `moira refresh`.
+3. Press `ctrl+b>p`, or the key you bound, and type to filter.
 
 It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was, and for which Projects `wt` failed.
 
