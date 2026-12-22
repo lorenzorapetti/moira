@@ -203,14 +203,17 @@ fn find_tab_and_session(
             session_id: session?,
         })
     });
-    let mut living: Vec<Tab> = living.collect();
-    // Only the daemon knows it. If that Tab is closed, the oldest one wins, and not
-    // the one used before it.
+    // Only the daemon knows it.
     let used = cache::load_used_windows();
     let last = used.iter().find(|window| tabs.contains(window));
+    Ok((choose_tab(living.collect(), last), session))
+}
+
+/// The Tab used last, if it is among the living ones, which are the oldest first. If
+/// it is closed, the oldest one wins, and not the one used before it.
+fn choose_tab(mut living: Vec<Tab>, last: Option<&String>) -> Option<Tab> {
     let position = living.iter().position(|tab| Some(&tab.window_id) == last);
-    let tab = (!living.is_empty()).then(|| living.swap_remove(position.unwrap_or(0)));
-    Ok((tab, session))
+    (!living.is_empty()).then(|| living.swap_remove(position.unwrap_or(0)))
 }
 
 /// Looks again after `wt switch` failed without naming a worktree: there may be

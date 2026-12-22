@@ -51,7 +51,7 @@ require("moira").setup{
 - **From a key or the palette** ("Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
 - **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
-Both go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last while `moira daemon` runs, or else to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
+Both go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
 
 Rex stops an action after 30 s, which includes worktrunk's `pre-start` hooks when you open from a key. Put slow work in `post-start`.
 
@@ -131,7 +131,7 @@ An Issue's state is its [planning status](https://docs.github.com/graphql/refere
 - **`moira refresh`** fetches your Issues that aren't done or cancelled, and the Issues and [PRs](#prs) of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network, but it [starts a refresh](#automatic-refreshes) of what is old.
 
-What was fetched is in `~/.cache/moira`, which is safe to delete.
+What was fetched, and which Tabs were used last, is in `~/.cache/moira`, which is safe to delete.
 
 ### Start
 

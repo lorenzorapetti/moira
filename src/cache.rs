@@ -1,4 +1,5 @@
-//! The cache: copies of what other tools said, always safe to delete.
+//! The cache: copies of what other tools said, and which tabs the user used last.
+//! Always safe to delete.
 
 pub mod forge;
 pub mod standing;
@@ -56,8 +57,8 @@ pub fn save_listing(project: &str, listing: &Listing) {
     let Some(file) = listing_file(project) else {
         return;
     };
-    if let Err(error) = replace(&file, &NewEntry { project, listing }) {
-        eprintln!("warning: can't cache {}: {error}", file.display());
+    if let Err(message) = replace(&file, &NewEntry { project, listing }) {
+        eprintln!("warning: {message}");
     }
 }
 
@@ -68,23 +69,27 @@ pub fn load_used_windows() -> Vec<String> {
     load().unwrap_or_default()
 }
 
-/// Saves the windows used last. Only the daemon does, so it needs no lock. A failure
-/// is only worth a warning.
-pub fn save_used_windows(windows: &[String]) {
-    let Some(file) = used_windows_file() else {
-        return;
-    };
-    if let Err(error) = replace(&file, &windows) {
-        eprintln!("warning: can't cache {}: {error}", file.display());
-    }
+/// Saves the windows used last. Only the daemon does, so it needs no lock. The error
+/// is the message for a warning.
+pub fn save_used_windows(windows: &[String]) -> Result<(), String> {
+    used_windows_file().map_or(Ok(()), |file| replace(&file, &windows))
 }
 
 fn used_windows_file() -> Option<PathBuf> {
     Some(xdg::cache_dir()?.join(VERSION).join("used-windows.json"))
 }
 
-/// Replaces the file in one step, so that readers need no lock.
-fn replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
+/// Replaces the file in one step, so that readers need no lock. The error is the
+/// message for a warning.
+fn replace(file: &Path, entry: &impl Serialize) -> Result<(), String> {
+    try_replace(file, entry).map_err(|error| cant_cache(file, &error))
+}
+
+fn cant_cache(file: &Path, error: &io::Error) -> String {
+    format!("can't cache {}: {error}", file.display())
+}
+
+fn try_replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -92,8 +97,13 @@ fn replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
     static WRITES: AtomicU32 = AtomicU32::new(0);
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
     let temporary = file.with_extension(format!("{}-{write}.tmp", process::id()));
-    fs::write(&temporary, serde_json::to_vec(entry)?)?;
-    fs::rename(temporary, file)
+    let bytes = serde_json::to_vec(entry)?;
+    let replaced = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, file));
+    if replaced.is_err() {
+        // It may not even be there.
+        let _ = fs::remove_file(&temporary);
+    }
+    replaced
 }
 
 fn listing_file(project: &str) -> Option<PathBuf> {
@@ -452,10 +462,10 @@ impl NetworkFile {
                 standing,
                 content,
             };
-            replace(&file, &changed)
+            try_replace(&file, &changed)
         };
         if let Err(error) = save() {
-            eprintln!("warning: can't cache {}: {error}", file.display());
+            eprintln!("warning: {}", cant_cache(&file, &error));
         }
     }
 

@@ -2,11 +2,13 @@
 //! the user creates, and remembers which were used last. Its output is its log.
 
 use std::collections::{HashMap, VecDeque};
-use std::convert::Infallible;
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::process;
 use std::thread;
 use std::time::{Duration, Instant};
+
+use signal_hook::low_level::emulate_default_handler;
 
 use crate::cache;
 use crate::error::{Error, Kind};
@@ -33,8 +35,8 @@ const USED_WINDOWS: usize = 500;
 /// Another daemon runs, so this one has nothing to do.
 pub struct AlreadyRunning;
 
-/// Runs until Rex ends or something fails. It never waits for Rex or connects
-/// again, because connecting can start Rex.
+/// Runs until Rex ends, something fails or a signal asks it to end. It never waits
+/// for Rex or connects again, because connecting can start Rex.
 pub fn run() -> Result<AlreadyRunning, Error> {
     let Some(_lock) = lock()? else {
         return Ok(AlreadyRunning);
@@ -51,13 +53,24 @@ pub fn run() -> Result<AlreadyRunning, Error> {
         is_late: false,
     };
     let mut used = Used::load();
-    let Err(error) = follow(&mut events, &mut watch, &mut used);
+    let end = follow(&mut events, &mut watch, &mut used);
+    for event in events.rest() {
+        if let Event::Activated(window) = event {
+            used.add(window);
+        }
+    }
     used.finish();
-    Err(error)
+    // This stops its `rex`.
+    drop(events);
+    let signal = end?;
+    // Ends the way it would have without all this, so that the caller can tell.
+    let _ = emulate_default_handler(signal);
+    process::exit(1)
 }
 
-/// Handles the events until something fails.
-fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<Infallible, Error> {
+/// Handles the events until something fails, or returns the signal that asks the
+/// daemon to end.
+fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<i32, Error> {
     watch.check(None)?;
     loop {
         watch.record()?;
@@ -71,6 +84,7 @@ fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<Inf
         match events.next(timeout)? {
             Some(Event::Created(created)) => watch.check(Some(&created))?,
             Some(Event::Activated(window)) => used.add(window),
+            Some(Event::Signal(signal)) => return Ok(signal),
             None => drop(watch.store.read()?),
         }
     }
@@ -83,7 +97,10 @@ struct Used {
     windows: Vec<String>,
     /// Whether the cache doesn't have them yet.
     is_unsaved: bool,
-    saved_at: Option<Instant>,
+    /// When it last tried to save them.
+    saved_at: Instant,
+    /// The log already says that they can't be saved.
+    is_failing: bool,
 }
 
 impl Used {
@@ -91,7 +108,9 @@ impl Used {
         Self {
             windows: cache::load_used_windows(),
             is_unsaved: false,
-            saved_at: None,
+            // The daemon before this one can have saved them just now.
+            saved_at: Instant::now(),
+            is_failing: false,
         }
     }
 
@@ -107,18 +126,24 @@ impl Used {
 
     /// How long until the next save, or None if there is nothing to save.
     fn due_in(&self) -> Option<Duration> {
-        let since = self.saved_at.map(|saved_at| saved_at.elapsed());
-        let left = since.map_or(Duration::ZERO, |since| SAVE_INTERVAL.saturating_sub(since));
+        let left = SAVE_INTERVAL.saturating_sub(self.saved_at.elapsed());
         self.is_unsaved.then_some(left)
     }
 
+    /// After a failure it is due again a second later.
     fn save_if_due(&mut self) {
-        if self.due_in() == Some(Duration::ZERO) {
-            cache::save_used_windows(&self.windows);
-            // Also after a failure, so that it doesn't fill the log.
-            self.is_unsaved = false;
-            self.saved_at = Some(Instant::now());
+        if self.due_in() != Some(Duration::ZERO) {
+            return;
         }
+        let saved = cache::save_used_windows(&self.windows);
+        self.saved_at = Instant::now();
+        self.is_unsaved = saved.is_err();
+        if let Err(message) = &saved
+            && !self.is_failing
+        {
+            eprintln!("warning: {message}");
+        }
+        self.is_failing = saved.is_err();
     }
 
     /// Saves what is left before the daemon ends, not sooner than it may.
