@@ -1,11 +1,11 @@
 //! The errors every command reports the same way.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::wt::Hook;
 
 /// The kinds scripts and the plugin can match on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Unknown commands, flags or values.
@@ -30,15 +30,25 @@ pub enum Kind {
     StateBusy,
     /// A newer moira wrote `state.json`.
     StateTooNew,
+    /// A Tracker or Forge got no token, or rejected it.
+    Auth,
+    /// The Tracker or Forge doesn't have it, or doesn't show it to this token.
+    NotFound,
+    /// It changed since moira read it.
+    Conflict,
+    /// The Tracker or Forge wants fewer requests.
+    RateLimited,
+    /// The Tracker or Forge can't be reached, or answered nonsense.
+    Unavailable,
 }
 
 /// Serializes to the `{"kind", "message"}` of the JSON contract, with `hooks`
 /// too when they need approval, and moira's `protocol` when the caller speaks another.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Error {
     pub kind: Kind,
     pub message: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<Hook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
@@ -70,6 +80,12 @@ impl Error {
             hooks,
             ..Self::new(Kind::HooksNeedApproval, message)
         }
+    }
+
+    /// Whether this is about a whole Tracker or Forge, and not only about what
+    /// moira asked it for.
+    pub fn is_of_source(&self) -> bool {
+        self.kind != Kind::NotFound
     }
 
     pub fn exit_code(&self) -> u8 {

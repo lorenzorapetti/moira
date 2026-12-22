@@ -5,7 +5,24 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::project;
-use crate::state::Store;
+use crate::state::{self, Store};
+
+/// The Issue a Worktree is for.
+pub struct Link {
+    pub key: String,
+    /// It only comes from the branch's name.
+    pub guess: bool,
+}
+
+/// The stored Issue Link of a branch of the Project at this path, or else a guess.
+pub fn of(config: &Config, path: &str, records: &state::Project, branch: &str) -> Option<Link> {
+    let stored = records.worktrees.get(branch);
+    if let Some(key) = stored.and_then(|records| records.issue.clone()) {
+        return Some(Link { key, guess: false });
+    }
+    let key = config.key_format(path)?.guess(branch)?;
+    Some(Link { key, guess: true })
+}
 
 /// The Worktree to link or unlink.
 pub struct Target<'a> {

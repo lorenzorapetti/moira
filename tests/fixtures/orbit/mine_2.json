@@ -1,0 +1,63 @@
+{
+  "items": [
+    {
+      "id": "01a00000-0000-7000-8000-000000000106",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "number": 6,
+      "status_id": "01a00000-0000-7000-8000-000000000012",
+      "title": "Domain model",
+      "description": "Some *Markdown*.",
+      "priority": "none",
+      "assignee_ids": [
+        "01a00000-0000-7000-8000-000000000002"
+      ],
+      "label_ids": [],
+      "due_start_at": null,
+      "due_at": null,
+      "recurrence": null,
+      "milestone_id": null,
+      "cycle_id": null,
+      "estimate": null,
+      "created_at": "2026-01-02T03:04:05Z",
+      "updated_at": "2026-01-02T03:04:05Z",
+      "completed_at": null,
+      "creator_id": "01a00000-0000-7000-8000-000000000002",
+      "creator_service_account": null,
+      "external_id": null,
+      "version": 4503599627370489,
+      "parent_task_id": null,
+      "identifier": "MOIRA-6",
+      "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000105",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "number": 5,
+      "status_id": "01a00000-0000-7000-8000-000000000015",
+      "title": "Never mind",
+      "description": "Some *Markdown*.",
+      "priority": "none",
+      "assignee_ids": [
+        "01a00000-0000-7000-8000-000000000002"
+      ],
+      "label_ids": [],
+      "due_start_at": null,
+      "due_at": null,
+      "recurrence": null,
+      "milestone_id": null,
+      "cycle_id": null,
+      "estimate": null,
+      "created_at": "2026-01-02T03:04:05Z",
+      "updated_at": "2026-01-02T03:04:05Z",
+      "completed_at": "2026-01-02T03:04:05Z",
+      "creator_id": "01a00000-0000-7000-8000-000000000002",
+      "creator_service_account": null,
+      "external_id": null,
+      "version": 4503599627370490,
+      "parent_task_id": null,
+      "identifier": "MOIRA-5",
+      "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000105?workspace=01a00000-0000-7000-8000-000000000001"
+    }
+  ],
+  "next_cursor": null
+}

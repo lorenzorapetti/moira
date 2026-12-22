@@ -1,7 +1,9 @@
 mod cache;
 mod cli;
+mod clock;
 mod config;
 mod error;
+mod http;
 mod issue_key;
 mod keys;
 mod links;
@@ -11,9 +13,11 @@ mod process;
 mod project;
 mod reconcile;
 mod records;
+mod refresh;
 mod rex;
 mod state;
 mod token;
+mod tracker;
 mod wt;
 mod xdg;
 

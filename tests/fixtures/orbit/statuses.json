@@ -1,0 +1,75 @@
+{
+  "items": [
+    {
+      "id": "01a00000-0000-7000-8000-000000000010",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "Backlog",
+      "description": "",
+      "color": "#888888",
+      "category": "unstarted",
+      "position": 0,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000011",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "Todo",
+      "description": "",
+      "color": "#888888",
+      "category": "unstarted",
+      "position": 1,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000012",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "In Progress",
+      "description": "",
+      "color": "#888888",
+      "category": "started",
+      "position": 2,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000013",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "In Review",
+      "description": "",
+      "color": "#888888",
+      "category": "started",
+      "position": 3,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000014",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "Done",
+      "description": "",
+      "color": "#888888",
+      "category": "completed",
+      "position": 4,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000015",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "Cancelled",
+      "description": "",
+      "color": "#888888",
+      "category": "cancelled",
+      "position": 5,
+      "version": 0
+    },
+    {
+      "id": "01a00000-0000-7000-8000-000000000016",
+      "project_id": "01a00000-0000-7000-8000-000000000003",
+      "name": "Duplicate",
+      "description": "",
+      "color": "#888888",
+      "category": "duplicate",
+      "position": 6,
+      "version": 0
+    }
+  ],
+  "next_cursor": null
+}

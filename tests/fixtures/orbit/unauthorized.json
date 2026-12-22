@@ -1,0 +1,9 @@
+{
+  "type": "https://orbit.example.com/problems/unauthorized",
+  "title": "Unauthorized",
+  "status": 401,
+  "code": "unauthorized",
+  "detail": "The token is missing, wrong, expired or revoked.",
+  "instance": "/api/public/v1",
+  "request_id": "01a00000-0000-7000-8000-000000000900"
+}

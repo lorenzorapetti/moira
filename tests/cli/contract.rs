@@ -2,8 +2,9 @@
 
 use std::fmt::Write;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
+use crate::http::Orbit;
 use crate::sandbox::Sandbox;
 
 #[test]
@@ -225,11 +226,41 @@ fn the_json_of_links_matches_its_snapshot() {
     insta::assert_snapshot!("links", snapshot);
 }
 
+/// The same for the Issues of a Tracker.
+#[test]
+fn the_json_of_refresh_matches_its_snapshot() {
+    let orbit = Orbit::start();
+    orbit.fails(&Orbit::issue("MOIRA-404"), 404, "not_found");
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    for branch in ["moira-6-model", "moira-404"] {
+        sandbox.worktree("home/moira", branch);
+    }
+    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
+    sandbox.moira_in("home/moira", &["list"]);
+    let mut snapshot = String::new();
+
+    let mut add = |args| add_json(&sandbox, args, &mut snapshot);
+    add(&["refresh"]);
+    orbit.fails(&Orbit::mine(), 401, "unauthorized");
+    add(&["refresh"]);
+    add(&["list"]);
+
+    insta::assert_snapshot!("refresh", snapshot);
+}
+
 /// Runs moira with these arguments and `--json`, and adds what it said.
 fn add_json(sandbox: &Sandbox, args: &[&str], snapshot: &mut String) {
     let args = [args, &["--json"]].concat();
     let run = sandbox.moira_in("home/moira", &args);
-    let json = serde_json::to_string_pretty(&run.json()).unwrap();
+    let mut json = run.json();
+    let sources = json.get_mut("sources").and_then(Value::as_array_mut);
+    for source in sources.into_iter().flatten() {
+        if source["age"].is_u64() {
+            source["age"] = Value::from("[seconds]");
+        }
+    }
+    let json = serde_json::to_string_pretty(&json).unwrap();
     let json = json.replace(sandbox.root().to_str().unwrap(), "[sandbox]");
     let code = run.code.unwrap();
     let args = args.join(" ");

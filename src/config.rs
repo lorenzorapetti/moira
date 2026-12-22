@@ -1,7 +1,7 @@
 //! `config.toml`: what the user chose. moira only reads it.
 #![expect(
     dead_code,
-    reason = "everything is checked here, but the Trackers, the Forge, refresh and the dashboard aren't there yet to use it"
+    reason = "everything is checked here, but the Trackers, the Forge, refresh and the dashboard aren't all there yet to use it"
 )]
 
 use std::collections::{BTreeMap, HashSet};
@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Kind};
 use crate::issue_key::KeyFormat;
 use crate::keys::Keys;
 use crate::token::{self, Service, Token};
+use crate::tracker::Issue;
 use crate::xdg;
 
 #[derive(Debug, Default, Deserialize)]
@@ -79,7 +80,7 @@ pub struct StateCategory {
 }
 
 /// In the order of an Issue's life.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateKind {
     Open,
@@ -110,12 +111,22 @@ pub struct Account {
     token: OnceLock<Result<Token, String>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackerKind {
     Orbit,
     Linear,
     Github,
+}
+
+/// The Tracker of one Project.
+#[derive(Clone, Copy)]
+pub struct TrackerOf<'a> {
+    /// The name of the account.
+    pub name: &'a Text,
+    pub account: &'a Account,
+    /// Empty if the config leaves it out, which only GitHub allows.
+    pub scope: &'a [Text],
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,7 +153,7 @@ pub struct Binding {
 }
 
 /// Text that isn't empty.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Text(String);
 
@@ -305,14 +316,22 @@ impl Config {
 
     /// How the Issue keys of the Project at this path look. None without a Tracker.
     pub fn key_format(&self, path: &str) -> Option<KeyFormat<'_>> {
+        let tracker = self.tracker(path)?;
+        Some(match tracker.account.kind {
+            TrackerKind::Orbit | TrackerKind::Linear => KeyFormat::Prefixed(tracker.scope),
+            TrackerKind::Github => KeyFormat::Number,
+        })
+    }
+
+    /// The Tracker of the Project at this path, if it has one.
+    pub fn tracker(&self, path: &str) -> Option<TrackerOf<'_>> {
         let binding = self.binding(path)?;
-        let account = self.accounts.get(binding.account.as_ref()?)?;
-        match account.kind {
-            TrackerKind::Orbit | TrackerKind::Linear => {
-                Some(KeyFormat::Prefixed(binding.scope.as_deref()?))
-            }
-            TrackerKind::Github => Some(KeyFormat::Number),
-        }
+        let (name, account) = self.accounts.get_key_value(binding.account.as_ref()?)?;
+        Some(TrackerOf {
+            name,
+            account,
+            scope: binding.scope.as_deref().unwrap_or_default(),
+        })
     }
 
     /// The State category of a tracker's state, in the Project at this path.
@@ -334,6 +353,12 @@ impl Config {
                 categories.find(|category| category.kind == native)
             })
             .expect("every kind has a category")
+    }
+
+    /// Whether an Issue of the Project at this path is done or cancelled.
+    pub fn is_done_or_cancelled(&self, project: &str, issue: &Issue) -> bool {
+        let category = self.state_category(project, &issue.state, issue.native_kind);
+        matches!(category.kind, StateKind::Done | StateKind::Cancelled)
     }
 
     fn category_named(&self, name: &str) -> Option<&StateCategory> {
@@ -367,6 +392,17 @@ fn one_token_source(file: Option<&AbsolutePath>, command: Option<&Text>) -> Resu
     match (file, command) {
         (Some(_), Some(_)) => Err("use either token_file or token_command".to_owned()),
         _ => Ok(()),
+    }
+}
+
+impl TrackerKind {
+    /// Its name for people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Orbit => "Orbit",
+            Self::Linear => "Linear",
+            Self::Github => "GitHub",
+        }
     }
 }
 

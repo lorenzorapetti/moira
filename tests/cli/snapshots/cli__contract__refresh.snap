@@ -1,0 +1,109 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira refresh --json
+{
+  "sources": [
+    {
+      "error": null,
+      "kind": "orbit",
+      "name": "lab",
+      "warnings": [
+        "Orbit has no Issue MOIRA-404, or the token has no access to it"
+      ]
+    }
+  ]
+}
+exit 0
+
+$ moira refresh --json
+{
+  "sources": [
+    {
+      "error": {
+        "kind": "auth",
+        "message": "Orbit rejected the token: The token is missing, wrong, expired or revoked."
+      },
+      "kind": "orbit",
+      "name": "lab",
+      "warnings": []
+    }
+  ]
+}
+exit 1
+
+$ moira list --json
+{
+  "projects": [
+    {
+      "branch": "main",
+      "error": null,
+      "issues": [
+        {
+          "category": "Open",
+          "key": "MOIRA-9",
+          "kind": "open",
+          "state": "Todo",
+          "title": "Write the guide",
+          "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000109?workspace=01a00000-0000-7000-8000-000000000001"
+        },
+        {
+          "category": "Review",
+          "key": "MOIRA-6",
+          "kind": "started",
+          "state": "In Progress",
+          "title": "Domain model",
+          "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
+        }
+      ],
+      "missing": false,
+      "name": "moira",
+      "old": false,
+      "path": "[sandbox]/home/moira",
+      "session_id": null,
+      "unmanaged": [],
+      "worktrees": [
+        {
+          "branch": "moira-404",
+          "issue": {
+            "error": {
+              "kind": "not_found",
+              "message": "Orbit has no Issue MOIRA-404, or the token has no access to it"
+            },
+            "guess": true,
+            "key": "MOIRA-404",
+            "shared": false
+          },
+          "path": "[sandbox]/home/moira.moira-404"
+        },
+        {
+          "branch": "moira-6-model",
+          "issue": {
+            "category": "Review",
+            "guess": true,
+            "key": "MOIRA-6",
+            "kind": "started",
+            "shared": false,
+            "state": "In Progress",
+            "title": "Domain model",
+            "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
+          },
+          "path": "[sandbox]/home/moira.moira-6-model"
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "age": "[seconds]",
+      "error": {
+        "kind": "auth",
+        "message": "Orbit rejected the token: The token is missing, wrong, expired or revoked."
+      },
+      "kind": "orbit",
+      "name": "lab"
+    }
+  ]
+}
+exit 0

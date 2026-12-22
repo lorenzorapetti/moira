@@ -1,0 +1,9 @@
+{
+  "type": "https://orbit.example.com/problems/not_found",
+  "title": "Not found",
+  "status": 404,
+  "code": "not_found",
+  "detail": "No such task.",
+  "instance": "/api/public/v1",
+  "request_id": "01a00000-0000-7000-8000-000000000900"
+}

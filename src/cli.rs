@@ -14,9 +14,10 @@ use serde_json::json;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::links::{self, Linked, Target};
-use crate::list::{self, Issue, Worktree};
+use crate::list::{self, Details, Issue, Listed, SourceRow, Worktree};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
+use crate::refresh;
 use crate::wt::{Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -48,10 +49,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List every Project with its Worktrees
+    /// List every Project with its Worktrees and my Issues, as last fetched
     #[command(after_help = EXIT_CODES)]
     List {
         /// List only this Project, given by name or path
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+    },
+    /// Fetch my Issues and those of the Worktrees now, and wait for them
+    #[command(after_help = EXIT_CODES)]
+    Refresh {
+        /// Refresh only this Project, given by name or path
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
     },
@@ -223,7 +231,7 @@ pub fn run() -> ExitCode {
         Err(error) => return reject(&error),
     };
     match execute(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => fail(&error, cli.json),
     }
 }
@@ -261,11 +269,12 @@ fn asked_protocol() -> Option<u32> {
     }
 }
 
-fn execute(cli: &Cli) -> Result<(), Error> {
+fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     // Without the user's own config, which can be broken or missing.
     if let Command::Config { command } = &cli.command {
         let ConfigCommand::Check { file } = command;
-        return check_config(file, cli.json);
+        check_config(file, cli.json)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let config = Config::load()?;
     match &cli.command {
@@ -323,9 +332,11 @@ fn execute(cli: &Cli) -> Result<(), Error> {
             print_session(&recorded, cli.json);
             Ok(())
         }
+        Command::Refresh { project } => return refresh(&config, project.as_deref(), cli.json),
         Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Handles arguments clap didn't turn into a command: `--help`, or wrong usage.
@@ -360,11 +371,12 @@ fn check_config(file: &Path, json: bool) -> Result<(), Error> {
 }
 
 fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error> {
-    let projects = list::list(config, project)?;
+    let listed = list::list(config, project)?;
     if json {
-        print(&json!({ "projects": projects }));
+        print(&json!(listed));
         return Ok(());
     }
+    let Listed { projects, sources } = listed;
     if projects.is_empty() {
         print(&"No Projects yet. Run moira inside a git repo to add it.");
     }
@@ -390,11 +402,73 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
                 worktree.path
             ));
         }
+        let has_worktree = |key: &str| {
+            let mut issues = project
+                .worktrees
+                .iter()
+                .filter_map(|row| row.issue.as_ref());
+            issues.any(|issue| issue.key == key)
+        };
+        for issue in &project.issues {
+            if !has_worktree(&issue.key) {
+                let details = describe_details(&issue.details);
+                print(&format_args!("  (no Worktree)  {}{details}", issue.key));
+            }
+        }
         if let Some(error) = &project.error {
             eprintln!("warning: {}: {}", project.name, error.message);
         }
     }
+    for SourceRow {
+        name,
+        kind,
+        age,
+        error,
+    } in &sources
+    {
+        let name = format!("{name} ({})", kind.name());
+        match age {
+            Some(age) => print(&format_args!("{name}  fetched {}", describe_age(*age))),
+            None => print(&format_args!("{name}  never fetched, use moira refresh")),
+        }
+        if let Some(error) = error {
+            eprintln!("warning: {name}: {}", error.message);
+        }
+    }
     Ok(())
+}
+
+fn describe_age(seconds: u64) -> String {
+    match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        _ => format!("{} h ago", seconds / 3600),
+    }
+}
+
+/// Exits 1 if a source failed, after saying how each one went.
+fn refresh(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode, Error> {
+    let sources = refresh::refresh(config, project)?;
+    let failed = sources.iter().any(|source| source.error.is_some());
+    let code = ExitCode::from(u8::from(failed));
+    if json {
+        print(&json!({ "sources": sources }));
+        return Ok(code);
+    }
+    if sources.is_empty() {
+        print(&"No Project has a Tracker moira can read.");
+    }
+    for source in &sources {
+        let name = format!("{} ({})", source.name, source.kind.name());
+        match &source.error {
+            Some(error) => eprintln!("error: {name}: {}", error.message),
+            None => print(&format_args!("{name}  refreshed")),
+        }
+        for warning in &source.warnings {
+            eprintln!("warning: {name}: {warning}");
+        }
+    }
+    Ok(code)
 }
 
 /// The Issue as the end of a Worktree's line.
@@ -403,10 +477,26 @@ fn describe_issue(issue: &Issue) -> String {
         .into_iter()
         .filter_map(|(applies, note)| applies.then_some(note))
         .collect();
+    let details = issue.details.as_ref().map(describe_details);
+    let details = details.unwrap_or_default();
     if notes.is_empty() {
-        return format!("  {}", issue.key);
+        return format!("  {}{details}", issue.key);
     }
-    format!("  {} ({})", issue.key, notes.join(", "))
+    format!("  {} ({}){details}", issue.key, notes.join(", "))
+}
+
+/// The title, the Tracker's state and the State category, which often has the same name.
+fn describe_details(details: &Details) -> String {
+    let Details {
+        title,
+        state,
+        category,
+        ..
+    } = details;
+    if state.to_lowercase() == category.to_lowercase() {
+        return format!("  {title}  {state}");
+    }
+    format!("  {title}  {state} ({category})")
 }
 
 fn print_linked(linked: &Linked, json: bool) {

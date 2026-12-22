@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects and their Worktrees, opens a branch's Worktree in a Tab, and remembers which Issue a Worktree is for.
+It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, opens a branch's Worktree in a Tab, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -72,6 +72,28 @@ scope = ["ENG"] # the prefixes of its keys; not needed for GitHub
 - **Guesses:** a Worktree without a stored link gets one from its branch's name, such as `eng-12-login` or, for GitHub, `42-login`. `moira list` marks it as a guess, and moira never stores it.
 
 A stored link lasts as long as the branch, even without a Worktree. Renaming the branch loses it.
+
+## Issues
+
+For now, moira reads Issues from Orbit only.
+
+```toml
+[tracker.lab]
+kind = "orbit"
+base_url = "https://orbit.example.com"
+token_file = "/run/secrets/orbit_token" # or token_command, or the variable ORBIT_TOKEN
+
+[project."/path/to/repo"]
+account = "lab"
+scope = ["MOIRA"]
+```
+
+Create the token in Orbit under Settings → API & MCP. It has to be a personal one, with `tasks:read` for those projects.
+
+- **`moira refresh`** fetches your Issues that aren't done or cancelled and those of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
+- **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
+
+What was fetched is in `~/.cache/moira`, which is safe to delete.
 
 ## Development
 

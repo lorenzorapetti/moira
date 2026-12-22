@@ -1,0 +1,29 @@
+{
+  "id": "01a00000-0000-7000-8000-000000000103",
+  "project_id": "01a00000-0000-7000-8000-000000000003",
+  "number": 3,
+  "status_id": "01a00000-0000-7000-8000-000000000014",
+  "title": "Research the API",
+  "description": "Some *Markdown*.",
+  "priority": "none",
+  "assignee_ids": [
+    "01a00000-0000-7000-8000-000000000002"
+  ],
+  "label_ids": [],
+  "due_start_at": null,
+  "due_at": null,
+  "recurrence": null,
+  "milestone_id": null,
+  "cycle_id": null,
+  "estimate": null,
+  "created_at": "2026-01-02T03:04:05Z",
+  "updated_at": "2026-01-02T03:04:05Z",
+  "completed_at": "2026-01-02T03:04:05Z",
+  "creator_id": "01a00000-0000-7000-8000-000000000002",
+  "creator_service_account": null,
+  "external_id": null,
+  "version": 4503599627370492,
+  "parent_task_id": null,
+  "identifier": "MOIRA-3",
+  "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000103?workspace=01a00000-0000-7000-8000-000000000001"
+}

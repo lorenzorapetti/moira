@@ -18,7 +18,6 @@ pub struct Token(String);
 
 impl Token {
     /// The token itself, for a request and nothing else.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no Tracker or Forge asks yet"))]
     pub fn secret(&self) -> &str {
         &self.0
     }

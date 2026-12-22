@@ -1,0 +1,37 @@
+{
+  "token": {
+    "id": "01a00000-0000-7000-8000-000000000004",
+    "name": "moira",
+    "scopes": [
+      "tasks:read",
+      "tasks:write"
+    ],
+    "project_ids": [
+      "01a00000-0000-7000-8000-000000000003"
+    ],
+    "expires_at": null
+  },
+  "workspace": {
+    "id": "01a00000-0000-7000-8000-000000000001",
+    "name": "Lab"
+  },
+  "workspaces": [
+    {
+      "id": "01a00000-0000-7000-8000-000000000001",
+      "name": "Lab",
+      "scopes": [
+        "tasks:read",
+        "tasks:write"
+      ],
+      "project_ids": [
+        "01a00000-0000-7000-8000-000000000003"
+      ]
+    }
+  ],
+  "user": {
+    "id": "01a00000-0000-7000-8000-000000000002",
+    "email": "me@example.com",
+    "display_name": "Me"
+  },
+  "service_account": null
+}

@@ -17,6 +17,7 @@ $ moira list --json
     {
       "branch": "main",
       "error": null,
+      "issues": [],
       "missing": false,
       "name": "moira",
       "old": false,
@@ -49,7 +50,8 @@ $ moira list --json
         }
       ]
     }
-  ]
+  ],
+  "sources": []
 }
 exit 0
 

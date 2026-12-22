@@ -83,6 +83,19 @@ pub fn name<'a>(config: &'a Config, path: &'a str) -> &'a str {
     config.project_name(path).or_else(folder).unwrap_or(path)
 }
 
+/// The Projects a command about all of them is asked for: the one its
+/// `--project` means, or else every one.
+pub fn select<'a>(
+    config: &Config,
+    state: &'a State,
+    argument: Option<&str>,
+) -> Result<Vec<&'a str>, Error> {
+    match argument {
+        Some(argument) => Ok(vec![find(config, state, argument)?]),
+        None => Ok(state.projects.keys().map(String::as_str).collect()),
+    }
+}
+
 /// Finds the Project a `--project` argument means, by name or else by path.
 pub fn find<'a>(config: &Config, state: &'a State, argument: &str) -> Result<&'a str, Error> {
     let paths = || state.projects.keys().map(String::as_str);

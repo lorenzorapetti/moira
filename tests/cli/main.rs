@@ -3,11 +3,13 @@
 mod config;
 mod contract;
 mod hand_off;
+mod http;
 mod links;
 mod list;
 mod open;
 mod plugin;
 mod records;
+mod refresh;
 mod rex;
 mod sandbox;
 mod state;

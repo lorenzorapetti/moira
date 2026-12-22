@@ -1,0 +1,9 @@
+{
+  "type": "https://orbit.example.com/problems/rate_limit_exceeded",
+  "title": "Too many requests",
+  "status": 429,
+  "code": "rate_limit_exceeded",
+  "detail": "Try again later.",
+  "instance": "/api/public/v1",
+  "request_id": "01a00000-0000-7000-8000-000000000900"
+}

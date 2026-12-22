@@ -9,7 +9,8 @@ Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cl
 Usage: moira [OPTIONS] <COMMAND>
 
 Commands:
-  list     List every Project with its Worktrees
+  list     List every Project with its Worktrees and my Issues, as last fetched
+  refresh  Fetch my Issues and those of the Worktrees now, and wait for them
   open     Make or find the Worktree of a branch
   link     Store which Issue a Worktree is for
   unlink   Clear the stored Issue Link of a Worktree
@@ -31,12 +32,30 @@ Exit codes:
 
 $ moira list
 
-List every Project with its Worktrees
+List every Project with its Worktrees and my Issues, as last fetched
 
 Usage: moira list [OPTIONS]
 
 Options:
       --project <PROJECT>  List only this Project, given by name or path
+      --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+  6  protocol mismatch
+
+$ moira refresh
+
+Fetch my Issues and those of the Worktrees now, and wait for them
+
+Usage: moira refresh [OPTIONS]
+
+Options:
+      --project <PROJECT>  Refresh only this Project, given by name or path
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help

@@ -194,6 +194,29 @@ scope = [\"ENG\", \"OPS\"]
         ));
     }
 
+    /// Binds the Project at this folder to `MOIRA` of the Orbit at this URL.
+    pub fn bind_to_orbit(&self, folder: &str, url: &str) {
+        let path = self.path(folder);
+        let token = self.path("home/token");
+        fs::write(&token, "orb_test\n").expect("write the token");
+        self.config(&format!(
+            "\
+[[state_category]]
+name = \"Review\"
+kind = \"started\"
+[state_map]
+\"In Progress\" = \"Review\"
+[tracker.lab]
+kind = \"orbit\"
+base_url = {url:?}
+token_file = {token:?}
+[project.{path:?}]
+account = \"lab\"
+scope = [\"MOIRA\"]
+"
+        ));
+    }
+
     /// A program that gets only the sandbox's own environment.
     pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
