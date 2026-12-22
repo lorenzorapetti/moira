@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::cache;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::issue_branch::{self, Asked};
@@ -177,8 +178,9 @@ struct HandedOff {
     warnings: Vec<String>,
 }
 
-/// The Worktree's oldest living Tab and the Project's session, if it is living.
-/// The records of closed Tabs stay, since Undo Close can bring them back.
+/// The Worktree's Tab used last, or else its oldest living one, and the Project's
+/// session, if it is living. The records of closed Tabs stay, since Undo Close can
+/// bring them back.
 fn find_tab_and_session(
     store: &Store,
     project: &str,
@@ -195,13 +197,19 @@ fn find_tab_and_session(
     let mut found = rex::find(&ids)?;
     // What is left after the Tabs is the Project's session, if it has one.
     let session = found.split_off(tabs.len()).pop().flatten();
-    // The daemon will know which Tab was used last. Until then the oldest wins.
-    let tab = tabs.iter().zip(found).find_map(|(window, session)| {
+    let living = tabs.iter().zip(found).filter_map(|(window, session)| {
         Some(Tab {
             window_id: window.clone(),
             session_id: session?,
         })
     });
+    let mut living: Vec<Tab> = living.collect();
+    // Only the daemon knows it. If that Tab is closed, the oldest one wins, and not
+    // the one used before it.
+    let used = cache::load_used_windows();
+    let last = used.iter().find(|window| tabs.contains(window));
+    let position = living.iter().position(|tab| Some(&tab.window_id) == last);
+    let tab = (!living.is_empty()).then(|| living.swap_remove(position.unwrap_or(0)));
     Ok((tab, session))
 }
 

@@ -1,6 +1,7 @@
 //! `moira daemon`: one copy, for as long as Rex runs, that records new Tabs.
 
 use std::fs::{self, File};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -574,4 +575,185 @@ fn when_rex_cannot_tell_the_tabs_it_ends_so_that_the_next_one_checks_them_all() 
     send_created(&mut events, "window:1", "session:a");
     let run = daemon.end();
     assert_eq!((run.stderr.as_str(), run.code), (error, Some(1)));
+}
+
+/// Rex says that another tab of this session is the active one now.
+fn activate(events: &mut EventStream, window: &str) {
+    let event = json!({"type": "session_event", "payload": {
+        "session_id": "session:a",
+        "event": {"type": "active_window_changed", "payload": {"window_id": window}},
+    }});
+    events.send(format!("{event}\n").as_bytes());
+}
+
+/// `sandbox` with the living Tabs `window:1` and `window:2` of `feature`, and
+/// `window:3` of `other`.
+fn with_tabs() -> (Sandbox, EventStream) {
+    let (sandbox, events) = sandbox();
+    sandbox.worktree("home/moira", "other");
+    let project = json!({"worktrees": {
+        "feature": {"tabs": ["window:1", "window:2"]},
+        "other": {"tabs": ["window:3"]},
+    }});
+    let path = sandbox.path("home/moira");
+    let state = json!({"version": 1, "projects": { path: project }});
+    fs::write(sandbox.dir("state/moira/state.json"), state.to_string()).unwrap();
+    sandbox.rex_finds(&[
+        ("window:1", Some("session:a")),
+        ("window:2", Some("session:a")),
+    ]);
+    (sandbox, events)
+}
+
+/// Where the daemon keeps which tabs were used last.
+fn used_file(sandbox: &Sandbox) -> PathBuf {
+    sandbox.dir("cache/moira/v1/used-windows.json")
+}
+
+/// The tabs the daemon saw in use, the last one first.
+fn used_windows(sandbox: &Sandbox) -> Value {
+    serde_json::from_slice(&fs::read(used_file(sandbox)).unwrap()).unwrap()
+}
+
+/// The Tab that `moira open` goes to for the Worktree `feature`.
+fn opened_tab(sandbox: &Sandbox) -> Value {
+    let run = sandbox.moira_in("home/moira", &["open", "feature", "--json"]);
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(0)));
+    run.json()["tab"]["window_id"].clone()
+}
+
+#[test]
+fn opening_a_worktree_goes_to_the_tab_used_last() {
+    let (sandbox, mut events) = with_tabs();
+    let state = fs::read(sandbox.dir("state/moira/state.json")).unwrap();
+    let daemon = Daemon::start(&sandbox);
+    assert_eq!(opened_tab(&sandbox), "window:1");
+
+    activate(&mut events, "window:2");
+    wait_until("the second Tab is the last one", || {
+        opened_tab(&sandbox) == "window:2"
+    });
+    activate(&mut events, "window:1");
+    wait_until("the first Tab is the last one", || {
+        opened_tab(&sandbox) == "window:1"
+    });
+    // What the user does elsewhere changes nothing for this Worktree, and neither
+    // does a new daemon.
+    for window in ["window:2", "window:3", "window:none"] {
+        activate(&mut events, window);
+    }
+    wait_until("the second Tab is the last one again", || {
+        opened_tab(&sandbox) == "window:2"
+    });
+    daemon.kill();
+    drop(events);
+    let mut events = sandbox.rex_events();
+    let _daemon = Daemon::start(&sandbox);
+    activate(&mut events, "window:4");
+    wait_until("the new daemon wrote the cache", || {
+        used_windows(&sandbox)[0] == "window:4"
+    });
+    assert_eq!(opened_tab(&sandbox), "window:2");
+
+    // Whose Tab each one is stays in the state, which nobody touched.
+    let state_now = fs::read(sandbox.dir("state/moira/state.json")).unwrap();
+    assert_eq!(state_now, state);
+}
+
+#[test]
+fn without_a_usable_cache_or_with_that_tab_closed_the_oldest_living_one_opens() {
+    let (sandbox, _events) = with_tabs();
+    let file = used_file(&sandbox);
+    assert_eq!(opened_tab(&sandbox), "window:1");
+    assert!(!file.exists());
+
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for damaged in [
+        "",
+        "[\"window:2\"",
+        "{\"window:2\": 1}",
+        "[\"window:2\", 1]",
+    ] {
+        fs::write(&file, damaged).unwrap();
+        assert_eq!(opened_tab(&sandbox), "window:1", "{damaged}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
+    }
+
+    // The third Tab was used last, and before it the second one.
+    let path = sandbox.path("home/moira");
+    let tabs = ["window:1", "window:2", "window:3"];
+    let project = json!({"worktrees": {"feature": {"tabs": tabs}}});
+    let state = json!({"version": 1, "projects": { path: project }});
+    fs::write(sandbox.dir("state/moira/state.json"), state.to_string()).unwrap();
+    fs::write(&file, r#"["window:3", "window:2", "window:1"]"#).unwrap();
+    let a = Some("session:a");
+    for (first, third, expected) in [
+        (a, a, "window:3"),
+        (a, None, "window:1"),
+        (None, None, "window:2"),
+    ] {
+        sandbox.rex_finds(&[("window:1", first), ("window:2", a), ("window:3", third)]);
+        assert_eq!(opened_tab(&sandbox), expected);
+    }
+}
+
+#[test]
+fn a_damaged_cache_of_used_tabs_is_replaced() {
+    let (sandbox, mut events) = with_tabs();
+    fs::create_dir_all(used_file(&sandbox).parent().unwrap()).unwrap();
+    fs::write(used_file(&sandbox), "damaged").unwrap();
+    let _daemon = Daemon::start(&sandbox);
+
+    activate(&mut events, "window:2");
+
+    wait_until("the second Tab is the last one", || {
+        opened_tab(&sandbox) == "window:2"
+    });
+}
+
+#[test]
+fn the_cache_of_used_tabs_is_written_at_most_once_a_second_and_ends_with_the_latest() {
+    let (sandbox, mut events) = with_tabs();
+    let _daemon = Daemon::start(&sandbox);
+    let file = used_file(&sandbox);
+    let mut writes = Vec::new();
+    let mut look = || {
+        let written = fs::metadata(&file).and_then(|file| file.modified()).ok();
+        if written.is_some() && writes.last() != written.as_ref() {
+            writes.extend(written);
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+
+    for number in 0..250 {
+        activate(&mut events, &format!("window:{}", number % 7));
+        look();
+    }
+    activate(&mut events, "window:latest");
+    wait_until("the latest tab is saved", || {
+        look();
+        file.exists() && used_windows(&sandbox)[0] == "window:latest"
+    });
+
+    assert!(writes.len() >= 2, "{writes:?}");
+    for pair in writes.windows(2) {
+        let between = pair[1].duration_since(pair[0]).unwrap();
+        // The file system's clock is a little coarse.
+        assert!(between > Duration::from_millis(980), "{writes:?}");
+    }
+}
+
+#[test]
+fn the_tab_used_just_before_rex_ends_is_saved() {
+    let (sandbox, mut events) = with_tabs();
+    let mut daemon = Daemon::start(&sandbox);
+    activate(&mut events, "window:1");
+    wait_until("the first Tab is saved", || used_file(&sandbox).exists());
+
+    activate(&mut events, "window:2");
+    drop(events);
+    let run = daemon.end();
+
+    assert_eq!(run.code, Some(1));
+    assert_eq!(used_windows(&sandbox), json!(["window:2", "window:1"]));
 }

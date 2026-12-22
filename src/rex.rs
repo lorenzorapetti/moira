@@ -136,6 +136,13 @@ pub fn windows(only: Option<&Created>) -> Result<Vec<Window>, Unavailable> {
     Ok(answer.tabs)
 }
 
+/// What the daemon wants to know of what happens in Rex.
+pub enum Event {
+    Created(Created),
+    /// The window with this ID became the active one of its session.
+    Activated(String),
+}
+
 /// A new tab, or a new session with all its tabs.
 #[derive(Serialize)]
 pub struct Created {
@@ -144,23 +151,24 @@ pub struct Created {
     window_id: Option<String>,
 }
 
-impl Created {
-    /// What a line of `rex events` says was created. A new session has its first
-    /// tabs already, without an event for them.
+impl Event {
+    /// What a line of `rex events` says. A new session has its first tabs already,
+    /// without an event for them.
     fn read(line: &[u8]) -> Option<Self> {
         let event: Value = serde_json::from_slice(line).ok()?;
         let text = |pointer| event.pointer(pointer).and_then(Value::as_str);
-        let (session_id, window_id) = match (text("/type")?, text("/payload/event/type")) {
-            ("session_created", _) => (text("/payload/session/session_id")?, None),
-            ("session_event", Some("window_created")) => (
-                text("/payload/session_id")?,
-                Some(text("/payload/event/payload/window_id")?.to_owned()),
-            ),
+        let window = || text("/payload/event/payload/window_id").map(str::to_owned);
+        Some(match (text("/type")?, text("/payload/event/type")) {
+            ("session_created", _) => Self::Created(Created {
+                session_id: text("/payload/session/session_id")?.to_owned(),
+                window_id: None,
+            }),
+            ("session_event", Some("window_created")) => Self::Created(Created {
+                session_id: text("/payload/session_id")?.to_owned(),
+                window_id: Some(window()?),
+            }),
+            ("session_event", Some("active_window_changed")) => Self::Activated(window()?),
             _ => return None,
-        };
-        Some(Self {
-            session_id: session_id.to_owned(),
-            window_id,
         })
     }
 }
@@ -170,7 +178,9 @@ impl Created {
 pub struct Events {
     rex: Child,
     /// One for each line, also for those moira can't read or has no use for.
-    lines: Receiver<io::Result<Option<Created>>>,
+    lines: Receiver<io::Result<Option<Event>>>,
+    /// What the line said that showed that events arrive.
+    first: Option<Event>,
 }
 
 impl Events {
@@ -187,25 +197,29 @@ impl Events {
         thread::spawn(move || {
             for line in stdout.split(b'\n') {
                 let is_over = line.is_err();
-                let line = line.map(|line| Created::read(&line));
+                let line = line.map(|line| Event::read(&line));
                 if sender.send(line).is_err() || is_over {
                     break;
                 }
             }
         });
-        let mut events = Self { rex, lines };
-        events.wait_until_live()?;
+        let mut events = Self {
+            rex,
+            lines,
+            first: None,
+        };
+        events.first = events.wait_until_live()?;
         Ok(events)
     }
 
     /// Rex doesn't say when the stream starts. But any other client is an event, so
-    /// moira is one until the first event is there.
-    fn wait_until_live(&mut self) -> Result<(), Unavailable> {
+    /// moira is one until the first event is there. Returns that one.
+    fn wait_until_live(&mut self) -> Result<Option<Event>, Unavailable> {
         for _ in 0..LIVE_TRIES {
             // If this fails, the stream ends too and says why.
             let _ = find(&[]);
             match self.lines.recv_timeout(LIVE_RETRY) {
-                Ok(Ok(_)) => return Ok(()),
+                Ok(Ok(event)) => return Ok(event),
                 Ok(Err(error)) => return Err(failed("rex", &error.to_string())),
                 Err(RecvTimeoutError::Disconnected) => return Err(self.end()),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -214,15 +228,18 @@ impl Events {
         Err(Unavailable::CantTell("it sends no events".to_owned()))
     }
 
-    /// Waits for the next thing created, or returns None at the timeout. The error is
+    /// Waits for the next event of use, or returns None at the timeout. The error is
     /// why the stream is over.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<Created>, Unavailable> {
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Event>, Unavailable> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
                 Ok(Ok(None)) => {}
-                Ok(Ok(created)) => return Ok(created),
+                Ok(Ok(event)) => return Ok(event),
                 Ok(Err(error)) => return Err(failed("rex", &error.to_string())),
                 Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(RecvTimeoutError::Disconnected) => return Err(self.end()),

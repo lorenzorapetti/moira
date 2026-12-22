@@ -61,6 +61,28 @@ pub fn save_listing(project: &str, listing: &Listing) {
     }
 }
 
+/// The Rex windows used last, the latest first. Most of them are no Tabs: only the
+/// state knows whose Tab one is. A damaged file counts as missing.
+pub fn load_used_windows() -> Vec<String> {
+    let load = || serde_json::from_slice(&fs::read(used_windows_file()?).ok()?).ok();
+    load().unwrap_or_default()
+}
+
+/// Saves the windows used last. Only the daemon does, so it needs no lock. A failure
+/// is only worth a warning.
+pub fn save_used_windows(windows: &[String]) {
+    let Some(file) = used_windows_file() else {
+        return;
+    };
+    if let Err(error) = replace(&file, &windows) {
+        eprintln!("warning: can't cache {}: {error}", file.display());
+    }
+}
+
+fn used_windows_file() -> Option<PathBuf> {
+    Some(xdg::cache_dir()?.join(VERSION).join("used-windows.json"))
+}
+
 /// Replaces the file in one step, so that readers need no lock.
 fn replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
     if let Some(folder) = file.parent() {

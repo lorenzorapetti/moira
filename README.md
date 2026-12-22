@@ -51,7 +51,7 @@ require("moira").setup{
 - **From a key or the palette** ("Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
 - **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
-Both go to the Worktree's Tab if it has one, and make one otherwise. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
+Both go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last while `moira daemon` runs, or else to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
 
 Rex stops an action after 30 s, which includes worktrunk's `pre-start` hooks when you open from a key. Put slow work in `post-start`.
 

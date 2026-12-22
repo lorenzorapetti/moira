@@ -1,17 +1,20 @@
-//! The daemon: one process that follows Rex for as long as it runs, and records the
-//! Tabs the user creates. Its output is its log.
+//! The daemon: one process that follows Rex for as long as it runs, records the Tabs
+//! the user creates, and remembers which were used last. Its output is its log.
 
 use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
 use std::fs::{self, File, TryLockError};
 use std::io;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use crate::cache;
 use crate::error::{Error, Kind};
 use crate::lock;
 use crate::parallel;
 use crate::project;
 use crate::records::{self, NewTab};
-use crate::rex::{self, Created, Events, Window};
+use crate::rex::{self, Created, Event, Events, Window};
 use crate::state::{State, Store};
 use crate::xdg;
 
@@ -22,6 +25,10 @@ const STATE_CHECK: Duration = Duration::from_secs(5);
 /// How long to wait for the state at once. It is short, because the folders of new
 /// tabs have to be read before the user goes elsewhere.
 const LOCK_TIMEOUT: Duration = Duration::from_millis(100);
+/// How often to save at most which windows were used last.
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// How many windows to remember. Nothing tells which closed ones stay closed.
+const USED_WINDOWS: usize = 500;
 
 /// Another daemon runs, so this one has nothing to do.
 pub struct AlreadyRunning;
@@ -43,17 +50,82 @@ pub fn run() -> Result<AlreadyRunning, Error> {
         waiting: VecDeque::new(),
         is_late: false,
     };
+    let mut used = Used::load();
+    let Err(error) = follow(&mut events, &mut watch, &mut used);
+    used.finish();
+    Err(error)
+}
+
+/// Handles the events until something fails.
+fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<Infallible, Error> {
     watch.check(None)?;
     loop {
         watch.record()?;
+        used.save_if_due();
         let timeout = if watch.waiting.is_empty() {
             STATE_CHECK
         } else {
             RETRY
         };
+        let timeout = used.due_in().map_or(timeout, |due| due.min(timeout));
         match events.next(timeout)? {
-            Some(created) => watch.check(Some(&created))?,
+            Some(Event::Created(created)) => watch.check(Some(&created))?,
+            Some(Event::Activated(window)) => used.add(window),
             None => drop(watch.store.read()?),
+        }
+    }
+}
+
+/// The windows used last. They don't have to be Tabs, since one can be used before it
+/// is recorded.
+struct Used {
+    /// The latest first.
+    windows: Vec<String>,
+    /// Whether the cache doesn't have them yet.
+    is_unsaved: bool,
+    saved_at: Option<Instant>,
+}
+
+impl Used {
+    fn load() -> Self {
+        Self {
+            windows: cache::load_used_windows(),
+            is_unsaved: false,
+            saved_at: None,
+        }
+    }
+
+    fn add(&mut self, window: String) {
+        if self.windows.first() == Some(&window) {
+            return;
+        }
+        self.windows.retain(|other| *other != window);
+        self.windows.insert(0, window);
+        self.windows.truncate(USED_WINDOWS);
+        self.is_unsaved = true;
+    }
+
+    /// How long until the next save, or None if there is nothing to save.
+    fn due_in(&self) -> Option<Duration> {
+        let since = self.saved_at.map(|saved_at| saved_at.elapsed());
+        let left = since.map_or(Duration::ZERO, |since| SAVE_INTERVAL.saturating_sub(since));
+        self.is_unsaved.then_some(left)
+    }
+
+    fn save_if_due(&mut self) {
+        if self.due_in() == Some(Duration::ZERO) {
+            cache::save_used_windows(&self.windows);
+            // Also after a failure, so that it doesn't fill the log.
+            self.is_unsaved = false;
+            self.saved_at = Some(Instant::now());
+        }
+    }
+
+    /// Saves what is left before the daemon ends, not sooner than it may.
+    fn finish(&mut self) {
+        if let Some(due) = self.due_in() {
+            thread::sleep(due);
+            self.save_if_due();
         }
     }
 }
