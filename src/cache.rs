@@ -198,11 +198,11 @@ impl Found {
     }
 
     /// Why the source can't be reached, if that turned out only after my Issues.
-    /// One Issue can be what it fails on, but hardly all of them.
+    /// One Issue can be what it fails on, but hardly all of several.
     pub fn outage(&self) -> Option<&Error> {
         let errors = self.others.iter().map(|(_, issue)| issue.as_ref().err());
         let mut errors = errors.map(|error| error.filter(|error| error.is_of_source()));
-        let first = errors.next()??;
+        let (first, _second) = (errors.next()??, errors.next()??);
         errors.all(|error| error.is_some()).then_some(first)
     }
 
@@ -374,6 +374,7 @@ impl NetworkFile {
         if error.kind == Kind::RateLimited {
             self.record(&Outcome {
                 failure: Some(error.clone()),
+                has_answered: false,
                 budget: None,
             });
         }
@@ -470,7 +471,7 @@ impl TrackerFile {
         TrackerSource { standing, ..source }
     }
 
-    pub fn network(&self) -> &NetworkFile {
+    pub fn source_file(&self) -> &NetworkFile {
         &self.file
     }
 
@@ -480,8 +481,11 @@ impl TrackerFile {
     }
 
     /// Saves one Issue, or why it can't be read, as moira began to ask for it
-    /// at this time.
+    /// at this time. If the reason is a rate limit, it holds for everyone.
     pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
+        if let Err(error) = &issue {
+            self.file.record_rate_limit(error);
+        }
         self.change(Some(facts), |source| {
             source.put(issue_id(&self.scope, key), began, issue, clock::now());
         });

@@ -54,7 +54,13 @@ pub fn choose(config: &Config, wt: &Wt, asked: &Asked) -> Result<IssueBranch, Er
         Some(branch) => branch,
         None => {
             let (tracker, issue) = fetched?;
-            name_new(asked, tracker.as_ref(), &issue)?
+            let named = name_new(asked, tracker.as_ref(), &issue);
+            if let Err(error) = &named {
+                let source = config.tracker(project).expect("a key is of a Tracker");
+                let file = TrackerFile::of(&source);
+                file.source_file().record_rate_limit(error);
+            }
+            named?
         }
     };
     Ok(IssueBranch { branch, warnings })
@@ -153,8 +159,5 @@ fn fetch(config: &Config, project: &str, key: &str) -> Result<(Box<dyn Tracker>,
     let began = clock::now();
     let issue = tracker.get(key);
     file.save_issue(key, began, issue.clone(), tracker.facts());
-    if let Err(error) = &issue {
-        file.network().record_rate_limit(error);
-    }
     Ok((tracker, issue?))
 }

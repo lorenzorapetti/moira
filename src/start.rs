@@ -510,13 +510,11 @@ fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
     let at = if has_changed { clock::now() } else { began };
     let issue = started.as_ref().map(|started| started.issue.clone());
     file.save_issue(key, at, issue.map_err(Clone::clone), tracker.facts());
-    let failures = match &started {
-        Ok(started) => vec![started.moving.error(), started.assigning.error()],
-        Err(error) => vec![Some(error)],
-    };
-    let mut failures = failures.into_iter().flatten();
-    if let Some(error) = failures.find(|error| error.kind == Kind::RateLimited) {
-        file.network().record_rate_limit(error);
+    if let Ok(started) = &started {
+        let failures = [started.moving.error(), started.assigning.error()];
+        for error in failures.into_iter().flatten() {
+            file.source_file().record_rate_limit(error);
+        }
     }
     started
 }

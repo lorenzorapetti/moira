@@ -13,9 +13,13 @@ const MINUTE: Time = 60 * 1000;
 const LONGEST: Time = 10 * MINUTE;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Standing {
-    /// Why the last refresh failed, if the source itself did.
+    /// Why the source can't be asked for a while.
     trouble: Option<Trouble>,
+    /// Only the user can tell when it is worth trying again. A source that couldn't
+    /// be reached since then says nothing about it.
+    token_rejected: bool,
     /// While little is left of an hourly budget.
     low_budget: Option<Wait>,
 }
@@ -30,8 +34,6 @@ enum Trouble {
         /// How many refreshes in a row failed like this.
         times: u32,
     },
-    /// Only the user can tell when it is worth trying again.
-    TokenRejected,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -44,6 +46,8 @@ struct Wait {
 pub struct Outcome {
     /// Why the source itself failed, and not only what moira asked it for.
     pub failure: Option<Error>,
+    /// Whether it gave something moira asked for, so that the token was fine.
+    pub has_answered: bool,
     /// None if it didn't say.
     pub budget: Option<Budget>,
 }
@@ -64,17 +68,19 @@ impl Wait {
 }
 
 impl Standing {
-    /// The standing after another refresh.
+    /// The standing after another refresh. It never ends a rate limit early, since
+    /// another command can have run into it during the refresh.
     pub fn after(&self, outcome: &Outcome, now: Time) -> Self {
-        let trouble = outcome.failure.as_ref().map(|error| match error.kind {
+        let failure = outcome.failure.as_ref();
+        let trouble = failure.and_then(|error| match error.kind {
             Kind::RateLimited => {
                 let told = error.retry_after.map(|wait| wait.as_millis());
                 let told = told.map(|wait| Time::try_from(wait).unwrap_or(Time::MAX));
-                Trouble::RateLimited {
+                Some(Trouble::RateLimited {
                     wait: Wait::new(now, told.unwrap_or(MINUTE)),
-                }
+                })
             }
-            Kind::Auth => Trouble::TokenRejected,
+            Kind::Auth => None,
             _ => {
                 let before = match self.trouble {
                     Some(Trouble::Unreachable { times, .. }) => times,
@@ -82,20 +88,30 @@ impl Standing {
                 };
                 // 1, 2, 4 and 8 minutes, and then always the longest.
                 let wait = MINUTE << before.min(4);
-                Trouble::Unreachable {
+                Some(Trouble::Unreachable {
                     wait: Wait::new(now, wait.min(LONGEST)),
                     times: before.saturating_add(1),
-                }
+                })
             }
         });
+        let token_rejected = match failure {
+            Some(error) if error.kind == Kind::Auth => true,
+            Some(_) => self.token_rejected && !outcome.has_answered,
+            None => false,
+        };
         let low_budget = match &outcome.budget {
             Some(budget) => budget.low_until.map(|until| Wait { since: now, until }),
             None => self.low_budget,
         };
-        Self {
+        let mut next = Self {
             trouble,
+            token_rejected,
             low_budget,
+        };
+        if self.rate_limit_left(now) > next.rate_limit_left(now) {
+            next.trouble = self.trouble;
         }
+        next
     }
 
     /// Why nobody may ask the source for anything now. `service` is its name for
@@ -121,11 +137,10 @@ impl Standing {
     /// Whether an automatic refresh should fetch a Project whose last refresh was
     /// this one, if any. `max_age` is how old what it fetched may be.
     pub fn is_due(&self, last: Option<&LastRefresh>, max_age: Time, now: Time) -> bool {
-        if self.low_budget_left(now).is_some() {
+        if self.token_rejected || self.low_budget_left(now).is_some() {
             return false;
         }
         let retry_at = match self.trouble {
-            Some(Trouble::TokenRejected) => return false,
             Some(Trouble::RateLimited { wait } | Trouble::Unreachable { wait, .. }) => {
                 if wait.left(now).is_some() {
                     return false;
@@ -154,6 +169,7 @@ mod tests {
     fn failed(kind: Kind) -> Outcome {
         Outcome {
             failure: Some(Error::new(kind, "")),
+            has_answered: false,
             budget: None,
         }
     }
@@ -161,6 +177,7 @@ mod tests {
     fn succeeded(low_until: Option<Time>) -> Outcome {
         Outcome {
             failure: None,
+            has_answered: true,
             budget: Some(Budget { low_until }),
         }
     }
@@ -224,11 +241,47 @@ mod tests {
         assert_eq!(standing.rate_limit_left(NOW), Some(MINUTE));
     }
 
+    /// Such as one that moira start ran into while a refresh was at its end.
+    #[test]
+    fn a_rate_limit_is_never_shortened() {
+        let limited = |seconds| {
+            let mut outcome = failed(Kind::RateLimited);
+            outcome.failure.as_mut().unwrap().retry_after = Some(Duration::from_secs(seconds));
+            outcome
+        };
+        let standing = Standing::default().after(&limited(300), NOW);
+        for outcome in [
+            succeeded(None),
+            failed(Kind::Unavailable),
+            failed(Kind::Auth),
+            limited(60),
+        ] {
+            let after = standing.after(&outcome, NOW + MINUTE);
+            assert_eq!(after.rate_limit_left(NOW + MINUTE), Some(4 * MINUTE));
+        }
+
+        let longer = standing.after(&limited(600), NOW + MINUTE);
+        assert_eq!(longer.rate_limit_left(NOW + MINUTE), Some(10 * MINUTE));
+        let over = standing.after(&succeeded(None), NOW + 5 * MINUTE);
+        assert!(is_due(&over, NOW + 5 * MINUTE, NOW + 6 * MINUTE));
+    }
+
     #[test]
     fn a_rejected_token_is_never_tried_again_by_itself() {
         let standing = Standing::default().after(&failed(Kind::Auth), NOW);
         assert!(!is_due(&standing, NOW, NOW + 10_000 * MINUTE));
         assert_eq!(standing.rate_limit_left(NOW), None);
+
+        // Nobody looked at the token.
+        for kind in [Kind::Unavailable, Kind::RateLimited] {
+            let mut outcome = failed(kind);
+            let after = standing.after(&outcome, NOW);
+            assert!(!is_due(&after, NOW, NOW + 100 * MINUTE));
+            // It failed only after it had taken the token.
+            outcome.has_answered = true;
+            let after = standing.after(&outcome, NOW);
+            assert!(is_due(&after, NOW, NOW + 100 * MINUTE));
+        }
 
         let standing = standing.after(&succeeded(None), NOW);
         assert!(is_due(&standing, NOW, NOW + MINUTE));

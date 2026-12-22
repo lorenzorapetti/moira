@@ -1,12 +1,12 @@
 //! A Project whose Issues live in GitHub.
 
 use std::fs;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::http::Github;
-use crate::sandbox::{self, Run, Sandbox, failure, listed, refresh, writes};
+use crate::sandbox::{self, Run, Sandbox, failure, listed, now, refresh, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this GitHub.
 pub fn sandbox(github: &Github) -> Sandbox {
@@ -322,8 +322,7 @@ fn my_login_is_remembered_until_it_can_be_wrong() {
 fn a_used_up_hour_is_a_rate_limit_until_its_reset() {
     let github = Github::start();
     let sandbox = sandbox(&github);
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let reset = since.as_secs() + 1000;
+    let reset = now() / 1000 + 1000;
     let headers = format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n");
     let error = json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit"}]});
     let operation = Github::operation("Viewer");

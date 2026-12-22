@@ -77,8 +77,15 @@ impl<'a> Turn<'a> {
         }))
     }
 
+    /// Keeps the Projects this refresh is about. Those whose data is the oldest come
+    /// first, so that everyone has a chance if the time isn't enough for all.
+    pub fn choose<T>(&self, projects: &mut Vec<T>, last: impl Fn(&T) -> Option<&LastRefresh>) {
+        projects.retain(|project| self.is_for(last(project)));
+        projects.sort_by_key(|project| last(project).and_then(|last| last.at));
+    }
+
     /// Whether this refresh is about a Project whose last one was this.
-    pub fn is_for(&self, last: Option<&LastRefresh>) -> bool {
+    fn is_for(&self, last: Option<&LastRefresh>) -> bool {
         match self.trigger {
             Trigger::Typed { .. } => true,
             Trigger::Automatic { max_age } => self.standing.is_due(last, max_age, self.began),
@@ -94,12 +101,6 @@ impl<'a> Turn<'a> {
             let is_new = last.at.is_some_and(|at| asked <= at && at <= self.began);
             is_new && last.error.is_none()
         })
-    }
-
-    /// Puts those first whose data is the oldest, so that everyone has a chance if
-    /// the time isn't enough for all.
-    pub fn sort<T>(projects: &mut [T], last: impl Fn(&T) -> Option<&LastRefresh>) {
-        projects.sort_by_key(|project| last(project).and_then(|last| last.at));
     }
 
     /// Whether this error says something about the source. After it answered, one

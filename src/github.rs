@@ -13,9 +13,10 @@ pub const HOST: &str = "github.com";
 pub const API: &str = "https://api.github.com";
 
 const BUDGETS: &[BudgetHeaders] = &[BudgetHeaders {
-    limit: "X-RateLimit-Limit",
+    total: "X-RateLimit-Limit",
     remaining: "X-RateLimit-Remaining",
     reset: "X-RateLimit-Reset",
+    is_of_work: false,
 }];
 
 /// The GraphQL API that belongs to this REST API.
@@ -72,7 +73,7 @@ pub fn refusal(error: &GraphqlError, otherwise: Option<Reason>) -> Refusal {
         Some("RATE_LIMITED" | "RATE_LIMIT") => Some(Reason::TooManyRequests),
         // The limit on many requests at once has no type.
         _ if http::is_rate_limit(&error.message) => Some(Reason::TooManyRequests),
-        Some("INSUFFICIENT_SCOPES") => Some(Reason::NoAccess),
+        Some("INSUFFICIENT_SCOPES") => Some(Reason::MissingScope),
         _ => otherwise,
     };
     Refusal {

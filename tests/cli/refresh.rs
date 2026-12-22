@@ -2,12 +2,12 @@
 
 use std::fs::{self, File};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::http::{Orbit, fixture};
-use crate::sandbox::{self, Run, Sandbox, failure, sandbox};
+use crate::sandbox::{self, Run, Sandbox, failure, now, sandbox};
 
 /// Adds a Project in this folder of `home`, bound to a project of the same Orbit.
 pub fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
@@ -518,8 +518,7 @@ fn a_refresh_that_waited_fetches_the_newest() {
         // What the other one leaves, and a link made in the meantime.
         let file = &sandbox.source_files(".json")[0];
         let mut cache: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let now = json!(u64::try_from(now.as_millis()).unwrap());
+        let now = json!(now());
         cache["projects"][sandbox.path("home/moira")]["at"] = now.clone();
         cache["issues"]["MOIRA-9"]["at"] = now;
         cache["issues"]["MOIRA-9"]["issue"]["Ok"]["title"] = json!("Old");

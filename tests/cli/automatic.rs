@@ -4,13 +4,13 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::net::TcpListener;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::http::{Github, Linear, Orbit, fixture};
 use crate::refresh::add_project;
-use crate::sandbox::{Run, Sandbox, assert_refreshed, failure, listed, refresh, sandbox};
+use crate::sandbox::{Run, Sandbox, assert_refreshed, failure, listed, now, refresh, sandbox};
 use crate::{forge, github, linear};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -42,11 +42,6 @@ fn wait_for_refresh(sandbox: &Sandbox) {
     for file in sandbox.source_files(".refresh.lock") {
         File::open(file).unwrap().lock().unwrap();
     }
-}
-
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    u64::try_from(since.as_millis()).unwrap()
 }
 
 #[test]
@@ -222,14 +217,78 @@ fn a_rate_limit_is_shared_with_start_and_open() {
     }
 }
 
+/// Opening a new Issue asks Linear twice.
+#[test]
+fn a_rate_limit_on_the_suggested_branch_is_shared_too() {
+    let linear = Linear::start();
+    linear.replies("Issue", "issue_12");
+    let sandbox = linear::sandbox(&linear);
+    let limited = Linear::fixture("rate_limited").to_string();
+    let operation = Linear::operation("SuggestedBranch");
+    let headers = "Retry-After: 300\r\n";
+    linear.server.reply_with(&operation, 429, headers, &limited);
+
+    let run = sandbox.moira_in("home/moira", &["open", "ENG-12", "--json"]);
+    assert_eq!(run.json()["error"]["kind"], "rate_limited", "{run:?}");
+    assert_eq!(linear.take_variables("SuggestedBranch").len(), 1);
+
+    assert_eq!(failure(&refresh(&sandbox)).0, "rate_limited");
+}
+
+/// Linear refuses a request that is more work than what is left, and then only its
+/// budgets say for how long.
+#[test]
+fn too_little_left_for_a_request_is_a_rate_limit_until_the_reset() {
+    let linear = Linear::start();
+    let sandbox = linear::sandbox(&linear);
+    let headers = format!(
+        "X-RateLimit-Complexity-Limit: 3000000\r\nX-RateLimit-Complexity-Remaining: 200\r\n\
+         X-RateLimit-Complexity-Reset: {}\r\n",
+        now() + 30 * 60 * 1000
+    );
+    let limited = Linear::fixture("rate_limited").to_string();
+    let operation = Linear::operation("Issues");
+    linear
+        .server
+        .reply_with(&operation, 400, &headers, &limited);
+    assert_eq!(failure(&refresh(&sandbox)).0, "rate_limited");
+    linear.replies("Issues", "mine");
+
+    sandbox.time_passes(29 * MINUTE);
+    assert_eq!(failure(&refresh(&sandbox)).0, "rate_limited");
+    sandbox.time_passes(MINUTE);
+    assert_refreshed(&refresh(&sandbox), "linear", &[]);
+}
+
+/// The token is fine for everything else.
+#[test]
+fn one_forbidden_or_broken_issue_does_not_stop_the_source() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-3-api");
+    sandbox.refresh_every("60s");
+    for (status, reply, kind) in [
+        (403, "insufficient_scope", "auth"),
+        (500, "rate_limited", "unavailable"),
+    ] {
+        orbit.fails(&Orbit::issue("MOIRA-3"), status, reply);
+        for _ in 0..3 {
+            assert_eq!(failure(&refresh_if_old(&sandbox)).0, kind);
+            sandbox.time_passes(MINUTE);
+        }
+    }
+}
+
 /// My Issues came, but none of the others did.
 #[test]
 fn an_outage_halfway_is_waited_out_too() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
-    sandbox.worktree("home/moira", "moira-3-api");
     sandbox.refresh_every("60s");
-    orbit.fails(&Orbit::issue("MOIRA-3"), 500, "rate_limited");
+    for (branch, key) in [("moira-3-api", "MOIRA-3"), ("moira-4-ui", "MOIRA-4")] {
+        sandbox.worktree("home/moira", branch);
+        orbit.fails(&Orbit::issue(key), 500, "rate_limited");
+    }
 
     for _ in 0..2 {
         assert_eq!(failure(&refresh_if_old(&sandbox)).0, "unavailable");

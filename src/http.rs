@@ -43,10 +43,14 @@ pub struct Limit {
 
 /// The headers about one budget of requests per hour.
 pub struct BudgetHeaders {
-    pub limit: &'static str,
+    /// How much there is in an hour.
+    pub total: &'static str,
     pub remaining: &'static str,
     /// The time since 1970, in seconds or milliseconds.
     pub reset: &'static str,
+    /// Whether it counts how much work the requests are, so that one can need more
+    /// than what is left.
+    pub is_of_work: bool,
 }
 
 /// What a service says is left of its hourly budgets.
@@ -58,6 +62,52 @@ pub struct Budget {
 
 const HOUR: Time = 60 * 60 * 1000;
 
+/// What the headers of one answer say about the budgets.
+struct BudgetReading {
+    budget: Budget,
+    /// When there are requests again, if none are left.
+    used_up_until: Option<Time>,
+    /// The same if there can be too little left for a request.
+    low_work_until: Option<Time>,
+}
+
+impl BudgetReading {
+    /// `number` reads a header. None without any about a budget.
+    fn new(
+        budgets: &[BudgetHeaders],
+        number: impl Fn(&str) -> Option<u64>,
+        now: Time,
+    ) -> Option<Self> {
+        let mut reading = None;
+        for names in budgets {
+            let (Some(remaining), Some(reset)) = (number(names.remaining), number(names.reset))
+            else {
+                continue;
+            };
+            let reading = reading.get_or_insert(Self {
+                budget: Budget { low_until: None },
+                used_up_until: None,
+                low_work_until: None,
+            });
+            // Linear has documented both units. In seconds, this is far in the future.
+            let is_in_seconds = reset < 100_000_000_000;
+            let reset = if is_in_seconds { reset * 1000 } else { reset };
+            if remaining == 0 {
+                reading.used_up_until = reading.used_up_until.max(Some(reset));
+            }
+            let total = number(names.total).unwrap_or_default();
+            if remaining == 0 || remaining.saturating_mul(10) < total {
+                let until = Some(reset.min(now + HOUR));
+                reading.budget.low_until = reading.budget.low_until.max(until);
+                if names.is_of_work {
+                    reading.low_work_until = reading.low_work_until.max(until);
+                }
+            }
+        }
+        reading
+    }
+}
+
 /// How much of the time has to be left for the request after a wait.
 pub const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
 
@@ -67,6 +117,8 @@ pub enum Reason {
     BadToken,
     /// The token is fine, but not for this.
     NoAccess,
+    /// The token can't do anything of this kind.
+    MissingScope,
     Missing,
     Conflict,
     TooManyRequests,
@@ -116,6 +168,8 @@ struct Answer {
     status: u16,
     /// How many seconds to wait before the next request, if it says so.
     retry_after: Option<u64>,
+    /// How long to wait if it wants fewer requests but doesn't say for how long.
+    until_reset: Option<u64>,
     body: Vec<u8>,
 }
 
@@ -262,7 +316,7 @@ impl Client {
                     200 => Reason::Unknown,
                     _ => Reason::of_answer(answer, &detail, is_change),
                 });
-                return Err(self.refused(reason, &detail, answer.retry_after));
+                return Err(self.refused(reason, &detail, answer));
             }
             if answer.status != 200 {
                 return self.read(answer, is_change).map_err(|error| Error {
@@ -353,33 +407,19 @@ impl Client {
             value.to_str().ok()?.parse().ok()
         };
         let now = clock::now();
-        let (mut used_up_until, mut low_until, mut has_budget) = (None, None, false);
-        for names in self.budgets {
-            let (Some(remaining), Some(reset)) = (number(names.remaining), number(names.reset))
-            else {
-                continue;
-            };
-            has_budget = true;
-            // Linear has documented both units. In seconds, this is far in the future.
-            let is_in_seconds = reset < 100_000_000_000;
-            let reset = if is_in_seconds { reset * 1000 } else { reset };
-            if remaining == 0 {
-                used_up_until = used_up_until.max(Some(reset));
-            }
-            let limit = number(names.limit).unwrap_or_default();
-            if remaining == 0 || remaining.saturating_mul(10) < limit {
-                low_until = low_until.max(Some(reset.min(now + HOUR)));
-            }
-        }
-        if has_budget {
+        let reading = BudgetReading::new(self.budgets, number, now);
+        if let Some(reading) = &reading {
             let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
-            *budget = Some(Budget { low_until });
+            *budget = Some(reading.budget);
         }
-        let until_reset = || Some(used_up_until?.saturating_sub(now).div_ceil(1000));
-        let retry_after = number("Retry-After").or_else(until_reset);
+        let seconds_until = |time: Time| time.saturating_sub(now).div_ceil(1000);
+        let used_up_until = reading.as_ref().and_then(|reading| reading.used_up_until);
+        let low_work_until = reading.and_then(|reading| reading.low_work_until);
+        let retry_after = number("Retry-After").or(used_up_until.map(seconds_until));
         Ok(Answer {
             status: response.status().as_u16(),
             retry_after,
+            until_reset: low_work_until.map(seconds_until),
             body: response.body_mut().read_to_vec().map_err(unreachable)?,
         })
     }
@@ -395,7 +435,7 @@ impl Client {
             |problem: Problem| problem.detail,
         );
         let reason = Reason::of_answer(answer, &detail, is_change);
-        Err(self.refused(reason, &detail, answer.retry_after))
+        Err(self.refused(reason, &detail, answer))
     }
 
     fn unreadable(&self, error: &serde_json::Error) -> Error {
@@ -404,14 +444,14 @@ impl Client {
     }
 
     /// The error for a request the service refused.
-    fn refused(&self, reason: Reason, detail: &str, retry_after: Option<u64>) -> Error {
+    fn refused(&self, reason: Reason, detail: &str, answer: &Answer) -> Error {
         let service = self.service;
         let (kind, message) = match reason {
             Reason::BadToken => (
                 Kind::Auth,
                 format!("{service} rejected the token: {detail}"),
             ),
-            Reason::NoAccess => (
+            Reason::NoAccess | Reason::MissingScope => (
                 Kind::Auth,
                 format!("{service} doesn't let the token do this: {detail}"),
             ),
@@ -420,7 +460,9 @@ impl Client {
                 Kind::Conflict,
                 format!("{service} had a conflict: {detail}"),
             ),
-            Reason::TooManyRequests => return rate_limited(service, retry_after),
+            Reason::TooManyRequests => {
+                return rate_limited(service, answer.retry_after.or(answer.until_reset));
+            }
             Reason::BadChange => (
                 Kind::Conflict,
                 format!("{service} rejected the change: {detail}"),
@@ -431,7 +473,10 @@ impl Client {
             ),
             Reason::Unknown => (Kind::Unavailable, format!("{service} failed: {detail}")),
         };
-        Error::new(kind, message)
+        Error {
+            only_here: matches!(reason, Reason::NoAccess),
+            ..Error::new(kind, message)
+        }
     }
 }
 

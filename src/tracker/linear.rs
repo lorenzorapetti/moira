@@ -116,14 +116,16 @@ const START: Query = Query {
 /// Linear also counts how much work the requests are.
 const BUDGETS: &[BudgetHeaders] = &[
     BudgetHeaders {
-        limit: "X-RateLimit-Requests-Limit",
+        total: "X-RateLimit-Requests-Limit",
         remaining: "X-RateLimit-Requests-Remaining",
         reset: "X-RateLimit-Requests-Reset",
+        is_of_work: false,
     },
     BudgetHeaders {
-        limit: "X-RateLimit-Complexity-Limit",
+        total: "X-RateLimit-Complexity-Limit",
         remaining: "X-RateLimit-Complexity-Remaining",
         reset: "X-RateLimit-Complexity-Reset",
+        is_of_work: true,
     },
 ];
 

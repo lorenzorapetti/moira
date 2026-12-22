@@ -171,7 +171,7 @@ fn refresh_tracker(
         warnings,
     };
     let file = TrackerFile::of(&source);
-    let turn = match Turn::take(context.trigger, file.network(), kind.name()) {
+    let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
         Ok(Some(turn)) => turn,
         Ok(None) => return Ok(None),
         Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
@@ -179,11 +179,10 @@ fn refresh_tracker(
     let cached = file.load();
     let last = |path, tracker: &TrackerOf| Some(&cached.project(path, tracker.scope)?.last);
     let mut projects = projects.to_vec();
-    projects.retain(|(path, tracker)| turn.is_for(last(path, tracker)));
+    turn.choose(&mut projects, |(path, tracker)| last(path, tracker));
     if projects.is_empty() {
         return Ok(None);
     }
-    Turn::sort(&mut projects, |(path, tracker)| last(path, tracker));
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
     let wanted = read_wanted(context, &projects)?;
@@ -216,30 +215,24 @@ fn refresh_tracker(
         let (result, facts) = match &tracker {
             Ok(tracker) => {
                 let result = fetch(context.config, tracker.as_ref(), wanted);
-                has_answered |= result.is_ok();
-                let failure = match &result {
-                    Ok(found) => {
-                        down = found.failure_of_account().cloned();
-                        found.failure_of_account().or_else(|| found.outage())
-                    }
-                    Err(error) => {
-                        down = Some(error.clone()).filter(Error::is_of_source);
-                        down.as_ref()
-                    }
-                };
-                let failure = failure.filter(|error| turn.is_trouble(error, has_answered));
-                let before = outcome.take().and_then(|outcome| outcome.budget);
-                outcome = Some(Outcome {
-                    failure: failure.cloned(),
-                    budget: tracker.budget().or(before),
-                });
                 (result, Some(tracker.facts()))
             }
-            Err(error) => {
-                down = Some(error.clone()).filter(Error::is_of_source);
-                (Err(error.clone()), None)
-            }
+            Err(error) => (Err(error.clone()), None),
         };
+        has_answered |= result.is_ok();
+        let failure = failure_of_source(&result);
+        // After an outage among the other Issues, the next Project's can still come.
+        let is_down = |error: &&Error| result.is_err() || error.is_of_account();
+        down = failure.filter(is_down).cloned();
+        if let Ok(tracker) = &tracker {
+            let failure = failure.filter(|error| turn.is_trouble(error, has_answered));
+            let before = outcome.and_then(|outcome| outcome.budget);
+            outcome = Some(Outcome {
+                failure: failure.cloned(),
+                has_answered,
+                budget: tracker.budget().or(before),
+            });
+        }
         match &result {
             Ok(found) => {
                 warnings.extend(found.others.iter().filter_map(|(_, issue)| warning(issue)));
@@ -259,6 +252,14 @@ fn refresh_tracker(
     warnings.dedup();
     turn.end(outcome.as_ref());
     Ok(Some(report(Error::join(errors), warnings)))
+}
+
+/// Why the Tracker itself failed, and not only what moira asked it for.
+fn failure_of_source(result: &Result<Found, Error>) -> Option<&Error> {
+    match result {
+        Ok(found) => found.failure_of_account().or_else(|| found.outage()),
+        Err(error) => Some(error).filter(|error| error.is_of_source()),
+    }
 }
 
 /// What to say about an Issue the Tracker doesn't have.

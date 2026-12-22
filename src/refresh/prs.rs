@@ -23,20 +23,17 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         warnings: Vec::new(),
     };
     let file = ForgeFile::of(source);
-    let turn = match Turn::take(context.trigger, file.network(), kind.name()) {
+    let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
         Ok(turn) => turn?,
         Err(error) => return Some(report(Some(error))),
     };
     let cached = file.load();
     let last = |path, forge| Some(&cached.project(path, forge)?.last);
-    let mut projects: Vec<&(&str, ForgeOf)> = projects
-        .iter()
-        .filter(|(path, forge)| turn.is_for(last(path, forge)))
-        .collect();
+    let mut projects: Vec<&(&str, ForgeOf)> = projects.iter().collect();
+    turn.choose(&mut projects, |(path, forge)| last(path, forge));
     if projects.is_empty() {
         return None;
     }
-    Turn::sort(&mut projects, |(path, forge)| last(path, forge));
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
@@ -96,6 +93,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
             .failure()
             .filter(|error| turn.is_trouble(error, has_answered))
             .cloned(),
+        has_answered,
         budget: github.budget(),
     });
     turn.end(outcome.as_ref());

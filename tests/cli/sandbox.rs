@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -12,6 +12,12 @@ use crate::http::Orbit;
 /// How the config of a sandbox ends, unless a test wants another interval: so
 /// `moira list` starts no refresh that a test doesn't expect.
 const NO_AUTOMATIC_REFRESH: &str = "\n[refresh]\ninterval = \"off\"\n";
+
+/// The time as moira saves it, in milliseconds since 1970.
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(since.as_millis()).unwrap()
+}
 
 /// A temporary home for one test. Programs run in it see none of the
 /// developer's own files, tokens or `REX_*` variables. `gh`, `rex` and

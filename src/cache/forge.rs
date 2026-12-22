@@ -127,7 +127,7 @@ impl ForgeFile {
         ForgeSource { standing, ..source }
     }
 
-    pub fn network(&self) -> &NetworkFile {
+    pub fn source_file(&self) -> &NetworkFile {
         &self.0
     }
 
