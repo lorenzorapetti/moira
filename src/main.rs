@@ -4,6 +4,7 @@ mod clock;
 mod config;
 mod error;
 mod http;
+mod issue_branch;
 mod issue_key;
 mod keys;
 mod links;

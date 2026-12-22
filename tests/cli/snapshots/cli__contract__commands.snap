@@ -11,7 +11,7 @@ Usage: moira [OPTIONS] <COMMAND>
 Commands:
   list     List every Project with its Worktrees and my Issues, as last fetched
   refresh  Fetch my Issues and those of the Worktrees now, and wait for them
-  open     Make or find the Worktree of a branch
+  open     Make or find the Worktree of an Issue or a branch
   link     Store which Issue a Worktree is for
   unlink   Clear the stored Issue Link of a Worktree
   tab      Work with the Tabs of a Worktree
@@ -68,12 +68,12 @@ Exit codes:
 
 $ moira open
 
-Make or find the Worktree of a branch
+Make or find the Worktree of an Issue or a branch
 
-Usage: moira open [OPTIONS] <BRANCH>
+Usage: moira open [OPTIONS] <KEY|BRANCH>
 
 Arguments:
-  <BRANCH>  The branch, which is created if it doesn't exist
+  <KEY|BRANCH>  The key of an Issue, such as ENG-12 or '#42', or else a branch, which is created if it doesn't exist
 
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
@@ -81,7 +81,7 @@ Options:
       --approve-hooks      Run the project's worktrunk hooks, even those nobody approved
       --no-hooks           Skip every worktrunk hook
       --no-tab             Don't open a Tab for the Worktree
-      --no-start           Don't Start the Issue, which opening a branch never does
+      --no-start           Don't Start the Issue, which moira doesn't do yet
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help

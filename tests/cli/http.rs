@@ -7,6 +7,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use serde_json::Value;
+
 /// Answers only the requests a test prepared. Any other one fails the test.
 pub struct Server {
     pub url: String,
@@ -193,6 +195,13 @@ impl Orbit {
     pub fn has_issue_3(&self) {
         let path = Self::issue("MOIRA-3");
         self.server.reply(&path, 200, &fixture("task_3"));
+    }
+
+    /// MOIRA-9, which is mine and in Todo, can be read alone.
+    pub fn has_issue_9(&self) {
+        let mine: Value = serde_json::from_str(&fixture("mine_1")).expect("the fixture is JSON");
+        let path = Self::issue("MOIRA-9");
+        self.server.reply(&path, 200, &mine["items"][0].to_string());
     }
 
     /// Orbit answers this request with one of its errors.

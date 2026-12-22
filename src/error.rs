@@ -20,6 +20,8 @@ pub enum Kind {
     NotAProject,
     /// Several Projects have the name.
     AmbiguousProject,
+    /// Several Worktrees are for the Issue.
+    AmbiguousWorktree,
     /// Opening would run project hooks nobody approved. They are in `hooks`.
     HooksNeedApproval,
     /// Rex isn't running, or can't answer.

@@ -1,4 +1,4 @@
-//! `moira open`: makes or finds the Worktree of a branch.
+//! `moira open`: makes or finds the Worktree of an Issue or a branch.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -8,13 +8,16 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
+use crate::issue_branch::{self, Wanted};
+use crate::links;
 use crate::project;
 use crate::rex;
-use crate::state::Store;
+use crate::state::{State, Store};
 use crate::wt::{Hooks, Switch, Switched, Wt};
 
 pub struct Request<'a> {
-    pub branch: &'a str,
+    /// The key of an Issue, or else a branch.
+    pub target: &'a str,
     /// A name or a path. Without one, it is the Project moira runs in.
     pub project: Option<&'a str>,
     /// Where a new branch starts, if not at the default branch.
@@ -48,24 +51,40 @@ pub struct Tab {
     pub session_id: String,
 }
 
-/// Makes or finds the Worktree of a branch.
+/// Makes or finds the Worktree of an Issue or a branch.
 pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
-    let branch = request.branch;
-    project::check_branch_name(branch)?;
     let store = Store::open()?;
-    let (project, folder) = find_project(config, &store, request.project)?;
+    let (state, project, folder) = find_project(config, &store, request)?;
+    let wt = Wt::find()?;
+    let format = config.key_format(&project);
+    let key = format.and_then(|format| format.parse(request.target));
+    let mut warnings = Vec::new();
+    let branch = match &key {
+        Some(key) => {
+            let wanted = Wanted {
+                project: &project,
+                records: &state.projects[&project],
+                key,
+                argument: request.target,
+            };
+            let chosen = issue_branch::choose(config, &wt, &wanted)?;
+            warnings.extend(chosen.warnings);
+            chosen.branch
+        }
+        None => request.target.to_owned(),
+    };
+    let branch = branch.as_str();
+    project::check_branch_name(branch)?;
     // Before the switch, which would run hooks.
     project::check_not_main(&project, branch)?;
     let found = project::find_branch(&project, branch)?;
     let exists = found.here || found.on_a_remote;
-    let mut warnings = Vec::new();
     if exists && request.base.is_some() {
         warnings.push(format!(
             "{branch} already exists, so --base changes nothing"
         ));
     }
 
-    let wt = Wt::find()?;
     let switch = Switch {
         branch,
         create: !exists,
@@ -76,6 +95,10 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         .switch(&folder, &switch)
         .or_else(|error| recover(&wt, &project, &folder, &switch, error))?;
     warnings.extend(switched.failure.map(|error| error.message));
+    if let Some(key) = &key {
+        let seen = state.projects[&project].issue(branch);
+        warnings.extend(links::store_opened(&store, &project, branch, key, seen));
+    }
     let (tab, session_id) = if request.ask_rex {
         find_tab_and_session(&store, &project, branch).map_err(|error| {
             for warning in &warnings {
@@ -193,15 +216,16 @@ fn recover(
     }
 }
 
-/// The path of the Project to open the Worktree in, and the folder to run `wt`
-/// in: the current one if it is in that Project, so that a base such as `@`
-/// means what the user sees.
+/// The state, the path of the Project to open the Worktree in, and the folder
+/// to run `wt` in: the current one if it is in that Project, so that a base
+/// such as `@` means what the user sees.
 fn find_project(
     config: &Config,
     store: &Store,
-    argument: Option<&str>,
-) -> Result<(String, PathBuf), Error> {
-    let (_, path, is_current) = project::choose(config, store, argument)?;
+    request: &Request,
+) -> Result<(State, String, PathBuf), Error> {
+    let (state, path, is_current) =
+        project::choose_for(config, store, request.project, request.target)?;
     if !project::exists(Path::new(&path)) {
         let message = format!("the Project at {path} is missing");
         return Err(Error::new(Kind::NotAProject, message));
@@ -210,5 +234,5 @@ fn find_project(
         .ok()
         .filter(|_| is_current)
         .unwrap_or_else(|| PathBuf::from(&path));
-    Ok((path, folder))
+    Ok((state, path, folder))
 }

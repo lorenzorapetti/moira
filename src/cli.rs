@@ -63,12 +63,12 @@ enum Command {
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
     },
-    /// Make or find the Worktree of a branch
+    /// Make or find the Worktree of an Issue or a branch
     #[command(after_help = EXIT_CODES)]
     Open {
-        /// The branch, which is created if it doesn't exist
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        branch: String,
+        /// The key of an Issue, such as ENG-12 or '#42', or else a branch, which is created if it doesn't exist
+        #[arg(value_name = "KEY|BRANCH", value_parser = NonEmptyStringValueParser::new())]
+        target: String,
 
         /// The Project, given by name or path, instead of the one moira runs in
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
@@ -90,7 +90,7 @@ enum Command {
         #[arg(long)]
         no_tab: bool,
 
-        /// Don't Start the Issue, which opening a branch never does
+        /// Don't Start the Issue, which moira doesn't do yet
         #[arg(long = "no-start")]
         _no_start: bool,
     },
@@ -280,7 +280,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     match &cli.command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
         Command::Open {
-            branch,
+            target,
             project,
             base,
             approve_hooks,
@@ -289,7 +289,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             _no_start: _,
         } => {
             let request = Request {
-                branch,
+                target,
                 project: project.as_deref(),
                 base: base.as_deref(),
                 hooks: match (approve_hooks, no_hooks) {

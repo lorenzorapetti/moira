@@ -167,8 +167,7 @@ impl Source {
             began,
             result,
         } = refresh;
-        // A time in the future comes from a clock that was wrong.
-        let is_newer = |at: Time| began < at && at <= now;
+        let is_newer = |at| is_newer(at, began, now);
         let project = self.projects.entry(path.to_owned()).or_default();
         if project.scope != scope {
             *project = Fetched {
@@ -193,13 +192,7 @@ impl Source {
         project.others = others.iter().map(|(key, _)| key.clone()).collect();
         let mine = mine.into_iter().map(|issue| (issue.key.clone(), Ok(issue)));
         for (key, issue) in mine.chain(others) {
-            let unread = matches!(&issue, Err(error) if error.kind != Kind::NotFound);
-            if unread {
-                continue;
-            }
-            if !self.issues.get(&key).is_some_and(|old| is_newer(old.at)) {
-                self.issues.insert(key, Dated { at: began, issue });
-            }
+            self.put(key, began, issue, now);
         }
         // The rest belongs to no Project any more.
         let projects = self.projects.values();
@@ -209,6 +202,22 @@ impl Source {
         self.issues
             .retain(|key, issue| used.contains(key) || is_newer(issue.at));
     }
+
+    /// Replaces an Issue with what moira began to ask for at this time, unless
+    /// it couldn't read it or has a newer one.
+    fn put(&mut self, key: String, began: Time, issue: Result<Issue, Error>, now: Time) {
+        let unread = matches!(&issue, Err(error) if error.kind != Kind::NotFound);
+        let old = self.issues.get(&key);
+        if !unread && !old.is_some_and(|old| is_newer(old.at, began, now)) {
+            self.issues.insert(key, Dated { at: began, issue });
+        }
+    }
+}
+
+/// Whether something is from after `began`. A time in the future comes from a
+/// clock that was wrong.
+fn is_newer(at: Time, began: Time, now: Time) -> bool {
+    began < at && at <= now
 }
 
 /// The file of one network source, with its two locks.
@@ -252,9 +261,21 @@ impl SourceFile {
         self.lock("refresh.lock")?.ok()
     }
 
-    /// Saves what a refresh got for one Project. A failure is only worth a
-    /// warning.
+    /// Saves what a refresh got for one Project.
     pub fn save(&self, refresh: Refresh, facts: Option<Value>) {
+        self.change(facts, |source| source.add(refresh, clock::now()));
+    }
+
+    /// Saves one Issue, or why it can't be read, as moira began to ask for it
+    /// at this time.
+    pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
+        self.change(Some(facts), |source| {
+            source.put(key.to_owned(), began, issue, clock::now());
+        });
+    }
+
+    /// Applies one change to the newest file. A failure is only worth a warning.
+    fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut Source)) {
         let Some(path) = &self.path else {
             return;
         };
@@ -264,7 +285,7 @@ impl SourceFile {
             let _lock = self.lock("write.lock").transpose()?;
             let mut source = self.load();
             source.facts = facts.or(source.facts);
-            source.add(refresh, clock::now());
+            change(&mut source);
             replace(&file, &source)
         };
         if let Err(error) = save() {

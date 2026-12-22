@@ -54,6 +54,28 @@ impl KeyFormat<'_> {
     }
 }
 
+/// How long the title's part of a branch name can be, in characters.
+const LONGEST_TITLE: usize = 50;
+
+/// The name of a new branch for an Issue, which `guess` finds the key in again.
+pub fn branch_name(key: &str, title: &str) -> String {
+    let mut name = key.trim_start_matches('#').to_lowercase();
+    let title = title.to_lowercase().replace(['\'', '’'], "");
+    let words = title.split(|character: char| !character.is_alphanumeric());
+    let mut left = LONGEST_TITLE;
+    for word in words.filter(|word| !word.is_empty()) {
+        let length = word.chars().count();
+        if length > left {
+            break;
+        }
+        // With the dash of the next word.
+        left = left.saturating_sub(length + 1);
+        name.push('-');
+        name.push_str(word);
+    }
+    name
+}
+
 /// Splits a key off the start of the text. The case of its prefix is ignored,
 /// since branch names are often in lower case.
 fn prefixed<'a>(scope: &[Text], text: &'a str) -> Option<(String, &'a str)> {
@@ -152,6 +174,31 @@ mod tests {
         ] {
             let guess = KeyFormat::Prefixed(&scope).guess(branch);
             assert_eq!(guess.as_deref(), key, "{branch}");
+        }
+    }
+
+    #[test]
+    fn a_new_branch_is_named_after_the_key_and_title() {
+        let long = "One two three four five six seven eight nine ten eleven twelve";
+        for (key, title, name) in [
+            ("ENG-12", "Fix the login", "eng-12-fix-the-login"),
+            ("#42", "Login", "42-login"),
+            (
+                "ENG-12",
+                "  [API] Don't  retry: 4xx/5xx!",
+                "eng-12-api-dont-retry-4xx-5xx",
+            ),
+            ("ENG-12", "Città è bella", "eng-12-città-è-bella"),
+            ("ENG-12", "", "eng-12"),
+            ("ENG-12", "...", "eng-12"),
+            // It ends with a whole word.
+            (
+                "ENG-12",
+                long,
+                "eng-12-one-two-three-four-five-six-seven-eight-nine-ten",
+            ),
+        ] {
+            assert_eq!(branch_name(key, title), name, "{title}");
         }
     }
 

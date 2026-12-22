@@ -37,10 +37,14 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// Whether the branch has a Worktree, also one that a rebase detached.
+    /// The branches with a Worktree, also one that a rebase detached.
+    pub fn branches(&self) -> impl Iterator<Item = &str> {
+        let listed = self.worktrees.iter().map(|worktree| &worktree.branch);
+        listed.chain(&self.rebasing).map(String::as_str)
+    }
+
     pub fn has_worktree(&self, branch: &str) -> bool {
-        let mut branches = self.worktrees.iter().map(|worktree| &worktree.branch);
-        branches.any(|listed| listed == branch) || self.rebasing.iter().any(|held| held == branch)
+        self.branches().any(|listed| listed == branch)
     }
 }
 

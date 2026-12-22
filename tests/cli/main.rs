@@ -7,6 +7,7 @@ mod http;
 mod links;
 mod list;
 mod open;
+mod open_issue;
 mod plugin;
 mod records;
 mod refresh;

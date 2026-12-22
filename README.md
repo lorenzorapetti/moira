@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, opens a branch's Worktree in a Tab, and remembers which Issue a Worktree is for.
+It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, opens the Worktree of an Issue or a branch in a Tab, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ require("moira").setup{
 ### Opening a Worktree
 
 - **From a key or the palette** ("Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
-- **From a Rex terminal:** `moira open <branch>`. With `--no-tab` it only makes the Worktree.
+- **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
 Both go to the Worktree's Tab if it has one, and make one otherwise. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
 
@@ -90,6 +90,7 @@ scope = ["MOIRA"]
 
 Create the token in Orbit under Settings → API & MCP. It has to be a personal one, with `tasks:read` for those projects.
 
+- **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on a branch such as `moira-12-fix-the-login`. Outside a Project, the key's prefix decides which one it is.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled and those of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
 

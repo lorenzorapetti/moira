@@ -1,5 +1,7 @@
 //! `moira link` and `moira unlink`: the stored Issue Link of a Worktree.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 
 use crate::config::Config;
@@ -16,8 +18,8 @@ pub struct Link {
 
 /// The stored Issue Link of a branch of the Project at this path, or else a guess.
 pub fn of(config: &Config, path: &str, records: &state::Project, branch: &str) -> Option<Link> {
-    let stored = records.worktrees.get(branch);
-    if let Some(key) = stored.and_then(|records| records.issue.clone()) {
+    if let Some(key) = records.issue(branch) {
+        let key = key.to_owned();
         return Some(Link { key, guess: false });
     }
     let key = config.key_format(path)?.guess(branch)?;
@@ -69,6 +71,54 @@ pub fn link(config: &Config, target: &Target, key: &str) -> Result<Linked, Error
         worktrees.entry(branch.clone()).or_default().issue = Some(key.clone());
     })?;
     Ok(linked(config, project, branch, Some(key)))
+}
+
+/// Stores that the Worktree moira just opened is for this Issue, unless its link
+/// changed since moira saw it as `seen`. Returns what went wrong, which is only
+/// worth a warning: the Worktree is there.
+pub fn store_opened(
+    store: &Store,
+    project: &str,
+    branch: &str,
+    key: &str,
+    seen: Option<&str>,
+) -> Option<String> {
+    if seen == Some(key) {
+        return None;
+    }
+    let updated = store.update(|state| {
+        let worktrees = &mut state.project_mut(project).worktrees;
+        let issue = &mut worktrees.entry(branch.to_owned()).or_default().issue;
+        if issue.is_none() || issue.as_deref() == seen {
+            *issue = Some(key.to_owned());
+        }
+    });
+    let state = match updated {
+        Ok(state) => state,
+        Err(error) => {
+            return Some(format!(
+                "the Worktree isn't linked to {key}: {}. To link it, run `moira link {} \
+                 --branch {} --project {}`",
+                error.message,
+                quoted(key),
+                quoted(branch),
+                quoted(project)
+            ));
+        }
+    };
+    state.projects[project]
+        .issue(branch)
+        .filter(|stored| *stored != key)
+        .map(|other| format!("{branch} was linked to {other} in the meantime, so it stays that"))
+}
+
+/// The text as one argument of a shell.
+fn quoted(text: &str) -> Cow<'_, str> {
+    let is_plain = |character: char| character.is_alphanumeric() || "-_./".contains(character);
+    if text.chars().all(is_plain) {
+        return text.into();
+    }
+    format!("'{}'", text.replace('\'', r"'\''")).into()
 }
 
 /// Clears the stored Issue Link of a Worktree, if it has one.

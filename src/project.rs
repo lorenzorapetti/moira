@@ -36,10 +36,34 @@ pub fn choose(
     store: &Store,
     argument: Option<&str>,
 ) -> Result<(State, String, bool), Error> {
+    choose_or(config, store, argument, |_| Ok(None))
+}
+
+/// The same for a command about an Issue or a branch. Outside a Project, a key
+/// chooses the only one whose Issues have such keys.
+pub fn choose_for(
+    config: &Config,
+    store: &Store,
+    argument: Option<&str>,
+    target: &str,
+) -> Result<(State, String, bool), Error> {
+    choose_or(config, store, argument, |state| {
+        find_by_key(config, state, target)
+    })
+}
+
+/// `fallback` finds the Project if there is no argument and no current one.
+fn choose_or(
+    config: &Config,
+    store: &Store,
+    argument: Option<&str>,
+    fallback: impl FnOnce(&State) -> Result<Option<String>, Error>,
+) -> Result<(State, String, bool), Error> {
     let (state, current) = register_current(store)?;
-    let path = match argument {
-        Some(argument) => find(config, &state, argument)?.to_owned(),
-        None => current.clone().ok_or_else(|| {
+    let path = match (argument, &current) {
+        (Some(argument), _) => find(config, &state, argument)?.to_owned(),
+        (None, Some(current)) => current.clone(),
+        (None, None) => fallback(&state)?.ok_or_else(|| {
             Error::new(
                 Kind::NotAProject,
                 "this folder isn't in a Project: run moira inside a git repo, or use --project",
@@ -48,6 +72,27 @@ pub fn choose(
     };
     let is_current = current.as_ref() == Some(&path);
     Ok((state, path, is_current))
+}
+
+/// The only Project whose Issues have keys such as this one.
+fn find_by_key(config: &Config, state: &State, argument: &str) -> Result<Option<String>, Error> {
+    let has_key = |path: &&str| {
+        let format = config.key_format(path);
+        format.is_some_and(|format| format.parse(argument).is_some())
+    };
+    let paths = state.projects.keys().map(String::as_str);
+    let found: Vec<&str> = paths.filter(has_key).collect();
+    match found[..] {
+        [] => Ok(None),
+        [path] => Ok(Some(path.to_owned())),
+        _ => {
+            let message = format!(
+                "several Projects can have {argument}, choose one with --project: {}",
+                found.join(", ")
+            );
+            Err(Error::new(Kind::AmbiguousProject, message))
+        }
+    }
 }
 
 /// The path that identifies the Project `folder` is in: its main worktree, or

@@ -73,7 +73,6 @@ pub trait Tracker: Send + Sync {
     }
 
     /// The branch name the Tracker suggests for an Issue, if it does that.
-    #[expect(dead_code, reason = "for opening an Issue")]
     fn suggested_branch(&self, _key: &str) -> Result<Option<String>, Error> {
         Ok(None)
     }

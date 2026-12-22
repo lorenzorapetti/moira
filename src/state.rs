@@ -54,6 +54,11 @@ impl Project {
             .map_or(&[], |records| &records.tabs)
     }
 
+    /// The key of the Issue in the stored Issue Link of a branch.
+    pub fn issue(&self, branch: &str) -> Option<&str> {
+        self.worktrees.get(branch)?.issue.as_deref()
+    }
+
     /// Changes the records of a branch if it has any, and forgets the branch
     /// once nothing is left of them.
     pub fn change_records(&mut self, branch: &str, change: impl FnOnce(&mut WorktreeRecords)) {
