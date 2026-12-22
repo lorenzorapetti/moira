@@ -1,11 +1,32 @@
 //! Which repo is which Project.
 
+use std::env;
 use std::path::{self, Path};
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::process;
-use crate::state::State;
+use crate::state::{State, Store};
+
+/// Registers the Project moira runs in, if it is new. Returns the state and
+/// that Project's path, or None outside a repo.
+pub fn register_current(store: &Store) -> Result<(State, Option<String>), Error> {
+    let state = store.read()?;
+    let current = env::current_dir()
+        .map_err(|error| error.to_string())
+        .and_then(|folder| main_worktree(&folder))
+        .unwrap_or_else(|message| {
+            eprintln!("warning: can't tell which Project this folder is in: {message}");
+            None
+        });
+    let state = match &current {
+        Some(path) if !state.projects.contains_key(path) => store.update(|state| {
+            state.projects.entry(path.clone()).or_default();
+        })?,
+        _ => state,
+    };
+    Ok((state, current))
+}
 
 /// The path that identifies the Project `folder` is in: its main worktree, or
 /// the repo itself if it is bare. None outside a repo.
@@ -70,6 +91,41 @@ pub fn find<'a>(config: &Config, state: &'a State, argument: &str) -> Result<&'a
                 format!("{argument} isn't a Project: run moira inside its repo once to add it");
             Error::new(Kind::NotAProject, message)
         })
+}
+
+/// Whether git accepts this as the name of a new branch.
+pub fn is_branch_name(name: &str) -> bool {
+    // git takes `@`, but to wt it is the current worktree. The full reference
+    // leaves no room for other shortcuts, such as `@{-1}`.
+    let reference = format!("refs/heads/{name}");
+    name != "@"
+        && !name.starts_with('-')
+        && git(Path::new("."), &["check-ref-format", &reference]).is_ok()
+}
+
+/// The branch checked out in the main worktree. None in a bare repo.
+pub fn main_branch(project: &str) -> Result<Option<String>, String> {
+    let list = git(
+        Path::new(project),
+        &["worktree", "list", "--porcelain", "-z"],
+    )?;
+    let mut fields = list.split('\0').take_while(|field| !field.is_empty());
+    let branch = fields.find_map(|field| field.strip_prefix("branch refs/heads/"));
+    Ok(branch.map(str::to_owned))
+}
+
+/// Whether the branch exists, here or on a remote.
+pub fn has_branch(project: &str, branch: &str) -> Result<bool, String> {
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/*/{branch}");
+    let found = git(
+        Path::new(project),
+        &["for-each-ref", "--format=%(refname)", &local, &remote],
+    )?;
+    // Without a wildcard, git also matches the branches below that name.
+    Ok(found
+        .lines()
+        .any(|name| name == local || name.starts_with("refs/remotes/")))
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {

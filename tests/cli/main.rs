@@ -3,6 +3,7 @@
 mod config;
 mod contract;
 mod list;
+mod open;
 mod sandbox;
 mod state;
 mod version;

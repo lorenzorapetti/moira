@@ -1,0 +1,43 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira open feature --no-tab --json
+{
+  "branch": "feature",
+  "created": true,
+  "path": "[sandbox]/home/moira.feature",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "warnings": []
+}
+exit 0
+
+$ moira open feature --base main --no-tab --json
+{
+  "branch": "feature",
+  "created": false,
+  "path": "[sandbox]/home/moira.feature",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "warnings": [
+    "feature already exists, so --base changes nothing"
+  ]
+}
+exit 0
+
+$ moira open other --no-tab --json
+{
+  "error": {
+    "hooks": [
+      {
+        "command": "npm install",
+        "name": "setup",
+        "type": "pre-start"
+      }
+    ],
+    "kind": "hooks_need_approval",
+    "message": "this Project has hooks nobody approved: use --approve-hooks to run them this time, or --no-hooks to skip every hook"
+  }
+}
+exit 1

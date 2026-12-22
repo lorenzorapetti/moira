@@ -125,6 +125,35 @@ fn the_commands_flags_and_exit_codes_match_the_golden_file() {
     insta::assert_snapshot!("commands", golden);
 }
 
+/// The JSON shapes of `moira open` with their exit codes. Update it as the
+/// golden file above.
+#[test]
+fn the_json_of_open_matches_its_snapshot() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    let mut snapshot = String::new();
+    let mut add = |args: &[&str]| {
+        let args = [args, &["--no-tab", "--json"]].concat();
+        let run = sandbox.moira_in("home/moira", &args);
+        let json = serde_json::to_string_pretty(&run.json()).unwrap();
+        let json = json.replace(sandbox.root().to_str().unwrap(), "[sandbox]");
+        let code = run.code.unwrap();
+        writeln!(
+            snapshot,
+            "$ moira {}\n{json}\nexit {code}\n",
+            args.join(" ")
+        )
+        .unwrap();
+    };
+
+    add(&["open", "feature"]);
+    add(&["open", "feature", "--base", "main"]);
+    sandbox.project_hooks("home/moira", "pre-start = { setup = 'npm install' }");
+    add(&["open", "other"]);
+
+    insta::assert_snapshot!("open", snapshot);
+}
+
 /// Adds the help of the command at `path` and of every command below it.
 fn describe(sandbox: &Sandbox, path: &[&str], golden: &mut String) {
     let run = sandbox.moira(&[path, &["--help"]].concat());

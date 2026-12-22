@@ -1,7 +1,9 @@
 //! The worktrunk client.
 
+use std::fmt::{self, Display, Formatter};
 use std::io;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use semver::Version;
@@ -54,6 +56,67 @@ struct Item {
 struct ItemWorktree {
     path: String,
     detached: bool,
+}
+
+/// A project hook that nobody approved.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Hook {
+    /// When it runs, such as `pre-start`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: Option<String>,
+    /// As it is in the project's config, with its `{{ variables }}`.
+    #[serde(rename(deserialize = "template"))]
+    pub command: String,
+    #[serde(default, skip_serializing)]
+    needs_approval: bool,
+}
+
+impl Display for Hook {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str(&self.kind)?;
+        if let Some(name) = &self.name {
+            write!(f, " {name}")?;
+        }
+        write!(f, ": {}", self.command)
+    }
+}
+
+/// What to do with the hooks of a switch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hooks {
+    /// Run them, but fail if a project hook isn't approved.
+    Approved,
+    /// Run them all, approved or not.
+    All,
+    Skip,
+}
+
+/// What to ask `wt switch` for.
+pub struct Switch<'a> {
+    pub branch: &'a str,
+    /// The branch doesn't exist yet.
+    pub create: bool,
+    /// Where a new branch starts, if not at the default branch.
+    pub base: Option<&'a str>,
+    pub hooks: Hooks,
+}
+
+/// The worktree `wt switch` made or found.
+pub struct Switched {
+    pub path: String,
+    pub created: bool,
+    /// What went wrong after that, such as a failing hook.
+    pub failure: Option<Error>,
+}
+
+/// The `wt switch` JSON. It has no version, so moira asks for as little of it
+/// as it can.
+#[derive(Deserialize)]
+struct SwitchResult {
+    path: String,
+    #[serde(default)]
+    action: String,
 }
 
 /// The `wt` found on PATH.
@@ -113,13 +176,64 @@ impl Wt {
     pub fn list(&self, project: &str) -> Result<Listing, Error> {
         let mut command = process::in_repo("wt", project.as_ref());
         command.args(["list", "--format=json"]);
-        let output = output_within(READ_TIMEOUT, command)
-            .map_err(|error| list_failed(&error.to_string()))?
-            .ok_or_else(|| list_failed(&format!("it took over {} s", READ_TIMEOUT.as_secs())))?;
-        if !output.status.success() {
-            return Err(list_failed(String::from_utf8_lossy(&output.stderr).trim()));
+        let json = read("list", command)?;
+        parse_list(project, &json).map_err(|reason| failed("list", &reason))
+    }
+
+    /// Makes or finds the worktree of a branch. It has no time limit, because
+    /// it waits for the user's hooks.
+    pub fn switch(&self, folder: &Path, switch: &Switch) -> Result<Switched, Error> {
+        let mut command = process::in_repo("wt", folder);
+        command.args(["switch", "--format=json", "--no-cd"]);
+        if switch.create {
+            command.arg("--create");
         }
-        parse_list(project, &output.stdout).map_err(|reason| list_failed(&reason))
+        if let Some(base) = switch.base {
+            command.arg(format!("--base={base}"));
+        }
+        match switch.hooks {
+            Hooks::Approved => {}
+            Hooks::All => {
+                command.arg("--yes");
+            }
+            Hooks::Skip => {
+                command.arg("--no-hooks");
+            }
+        }
+        let output = command
+            .arg(switch.branch)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| failed("switch", &error.to_string()))?;
+        let failure = (!output.status.success())
+            .then(|| failed("switch", String::from_utf8_lossy(&output.stderr).trim()));
+        // Also after a failure: the worktree can exist by then.
+        match serde_json::from_slice::<SwitchResult>(&output.stdout) {
+            Ok(result) => Ok(Switched {
+                path: result.path,
+                created: result.action == "created",
+                failure,
+            }),
+            Err(error) => Err(failure
+                .unwrap_or_else(|| failed("switch", &format!("can't read its JSON: {error}")))),
+        }
+    }
+
+    /// The project hooks nobody approved that a switch would run: those of a
+    /// new worktree too, or only those of an existing one.
+    pub fn unapproved_hooks(&self, folder: &Path, new: bool) -> Result<Vec<Hook>, Error> {
+        let runs: &[&str] = if new {
+            &["pre-switch", "pre-start", "post-start", "post-switch"]
+        } else {
+            &["pre-switch", "post-switch"]
+        };
+        let mut command = process::in_repo("wt", folder);
+        command.args(["hook", "show", "--format=json"]);
+        let json = read("hook show", command)?;
+        let mut hooks: Vec<Hook> = serde_json::from_slice(&json)
+            .map_err(|error| failed("hook show", &format!("can't read its JSON: {error}")))?;
+        hooks.retain(|hook| hook.needs_approval && runs.contains(&hook.kind.as_str()));
+        Ok(hooks)
     }
 
     pub fn is_supported(&self) -> bool {
@@ -127,8 +241,19 @@ impl Wt {
     }
 }
 
-fn list_failed(reason: &str) -> Error {
-    Error::new(Kind::WtFailed, format!("`wt list` failed: {reason}"))
+/// Runs a `wt` command that only reads, and returns its stdout.
+fn read(name: &str, command: Command) -> Result<Vec<u8>, Error> {
+    let output = output_within(READ_TIMEOUT, command)
+        .map_err(|error| failed(name, &error.to_string()))?
+        .ok_or_else(|| failed(name, &format!("it took over {} s", READ_TIMEOUT.as_secs())))?;
+    if !output.status.success() {
+        return Err(failed(name, String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(output.stdout)
+}
+
+fn failed(name: &str, reason: &str) -> Error {
+    Error::new(Kind::WtFailed, format!("`wt {name}` failed: {reason}"))
 }
 
 fn parse_list(project: &str, json: &[u8]) -> Result<Listing, String> {

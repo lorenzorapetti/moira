@@ -138,16 +138,40 @@ impl Sandbox {
         self.run_in(folder, "git", &["init", "--quiet", "--initial-branch=main"]);
         self.run_in(folder, "git", &["config", "user.name", "Test"]);
         self.run_in(folder, "git", &["config", "user.email", "test@example.com"]);
+        self.commit(folder, "First");
+    }
+
+    /// Makes an empty commit with this subject.
+    pub fn commit(&self, folder: &str, subject: &str) {
+        let message = format!("--message={subject}");
         self.run_in(
             folder,
             "git",
-            &["commit", "--quiet", "--allow-empty", "--message=First"],
+            &["commit", "--quiet", "--allow-empty", &message],
         );
+    }
+
+    /// The subject of the last commit in this folder.
+    pub fn last_commit(&self, folder: &str) -> String {
+        let output = self
+            .command("git")
+            .current_dir(self.dir(folder))
+            .args(["log", "-1", "--format=%s"])
+            .output()
+            .expect("run git");
+        Run::from(output).stdout.trim().to_owned()
     }
 
     /// Makes a Worktree with a new branch the way a user does, with `wt`.
     pub fn worktree(&self, repo: &str, branch: &str) {
         self.run_in(repo, "wt", &["switch", "--create", branch, "--no-cd"]);
+    }
+
+    /// Writes a repo's own worktrunk hooks, which nobody approved.
+    pub fn project_hooks(&self, repo: &str, toml: &str) {
+        let folder = self.dir(repo).join(".config");
+        std::fs::create_dir_all(&folder).expect("create the repo's config folder");
+        std::fs::write(folder.join("wt.toml"), toml).expect("write the hooks");
     }
 
     /// The absolute path of a file or folder of the sandbox, as text.

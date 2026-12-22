@@ -13,7 +13,8 @@ use serde_json::json;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::list;
-use crate::wt::Wt;
+use crate::open::{self, Request};
+use crate::wt::{Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
 const PROTOCOL: u32 = 1;
@@ -44,6 +45,33 @@ enum Command {
         /// List only this Project, given by name or path
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
+    },
+    /// Make or find the Worktree of a branch
+    #[command(after_help = EXIT_CODES)]
+    Open {
+        /// The branch, which is created if it doesn't exist
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        branch: String,
+
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+
+        /// Where a new branch starts, instead of the default branch
+        #[arg(long, value_name = "BASE", value_parser = NonEmptyStringValueParser::new())]
+        base: Option<String>,
+
+        /// Run the project's worktrunk hooks, even those nobody approved
+        #[arg(long, conflicts_with = "no_hooks")]
+        approve_hooks: bool,
+
+        /// Skip every worktrunk hook
+        #[arg(long)]
+        no_hooks: bool,
+
+        /// Don't open a Tab for the Worktree
+        #[arg(long)]
+        no_tab: bool,
     },
     /// Work with the config file
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
@@ -78,6 +106,9 @@ pub fn run() -> ExitCode {
                 print_json_error(&error);
             } else {
                 eprintln!("error: {}", error.message);
+                for hook in &error.hooks {
+                    eprintln!("  {hook}");
+                }
             }
             ExitCode::from(error.exit_code())
         }
@@ -93,6 +124,27 @@ fn execute(cli: &Cli) -> Result<(), Error> {
     let config = Config::load()?;
     match &cli.command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
+        // Nothing opens Tabs yet, so there is nothing for `no_tab` to turn off.
+        Command::Open {
+            branch,
+            project,
+            base,
+            approve_hooks,
+            no_hooks,
+            no_tab: _,
+        } => {
+            let request = Request {
+                branch,
+                project: project.as_deref(),
+                base: base.as_deref(),
+                hooks: match (approve_hooks, no_hooks) {
+                    (true, _) => Hooks::All,
+                    (_, true) => Hooks::Skip,
+                    _ => Hooks::Approved,
+                },
+            };
+            open(&config, &request, cli.json)
+        }
         Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
     }
@@ -170,6 +222,23 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         if let Some(error) = &project.error {
             eprintln!("warning: {}: {}", project.name, error.message);
         }
+    }
+    Ok(())
+}
+
+fn open(config: &Config, request: &Request, json: bool) -> Result<(), Error> {
+    let opened = open::open(config, request)?;
+    if json {
+        print(&json!(opened));
+        return Ok(());
+    }
+    let said = if opened.created { "Created" } else { "Found" };
+    print(&format_args!(
+        "{said} Worktree {} at {}",
+        opened.branch, opened.path
+    ));
+    for warning in &opened.warnings {
+        eprintln!("warning: {warning}");
     }
     Ok(())
 }

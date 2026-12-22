@@ -4,6 +4,7 @@ mod config;
 mod error;
 mod keys;
 mod list;
+mod open;
 mod process;
 mod project;
 mod state;

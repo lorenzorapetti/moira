@@ -1,6 +1,5 @@
 //! `moira list`: every Project with its Worktrees.
 
-use std::env;
 use std::path::Path;
 use std::thread;
 
@@ -10,7 +9,7 @@ use crate::cache;
 use crate::config::Config;
 use crate::error::Error;
 use crate::project;
-use crate::state::{State, Store};
+use crate::state::Store;
 use crate::wt::{Listing, Wt};
 
 #[derive(Serialize)]
@@ -30,7 +29,7 @@ pub struct Row {
 /// Registers the Project moira runs in, if it is new. Then lists the Project
 /// asked for, by name or path, or all of them.
 pub fn list(config: &Config, project: Option<&str>) -> Result<Vec<Row>, Error> {
-    let state = register_current(&Store::open()?)?;
+    let (state, _) = project::register_current(&Store::open()?)?;
     let paths = match project {
         Some(argument) => vec![project::find(config, &state, argument)?],
         None => state.projects.keys().map(String::as_str).collect(),
@@ -49,23 +48,6 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Vec<Row>, Error> {
     });
     rows.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
     Ok(rows)
-}
-
-fn register_current(store: &Store) -> Result<State, Error> {
-    let state = store.read()?;
-    let current = env::current_dir()
-        .map_err(|error| error.to_string())
-        .and_then(|folder| project::main_worktree(&folder));
-    match current {
-        Ok(Some(path)) if !state.projects.contains_key(&path) => store.update(|state| {
-            state.projects.entry(path).or_default();
-        }),
-        Ok(_) => Ok(state),
-        Err(message) => {
-            eprintln!("warning: can't tell which Project this folder is in: {message}");
-            Ok(state)
-        }
-    }
 }
 
 fn row(config: &Config, wt: &Result<Wt, Error>, path: &str) -> Row {
