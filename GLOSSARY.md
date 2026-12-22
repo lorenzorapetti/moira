@@ -45,7 +45,7 @@ The pull request whose head is a Worktree's branch, in whatever state it is. It 
 _Avoid_: Merge request
 
 **Tab**:
-A Rex tab that belongs to a Worktree, because moira opened it for that Worktree or because it was created in the Worktree's folder. It stays the Worktree's Tab wherever its panes or the tab itself go afterwards. A Worktree can have several Tabs.
+A Rex tab that belongs to a Worktree, because moira opened it for that Worktree or because it was created in the Worktree's folder. If moira didn't see it being created, the folder it is in when moira first looks counts. It stays the Worktree's Tab wherever its panes or the tab itself go afterwards. A Worktree can have several Tabs.
 _Avoid_: Window
 
 **Finished**:

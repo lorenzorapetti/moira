@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::sandbox::{
-    EVENTS, EventStream, LIST_SOCKETS, Run, STATUS, Sandbox, read_windows, wait_until,
+    EVENTS, EventStream, LIST_SOCKETS, Run, STATUS, Sandbox, lookup, read_windows, wait_until,
 };
 
 /// A daemon in the background, killed at the end of the test.
@@ -264,6 +264,11 @@ fn create(
 ) {
     let only = json!({"session_id": session, "window_id": window});
     sandbox.rex_windows(&only, &[(window, session, folders)]);
+    send_created(events, window, session);
+}
+
+/// Rex says that it created a tab.
+fn send_created(events: &mut EventStream, window: &str, session: &str) {
     let event = json!({"type": "session_event", "payload": {
         "session_id": session,
         "event": {"type": "window_created", "payload": {"window_id": window, "label": "Tab"}},
@@ -484,6 +489,37 @@ fn a_tab_stays_with_its_worktree_and_the_records_beside_it_stay_too() {
 }
 
 #[test]
+fn a_tab_the_plugin_records_meanwhile_stays_with_the_worktree_it_chose() {
+    let (sandbox, mut events) = sandbox();
+    sandbox.worktree("home/moira", "other");
+    let _daemon = Daemon::start(&sandbox);
+    let records = json!({"worktrees": {"feature": {"tabs": ["window:1"]}}});
+    let path = sandbox.path("home/moira");
+    let state = json!({"version": 1, "projects": { path: records }});
+    let recorded = sandbox.dir("recorded.json");
+    fs::write(&recorded, state.to_string()).unwrap();
+
+    // The plugin is done while the daemon asks Rex about the tab.
+    let target = json!({"kind": "window", "session_id": "session:a", "label": "Tab"});
+    let result = json!({"query": "window:1", "status": "resolved", "target": target});
+    let script = format!(
+        "cp '{}' '{}'; echo '{}'",
+        recorded.display(),
+        sandbox.path("state/moira/state.json"),
+        json!({"results": [result]})
+    );
+    sandbox.reply(&lookup(&["window:1"]), &script);
+    let folders = ["home/moira.other"];
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+
+    create_last(&sandbox, &mut events, &["window:1"]);
+    assert_eq!(
+        sandbox.state_of("home/moira"),
+        json!({"worktrees": {"feature": {"tabs": ["window:1", "window:last"]}}})
+    );
+}
+
+#[test]
 fn a_tab_noticed_while_the_state_is_locked_is_recorded_later() {
     let (sandbox, mut events) = sandbox();
     let mut daemon = Daemon::start(&sandbox);
@@ -510,13 +546,12 @@ fn a_tab_noticed_while_the_state_is_locked_is_recorded_later() {
 
 #[test]
 fn a_state_that_becomes_too_new_ends_it_with_7() {
-    let (sandbox, mut events) = sandbox();
+    let (sandbox, _events) = sandbox();
     let mut daemon = Daemon::start(&sandbox);
     let state = r#"{"version": 2, "projects": []}"#;
     fs::write(sandbox.dir("state/moira/state.json"), state).unwrap();
 
-    // Any new tab makes it look.
-    create(&sandbox, &mut events, "window:1", "session:a", &["home"]);
+    // Nothing is created, so it has to look by itself.
     let run = daemon.end();
 
     assert!(run.stderr.contains("from a newer moira"), "{run:?}");
@@ -536,11 +571,7 @@ fn when_rex_cannot_tell_the_tabs_it_ends_so_that_the_next_one_checks_them_all() 
     let mut daemon = Daemon::start(&sandbox);
     let only = json!({"session_id": "session:a", "window_id": "window:1"});
     sandbox.reply(&read_windows(&only), "echo 'Error: boom' >&2; exit 1");
-    let event = json!({"type": "session_event", "payload": {
-        "session_id": "session:a",
-        "event": {"type": "window_created", "payload": {"window_id": "window:1"}},
-    }});
-    events.send(format!("{event}\n").as_bytes());
+    send_created(&mut events, "window:1", "session:a");
     let run = daemon.end();
     assert_eq!((run.stderr.as_str(), run.code), (error, Some(1)));
 }

@@ -214,19 +214,13 @@ impl Events {
         Err(Unavailable::CantTell("it sends no events".to_owned()))
     }
 
-    /// Waits for the next thing created, or returns None at the timeout if there is
-    /// one. The error is why the stream is over.
-    pub fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Created>, Unavailable> {
-        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    /// Waits for the next thing created, or returns None at the timeout. The error is
+    /// why the stream is over.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Created>, Unavailable> {
+        let deadline = Instant::now() + timeout;
         loop {
-            let line = match deadline {
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    self.lines.recv_timeout(left)
-                }
-                None => self.lines.recv().map_err(RecvTimeoutError::from),
-            };
-            match line {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
                 Ok(Ok(None)) => {}
                 Ok(Ok(created)) => return Ok(created),
                 Ok(Err(error)) => return Err(failed("rex", &error.to_string())),

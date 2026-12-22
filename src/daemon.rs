@@ -17,6 +17,8 @@ use crate::xdg;
 
 /// How long to leave a locked state alone.
 const RETRY: Duration = Duration::from_secs(1);
+/// How often to look whether the state is from a newer moira by now.
+const STATE_CHECK: Duration = Duration::from_secs(5);
 /// How long to wait for the state at once. It is short, because the folders of new
 /// tabs have to be read before the user goes elsewhere.
 const LOCK_TIMEOUT: Duration = Duration::from_millis(100);
@@ -44,9 +46,14 @@ pub fn run() -> Result<AlreadyRunning, Error> {
     watch.check(None)?;
     loop {
         watch.record()?;
-        let retry = (!watch.waiting.is_empty()).then_some(RETRY);
-        if let Some(created) = events.next(retry)? {
-            watch.check(Some(&created))?;
+        let timeout = if watch.waiting.is_empty() {
+            STATE_CHECK
+        } else {
+            RETRY
+        };
+        match events.next(timeout)? {
+            Some(created) => watch.check(Some(&created))?,
+            None => drop(watch.store.read()?),
         }
     }
 }
@@ -125,6 +132,8 @@ fn new_tab(state: &State, window: &Window) -> Option<NewTab> {
         project,
         branch,
         window: window.id.clone(),
+        // Whoever recorded it meanwhile, such as the plugin, knows better.
+        can_move: false,
     })
 }
 

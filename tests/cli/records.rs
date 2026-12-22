@@ -88,6 +88,22 @@ fn a_closed_tab_is_dropped_only_when_another_one_is_recorded() {
 }
 
 #[test]
+fn a_tab_recorded_for_another_worktree_leaves_the_one_it_was_in() {
+    let sandbox = sandbox();
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+
+    for branch in ["other", "feature"] {
+        let args = ["tab", "record", branch, "--window=window:1"];
+        assert_eq!(sandbox.moira_in("home/moira", &args).code, Some(0));
+    }
+
+    assert_eq!(
+        sandbox.state_of("home/moira"),
+        json!({"worktrees": {"feature": {"tabs": ["window:1"]}}})
+    );
+}
+
+#[test]
 fn a_window_rex_does_not_have_is_not_recorded() {
     let sandbox = sandbox();
     sandbox.rex_finds(&[("window:1", None)]);

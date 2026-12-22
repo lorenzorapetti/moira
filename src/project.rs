@@ -140,8 +140,14 @@ pub fn main_worktree(folder: &Path) -> Result<Option<String>, String> {
         return Ok(Some(path.to_owned()));
     }
     // In a submodule that was the repo's folder inside `.git/modules`.
-    let path = git(Path::new(path), &["rev-parse", "--show-toplevel"])?;
-    Ok(Some(path.strip_suffix('\n').unwrap_or(&path).to_owned()))
+    top_level(Path::new(path)).map(Some)
+}
+
+/// The path of the worktree `folder` is in. It fails in the repo's own folder, such
+/// as `.git`, which is in none.
+fn top_level(folder: &Path) -> Result<String, String> {
+    let path = git(folder, &["rev-parse", "--show-toplevel"])?;
+    Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
 }
 
 /// The path of the main worktree of the repo `folder` is in, which doesn't have to be
@@ -151,16 +157,10 @@ pub fn worktree_at(folder: &Path) -> Result<Option<(String, String)>, String> {
     let Some(project) = main_worktree(folder)? else {
         return Ok(None);
     };
-    // It fails in the repo's own folder, such as `.git`, which is no worktree.
-    let Ok(root) = git(folder, &["rev-parse", "--show-toplevel"]) else {
-        return Ok(None);
-    };
-    if root.strip_suffix('\n').unwrap_or(&root) == project {
+    if top_level(folder).map_or(true, |path| path == project) {
         return Ok(None);
     }
-    let branch = git(folder, &["branch", "--show-current"])?;
-    let branch = branch.trim_end();
-    Ok((!branch.is_empty()).then(|| (project, branch.to_owned())))
+    Ok(branch_at(folder)?.map(|branch| (project, branch)))
 }
 
 /// Whether the main worktree at `path` is still there. A folder left without
@@ -258,7 +258,12 @@ fn main_branch(project: &str) -> Result<Option<String>, Error> {
 
 /// The branch checked out in the folder moira runs in. None if it is detached.
 pub fn current_branch() -> Result<Option<String>, Error> {
-    let branch = git_in_project(".", &["branch", "--show-current"])?;
+    branch_at(Path::new(".")).map_err(|reason| cant_read_branches(".", &reason))
+}
+
+/// The branch checked out in the worktree `folder` is in. None if it is detached.
+fn branch_at(folder: &Path) -> Result<Option<String>, String> {
+    let branch = git(folder, &["branch", "--show-current"])?;
     let branch = branch.trim_end();
     Ok((!branch.is_empty()).then(|| branch.to_owned()))
 }
@@ -334,10 +339,12 @@ pub fn find_branch(project: &str, branch: &str) -> Result<Found, Error> {
 
 /// Reads something about the branches of the Project at this path.
 fn git_in_project(project: &str, args: &[&str]) -> Result<String, Error> {
-    git(Path::new(project), args).map_err(|reason| {
-        let message = format!("can't read the branches of {project}: {reason}");
-        Error::new(Kind::NotAProject, message)
-    })
+    git(Path::new(project), args).map_err(|reason| cant_read_branches(project, &reason))
+}
+
+fn cant_read_branches(project: &str, reason: &str) -> Error {
+    let message = format!("can't read the branches of {project}: {reason}");
+    Error::new(Kind::NotAProject, message)
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {

@@ -1,24 +1,32 @@
 -- Returns the tabs of every session, or only of `session_id` and there only
 -- `window_id`, each with the folders its panes' programs are in. An empty table
 -- would become an object in JSON, so empty lists are left out.
+
+-- Returns nil for what isn't there any more, or has no such method. After any
+-- other error Rex can't tell the tabs, and the script fails.
+local function call(method, args)
+  local result, err = rex.call(method, args)
+  if err and not err:find("(status=404 ", 1, true) then error(err, 0) end
+  return result
+end
+
 local only = rex.args
-local host = rex.call("server.status").host_id
+local host = call("server.status").host_id
 local sessions = only.session_id and { { session_id = only.session_id } }
-  or rex.call("session.list").sessions
+  or call("session.list").sessions
 
 local tabs = {}
 for _, session in ipairs(sessions or {}) do
   local id = session.session_id
-  -- Rex shows the panes only to who is attached. Without a result, the session
-  -- is gone by now.
-  local attached = rex.call("session.attach", { session_id = id })
+  -- Rex shows the panes only to who is attached.
+  local attached = call("session.attach", { session_id = id })
   for _, window in ipairs(attached and attached.view.windows or {}) do
     if only.window_id == nil or only.window_id == window.window_id then
       local folders = {}
       for _, layer in ipairs(window.layers or {}) do
         for _, block in ipairs(layer.blocks or {}) do
           -- A pane can run on another machine, where a path means something else.
-          local process = block.host_id == host and rex.call("block.method", {
+          local process = block.host_id == host and call("block.method", {
             session_id = id,
             block_id = block.block_id,
             -- Not `pwd`, which a new shell reports only once it has started.

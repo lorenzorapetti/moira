@@ -41,6 +41,7 @@ pub fn record_tab(
         project,
         branch: branch.to_owned(),
         window: window.to_owned(),
+        can_move: true,
     };
     if !add_tab(&store, &state, &tab)? {
         return Err(unknown("window", window));
@@ -59,16 +60,19 @@ pub struct NewTab {
     pub project: String,
     pub branch: String,
     pub window: String,
+    /// Whether it leaves the Worktree it is already a Tab of. If not, it stays there.
+    pub can_move: bool,
 }
 
 /// Records a Tab in the `store`, which held `state` just now, and drops the closed
-/// ones of its Worktree. Returns false, and records nothing, if Rex doesn't have the
-/// window or moira doesn't have the Project.
+/// ones of its Worktree. Returns whether the window is a Tab now: it isn't if Rex
+/// doesn't have it or moira doesn't have the Project.
 pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error> {
     let NewTab {
         project,
         branch,
         window,
+        can_move,
     } = tab;
     let Some(records) = state.projects.get(project) else {
         return Ok(false);
@@ -90,19 +94,19 @@ pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error
         .filter(|(_, session)| session.is_none())
         .map(|(id, _)| *id)
         .collect();
-    store.update(|state| {
-        let Some(project) = state.projects.get_mut(project) else {
+    let state = store.update(|state| {
+        // Another process can have changed any of it since the check.
+        if !state.projects.contains_key(project) || (!can_move && state.has_tab(window)) {
             return;
-        };
+        }
+        state.drop_tab(window);
+        let project = state.project_mut(project);
         let worktrees = &mut project.worktrees;
         let tabs = &mut worktrees.entry(branch.clone()).or_default().tabs;
-        // Another process can have recorded more since the check.
         tabs.retain(|tab| !closed.contains(&tab.as_str()));
-        if !tabs.iter().any(|tab| tab == window) {
-            tabs.push(window.clone());
-        }
+        tabs.push(window.clone());
     })?;
-    Ok(true)
+    Ok(state.has_tab(window))
 }
 
 /// Makes this the Project's session, unless the one it has is still living.

@@ -48,6 +48,18 @@ impl State {
         worktrees.any(|records| records.tabs.iter().any(|tab| tab == window))
     }
 
+    /// Forgets that a window is a Tab.
+    pub fn drop_tab(&mut self, window: &str) {
+        for project in self.projects.values_mut() {
+            let branches: Vec<String> = project.worktrees.keys().cloned().collect();
+            for branch in branches {
+                project.change_records(&branch, |records| {
+                    records.tabs.retain(|tab| tab != window);
+                });
+            }
+        }
+    }
+
     /// The Project at this path, added if it is new.
     pub fn project_mut(&mut self, path: &str) -> &mut Project {
         self.projects.entry(path.to_owned()).or_default()
