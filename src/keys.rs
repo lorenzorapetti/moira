@@ -94,23 +94,26 @@ pub struct Keys(BTreeMap<String, BTreeMap<String, Key>>);
 pub struct Key(String);
 
 impl Keys {
-    /// Refuses unknown screens and actions, and a key with two actions.
-    pub fn validate(&self) -> Result<(), Problem> {
+    /// Refuses unknown screens and actions.
+    pub fn validate_names(&self) -> Result<(), Problem> {
         for (screen, keys) in &self.0 {
             if !SCREENS.iter().any(|(name, _)| name == screen) {
                 let screens = SCREENS.map(|(name, _)| name).join(", ");
-                let problem = format!("[keys.{screen}]: unknown screen, use one of {screens}");
-                return Err(Problem::of_keys(&[screen], problem));
+                let problem = Problem::new(format!("unknown screen, use one of {screens}"));
+                return Err(problem.in_table(&["keys", screen]));
             }
             let actions: Vec<_> = actions(screen).map(|(action, _)| action).collect();
             if let Some(unknown) = keys.keys().find(|key| !actions.contains(&key.as_str())) {
-                let problem = format!(
-                    "[keys.{screen}]: unknown action {unknown}, use one of {}",
-                    actions.join(", ")
-                );
-                return Err(Problem::of_keys(&[unknown], problem).below(&[screen]));
+                let actions = actions.join(", ");
+                let problem = format!("unknown action {unknown}, use one of {actions}");
+                return Err(Problem::of_keys(&[unknown], problem).in_table(&["keys", screen]));
             }
         }
+        Ok(())
+    }
+
+    /// Refuses a key with two actions on a screen.
+    pub fn validate_uses(&self) -> Result<(), Problem> {
         for (screen, _) in SCREENS {
             let mut seen: Vec<(Key, &str)> = Vec::new();
             for (action, keys) in self.on(screen) {
@@ -135,7 +138,7 @@ impl Keys {
         let own = self.0.get(screen);
         let is_own = own.is_some_and(|own| own.contains_key(action));
         let table = if is_own { screen } else { COMMON };
-        vec![table.to_owned(), action.to_owned()]
+        ["keys", table, action].map(str::to_owned).to_vec()
     }
 
     /// The keys of each action on a screen: the screen's own, else the common
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn the_built_in_keys_are_valid() {
-        Keys::default().validate().unwrap();
+        Keys::default().validate_uses().unwrap();
         for (_, actions) in SCREENS {
             for key in actions.iter().flat_map(|(_, keys)| *keys) {
                 assert_eq!(Key::try_from((*key).to_owned()).unwrap().0, *key);
@@ -265,7 +268,7 @@ mod tests {
             "common = { quit = \"z\" }\ndashboard = { start = \"z\" }",
         ] {
             let keys: Keys = toml::from_str(toml).unwrap();
-            keys.validate().unwrap();
+            keys.validate_uses().unwrap();
             let quit = |screen| {
                 let mut actions = keys.on(screen);
                 let (_, keys) = actions.find(|(action, _)| *action == "quit").unwrap();
@@ -277,14 +280,14 @@ mod tests {
         // Not when the screen gives both actions the key.
         let toml = "dashboard = { start = \"q\", quit = \"q\" }";
         let keys: Keys = toml::from_str(toml).unwrap();
-        keys.validate().unwrap_err();
+        keys.validate_uses().unwrap_err();
     }
 
     #[test]
     fn a_screens_own_key_wins_over_the_common_one() {
         let keys: Keys =
             toml::from_str("common = { quit = \"Q\" }\ndashboard = { quit = \"ctrl-c\" }").unwrap();
-        keys.validate().unwrap();
+        keys.validate_uses().unwrap();
 
         let quit = |screen| {
             let (_, keys) = keys

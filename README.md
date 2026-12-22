@@ -210,7 +210,7 @@ scope = ["ENG"]
 - **A missing file** is only a warning. A Project whose account is in it has no Issues until the file is there.
 - An included file can't include others.
 
-`moira config check <file>` checks a config with the files it includes. If one of those is missing, it warns, and accepts what that file could define.
+`moira config check <file>` checks a config with the files it includes. If one of those is missing, it warns, and accepts what that file could define or replace.
 
 ## Automatic refreshes
 

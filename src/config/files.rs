@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-use super::{Config, Text};
+use super::{Config, Text, is_same_name};
 use crate::error::{Error, Kind};
 use crate::xdg;
 
@@ -132,10 +132,6 @@ impl Files {
             merge(&mut merged, &file.table, &[]);
         }
         merged
-    }
-
-    pub fn list_state_categories(&self) -> bool {
-        !self.having(&[STATE_CATEGORY]).is_empty()
     }
 
     /// What to warn about for each included file that doesn't exist.
@@ -277,16 +273,12 @@ fn respell(into: &mut Table, from: &Table) {
 }
 
 /// Whether case doesn't matter in the keys of the table at this place: they are
-/// names of states or hosts.
+/// names of states or hosts. That is every `StateMap` and the `forges` of a `Config`.
 fn ignores_case(place: &[&str]) -> bool {
     matches!(
         place,
         ["forge" | "state_map"] | ["tracker" | "project", _, "state_map"]
     )
-}
-
-fn is_same_name(one: &str, other: &str) -> bool {
-    one.to_lowercase() == other.to_lowercase()
 }
 
 /// A key as TOML has it in the name of a table.

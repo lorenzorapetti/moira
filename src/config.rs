@@ -37,9 +37,6 @@ pub struct Config {
     /// A message for each of them that doesn't exist.
     #[serde(skip)]
     pub missing_files: Vec<String>,
-    /// Whether one of those could list the State categories: no other file does.
-    #[serde(skip)]
-    can_lack_state_categories: bool,
     #[serde(default)]
     pub refresh: Refresh,
     #[serde(default)]
@@ -248,23 +245,21 @@ impl Config {
         let mut config: Self =
             merged.map_err(|error: toml::de::Error| files.error(&Problem::new(error.message())))?;
         config.missing_files = files.missing();
-        config.can_lack_state_categories =
-            !config.has_all_files() && !files.list_state_categories();
         config
             .complete_state_categories()
             .and_then(|()| config.validate())
             .map_err(|problem| files.error(&problem))?;
-        config.leave_out_incomplete();
+        if config.missing_files.is_empty() {
+            let valid = config.validate_whole();
+            valid.map_err(|problem| files.error(&problem))?;
+        } else {
+            config.leave_out_incomplete();
+        }
         Ok(config)
     }
 
-    /// Without all of them, what a missing one could complete is no problem.
-    fn has_all_files(&self) -> bool {
-        self.missing_files.is_empty()
-    }
-
-    /// Leaves out what a missing file could complete, so that the rest works
-    /// without it.
+    /// Leaves out what `validate_whole` would refuse, so that the rest works without
+    /// the missing files. A key with two actions stays.
     fn leave_out_incomplete(&mut self) {
         let categories = &self.state_categories;
         let is_known = |name: &Text| categories.iter().any(|known| known.name.is(&name.0));
@@ -280,12 +275,7 @@ impl Config {
         self.accounts
             .retain(|_, account| account.missing_field().is_none());
         for binding in self.projects.values_mut() {
-            let account = binding.account.as_ref();
-            let account = account.and_then(|name| self.accounts.get(name));
-            let is_complete = account.is_some_and(|account| {
-                account.kind() == TrackerKind::Github || binding.is_scoped()
-            });
-            if !is_complete {
+            if binding.validate_tracker(&self.accounts).is_err() {
                 binding.account = None;
                 binding.scope = None;
             }
@@ -329,44 +319,65 @@ impl Config {
 
     /// Refuses a state that a state map has twice.
     fn validate_names(&self) -> Result<(), Problem> {
-        let validate = |StateMap(map): &StateMap| no_duplicates(map.keys());
-        let validate_own = |map| validate(map).map_err(|problem| problem.titled("state_map"));
+        self.validate_state_maps(|StateMap(map)| no_duplicates(map.keys()))
+    }
+
+    /// Checks every state map there is.
+    fn validate_state_maps(
+        &self,
+        validate: impl Fn(&StateMap) -> Result<(), Problem>,
+    ) -> Result<(), Problem> {
         validate(&self.state_map).map_err(|problem| problem.in_table(&["state_map"]))?;
-        for (Text(name), account) in &self.accounts {
-            validate_own(&account.state_map)
-                .map_err(|problem| problem.in_table(&["tracker", name]))?;
-        }
-        for (AbsolutePath(path), binding) in &self.projects {
-            validate_own(&binding.state_map)
-                .map_err(|problem| problem.in_table(&["project", path]))?;
+        let accounts = self.accounts.iter();
+        let accounts = accounts.map(|(Text(name), own)| (["tracker", name], &own.state_map));
+        let projects = self.projects.iter();
+        let projects =
+            projects.map(|(AbsolutePath(path), own)| (["project", path], &own.state_map));
+        for (table, map) in accounts.chain(projects) {
+            validate(map).map_err(|problem| {
+                let problem = problem.below(&["state_map"]).titled("state_map");
+                problem.in_table(&table)
+            })?;
         }
         Ok(())
     }
 
+    /// Refuses what is wrong whatever a missing file has.
     fn validate(&self) -> Result<(), Problem> {
-        self.keys
-            .validate()
-            .map_err(|problem| problem.below(&["keys"]))?;
-        self.validate_state_map(&self.state_map)
-            .map_err(|problem| problem.in_table(&["state_map"]))?;
+        self.keys.validate_names()?;
         for (Text(name), account) in &self.accounts {
-            self.validate_account(account)
+            one_token_source(account.token_file.as_ref(), account.token_command.as_ref())
                 .map_err(|problem| problem.in_table(&["tracker", name]))?;
         }
         for (Text(host), forge) in &self.forges {
             one_token_source(forge.token_file.as_ref(), forge.token_command.as_ref())
                 .map_err(|problem| problem.in_table(&["forge", host]))?;
         }
-        for (AbsolutePath(path), binding) in &self.projects {
-            self.validate_binding(binding)
-                .map_err(|problem| problem.in_table(&["project", path]))?;
-        }
         Ok(())
     }
 
-    fn validate_state_map(&self, StateMap(map): &StateMap) -> Result<(), Problem> {
+    /// Refuses what a missing file could add or replace, so this is only for a config
+    /// with all its files.
+    fn validate_whole(&self) -> Result<(), Problem> {
+        self.keys.validate_uses()?;
+        for (Text(name), account) in &self.accounts {
+            if let Some(field) = account.missing_field() {
+                let problem = Problem::new(format!("{field} is missing"));
+                return Err(problem.in_table(&["tracker", name]));
+            }
+        }
+        for (AbsolutePath(path), binding) in &self.projects {
+            binding
+                .validate_tracker(&self.accounts)
+                .and_then(|()| self.validate_forge(binding))
+                .map_err(|problem| problem.in_table(&["project", path]))?;
+        }
+        self.validate_state_maps(|map| self.validate_categories(map))
+    }
+
+    fn validate_categories(&self, StateMap(map): &StateMap) -> Result<(), Problem> {
         for (Text(state), Text(name)) in map {
-            if self.category_named(name).is_none() && !self.can_lack_state_categories {
+            if self.category_named(name).is_none() {
                 let problem = format!("{state:?} maps to {name:?}, which isn't a state_category");
                 return Err(Problem::of_keys(&[state], problem));
             }
@@ -374,66 +385,16 @@ impl Config {
         Ok(())
     }
 
-    /// The state map of an account or a Project.
-    fn validate_own_state_map(&self, map: &StateMap) -> Result<(), Problem> {
-        self.validate_state_map(map)
-            .map_err(|problem| problem.below(&["state_map"]).titled("state_map"))
-    }
-
-    fn validate_account(&self, account: &Account) -> Result<(), Problem> {
-        if let Some(field) = account.missing_field()
-            && self.has_all_files()
-        {
-            return Err(Problem::new(format!("{field} is missing")));
-        }
-        one_token_source(account.token_file.as_ref(), account.token_command.as_ref())?;
-        self.validate_own_state_map(&account.state_map)
-    }
-
-    fn validate_binding(&self, binding: &Binding) -> Result<(), Problem> {
-        match &binding.account {
-            Some(name) => {
-                let account = self.accounts.get(name);
-                if account.is_none() && self.has_all_files() {
-                    let problem = format!("there is no [tracker.{}]", name.0);
-                    return Err(Problem::of_keys(&["account"], problem));
-                }
-                let kind = account.and_then(|account| account.kind);
-                match (kind, binding.scope.as_deref()) {
-                    // A key such as `#42` doesn't say which repository it is of.
-                    (Some(TrackerKind::Github), Some(scope)) if binding.is_scoped() => {
-                        match scope {
-                            [Text(repository)] if Repository::parse(repository).is_some() => {}
-                            _ => {
-                                let problem =
-                                    "a GitHub scope is one repository, such as [\"owner/name\"]";
-                                return Err(Problem::of_keys(&["scope"], problem));
-                            }
-                        }
-                    }
-                    // It defaults to the Forge's repository.
-                    (Some(TrackerKind::Github), _) => {}
-                    _ if !binding.is_scoped() && self.has_all_files() => {
-                        return Err(Problem::new("scope is missing"));
-                    }
-                    _ => {}
-                }
+    /// Without its [forge] table, which can be in a missing file, a Project has no
+    /// Forge. The one of `origin` would be the wrong one.
+    fn validate_forge(&self, binding: &Binding) -> Result<(), Problem> {
+        match &binding.forge {
+            Some(Location { host, .. }) if self.forge_access(host).is_none() => {
+                let problem = format!("forge: there is no [forge.{host:?}]");
+                Err(Problem::of_keys(&["forge"], problem))
             }
-            None if binding.is_scoped() && self.has_all_files() => {
-                return Err(Problem::of_keys(&["scope"], "scope needs an account"));
-            }
-            None => {}
+            _ => Ok(()),
         }
-        // Without its [forge] table, which can be in a missing file, the Project has
-        // no Forge. The one of `origin` would be the wrong one.
-        if let Some(Location { host, .. }) = &binding.forge
-            && self.forge_access(host).is_none()
-            && self.has_all_files()
-        {
-            let problem = format!("forge: there is no [forge.{host:?}]");
-            return Err(Problem::of_keys(&["forge"], problem));
-        }
-        self.validate_own_state_map(&binding.state_map)
     }
 
     /// Where the config says the PRs of the Project at this path are.
@@ -595,6 +556,34 @@ impl TrackerKind {
 }
 
 impl Binding {
+    /// Refuses an account that isn't there, and a scope that it can't have.
+    fn validate_tracker(&self, accounts: &BTreeMap<Text, Account>) -> Result<(), Problem> {
+        let Some(name) = &self.account else {
+            return if self.is_scoped() {
+                Err(Problem::of_keys(&["scope"], "scope needs an account"))
+            } else {
+                Ok(())
+            };
+        };
+        let Some(account) = accounts.get(name) else {
+            let problem = format!("there is no [tracker.{}]", name.0);
+            return Err(Problem::of_keys(&["account"], problem));
+        };
+        let is_github = account.kind() == TrackerKind::Github;
+        match self.scope.as_deref().unwrap_or_default() {
+            // It defaults to the Forge's repository.
+            [] if is_github => Ok(()),
+            [] => Err(Problem::new("scope is missing")),
+            // A key such as `#42` doesn't say which repository it is of.
+            [Text(repository)] if is_github && Repository::parse(repository).is_some() => Ok(()),
+            _ if is_github => {
+                let problem = "a GitHub scope is one repository, such as [\"owner/name\"]";
+                Err(Problem::of_keys(&["scope"], problem))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn is_scoped(&self) -> bool {
         self.scope.as_ref().is_some_and(|scope| !scope.is_empty())
     }
@@ -710,8 +699,13 @@ impl Text {
 
     /// Whether it is this name, whatever the case.
     pub fn is(&self, name: &str) -> bool {
-        self.0.to_lowercase() == name.to_lowercase()
+        is_same_name(&self.0, name)
     }
+}
+
+/// Whether two names are the same, since case is ignored.
+fn is_same_name(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
 }
 
 impl TryFrom<String> for Text {

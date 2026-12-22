@@ -304,6 +304,50 @@ fn a_missing_file_only_warns_and_so_does_what_needs_it() {
     assert!(failure(&sandbox).contains("there is no [tracker.work]"));
 }
 
+/// An included file wins, so it can put right what is wrong without it.
+#[test]
+fn what_a_missing_file_could_replace_only_fails_with_all_files() {
+    for (config, private, problem) in [
+        (
+            "[keys.dashboard]\nopen = \"r\"",
+            "[keys.dashboard]\nrefresh = \"z\"",
+            "\"r\" is the key of both open and refresh",
+        ),
+        (
+            "[tracker.hub]\nkind = \"github\"\n\
+             [project.\"PATH\"]\naccount = \"hub\"\nscope = [\"acme\"]",
+            "[project.\"PATH\"]\nscope = [\"acme/shop\"]",
+            "a GitHub scope is one repository",
+        ),
+        (
+            "[[state_category]]\nname = \"Review\"\nkind = \"started\"\n\
+             [state_map]\nQA = \"Testing\"",
+            "[state_map]\nQA = \"Review\"",
+            "\"QA\" maps to \"Testing\"",
+        ),
+    ] {
+        let sandbox = sandbox("");
+        let at_home = |toml: &str| toml.replace("PATH", &sandbox.path("home/moira"));
+        sandbox.config(&at_home(&format!(
+            "include = [\"private.toml\"]\n{config}\n"
+        )));
+
+        let run = list(&sandbox);
+        assert_eq!(run.code, Some(0), "{run:?}");
+        assert!(run.stderr.contains("private.toml doesn't exist"), "{run:?}");
+        // A wrong scope is none, so the Project has no Tracker.
+        let run = sandbox.moira_in("home/moira", &["link", "#12"]);
+        assert!(run.stderr.contains("has no Tracker"), "{run:?}");
+
+        add(&sandbox, "private.toml", "");
+        let message = failure(&sandbox);
+        assert!(message.contains(problem), "{message}");
+
+        add(&sandbox, "private.toml", &at_home(private));
+        assert_eq!(list(&sandbox).code, Some(0), "{private}");
+    }
+}
+
 #[test]
 fn a_warning_names_the_file_it_is_in() {
     let sandbox = sandbox("include = [\"private.toml\"]\n");
