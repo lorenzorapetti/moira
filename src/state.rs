@@ -55,7 +55,7 @@ impl Project {
     }
 
     /// The key of the Issue in the stored Issue Link of a branch.
-    pub fn issue(&self, branch: &str) -> Option<&str> {
+    pub fn issue_key(&self, branch: &str) -> Option<&str> {
         self.worktrees.get(branch)?.issue.as_deref()
     }
 

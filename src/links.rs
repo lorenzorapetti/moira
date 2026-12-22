@@ -18,7 +18,7 @@ pub struct Link {
 
 /// The stored Issue Link of a branch of the Project at this path, or else a guess.
 pub fn of(config: &Config, path: &str, records: &state::Project, branch: &str) -> Option<Link> {
-    if let Some(key) = records.issue(branch) {
+    if let Some(key) = records.issue_key(branch) {
         let key = key.to_owned();
         return Some(Link { key, guess: false });
     }
@@ -107,7 +107,7 @@ pub fn store_opened(
         }
     };
     state.projects[project]
-        .issue(branch)
+        .issue_key(branch)
         .filter(|stored| *stored != key)
         .map(|other| format!("{branch} was linked to {other} in the meantime, so it stays that"))
 }

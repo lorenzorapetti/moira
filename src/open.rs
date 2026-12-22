@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::issue_branch::{self, Wanted};
+use crate::issue_branch::{self, Asked};
 use crate::links;
 use crate::project;
 use crate::rex;
@@ -56,18 +56,28 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let store = Store::open()?;
     let (state, project, folder) = find_project(config, &store, request)?;
     let wt = Wt::find()?;
+    let records = &state.projects[&project];
     let format = config.key_format(&project);
-    let key = format.and_then(|format| format.parse(request.target));
+    let mut key = format.and_then(|format| format.parse(request.target));
+    // A branch can be named like a key. Its own link says what it is for.
+    let named = match &key {
+        Some(_) if project::find_branch(&project, request.target)?.here => Some(request.target),
+        _ => None,
+    };
+    let linked = named.and_then(|branch| records.issue_key(branch));
+    if linked.is_some() && linked != key.as_deref() {
+        key = None;
+    }
     let mut warnings = Vec::new();
     let branch = match &key {
         Some(key) => {
-            let wanted = Wanted {
+            let asked = Asked {
                 project: &project,
-                records: &state.projects[&project],
+                records,
                 key,
-                argument: request.target,
+                named,
             };
-            let chosen = issue_branch::choose(config, &wt, &wanted)?;
+            let chosen = issue_branch::choose(config, &wt, &asked)?;
             warnings.extend(chosen.warnings);
             chosen.branch
         }
@@ -96,7 +106,7 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         .or_else(|error| recover(&wt, &project, &folder, &switch, error))?;
     warnings.extend(switched.failure.map(|error| error.message));
     if let Some(key) = &key {
-        let seen = state.projects[&project].issue(branch);
+        let seen = records.issue_key(branch);
         warnings.extend(links::store_opened(&store, &project, branch, key, seen));
     }
     let (tab, session_id) = if request.ask_rex {

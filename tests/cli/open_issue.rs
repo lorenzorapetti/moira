@@ -302,3 +302,35 @@ fn list_shows_the_issue_as_open_read_it() {
     assert_eq!(issue["title"], "Research the API");
     assert_eq!(issue["guess"], false);
 }
+
+#[test]
+fn an_existing_branch_with_the_typed_name_wins() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    // Without a Worktree, and another one is linked to the Issue.
+    sandbox.run_in("home/moira", "git", &["branch", "moira-9"]);
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira_in("home/moira.feature", &["link", "MOIRA-9"]);
+
+    let run = open(&sandbox, "MOIRA-9");
+    assert_eq!(run.json(), opened(&sandbox, "feature", false, &[]));
+    let run = open(&sandbox, "moira-9");
+    assert_eq!(run.json(), opened(&sandbox, "moira-9", true, &[]));
+}
+
+/// The hand-off to the plugin opens the branch by its name too.
+#[test]
+fn a_branch_named_like_a_key_keeps_its_link_to_another_issue() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-9");
+    sandbox.moira_in("home/moira.moira-9", &["link", "MOIRA-3"]);
+
+    let run = open(&sandbox, "moira-9");
+
+    assert_eq!(run.json(), opened(&sandbox, "moira-9", false, &[]));
+    assert_eq!(links(&sandbox), json!({"moira-9": "MOIRA-3"}));
+    // Only a branch now, so its Tracker isn't asked.
+    assert!(orbit.server.take_requests().is_empty());
+}
