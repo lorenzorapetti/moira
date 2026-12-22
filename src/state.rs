@@ -16,7 +16,7 @@ use crate::lock;
 use crate::xdg;
 
 const VERSION: u64 = 1;
-/// How long a writer waits for the lock, and how often it tries.
+/// How long a writer normally waits for the lock, and how often it tries.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
@@ -101,6 +101,7 @@ impl Default for State {
 
 pub struct Store {
     dir: PathBuf,
+    lock_timeout: Duration,
 }
 
 impl Store {
@@ -111,7 +112,18 @@ impl Store {
                 "can't tell where the state is: HOME isn't set",
             )
         })?;
-        Ok(Self { dir })
+        Ok(Self {
+            dir,
+            lock_timeout: LOCK_TIMEOUT,
+        })
+    }
+
+    /// The same store for a writer that waits only this long for the lock.
+    pub fn with_lock_timeout(self, lock_timeout: Duration) -> Self {
+        Self {
+            lock_timeout,
+            ..self
+        }
     }
 
     fn file(&self) -> PathBuf {
@@ -166,7 +178,7 @@ impl Store {
             match lock.try_lock() {
                 Ok(()) => return Ok(lock),
                 Err(TryLockError::Error(error)) => return Err(self.failed("lock", &error)),
-                Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_TIMEOUT => {
+                Err(TryLockError::WouldBlock) if start.elapsed() < self.lock_timeout => {
                     thread::sleep(LOCK_RETRY);
                 }
                 Err(TryLockError::WouldBlock) => return Err(self.busy()),
@@ -191,7 +203,7 @@ impl Store {
             format!(
                 "another moira kept {} locked for {} s, try again",
                 self.file().display(),
-                LOCK_TIMEOUT.as_secs()
+                self.lock_timeout.as_secs_f32()
             ),
         )
     }

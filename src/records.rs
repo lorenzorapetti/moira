@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::project;
 use crate::rex;
-use crate::state::{self, Store};
+use crate::state::{State, Store};
 
 #[derive(Serialize)]
 pub struct TabRecorded {
@@ -37,32 +37,48 @@ pub fn record_tab(
     project::check_branch_name(branch)?;
     let store = Store::open()?;
     let (state, project, _) = project::choose(config, &store, project)?;
-    if !add_tab(&store, &state.projects[&project], &project, branch, window)? {
+    let tab = NewTab {
+        project,
+        branch: branch.to_owned(),
+        window: window.to_owned(),
+    };
+    if !add_tab(&store, &state, &tab)? {
         return Err(unknown("window", window));
     }
     Ok(TabRecorded {
-        project: project::name(config, &project).to_owned(),
-        branch: branch.to_owned(),
-        window_id: window.to_owned(),
-        project_path: project,
+        project: project::name(config, &tab.project).to_owned(),
+        branch: tab.branch,
+        window_id: tab.window,
+        project_path: tab.project,
     })
 }
 
-/// Does that for the Project at this path, of which `records` are known. Returns
-/// false if Rex doesn't have the window.
-pub fn add_tab(
-    store: &Store,
-    records: &state::Project,
-    project: &str,
-    branch: &str,
-    window: &str,
-) -> Result<bool, Error> {
+/// A window to record as a Tab.
+pub struct NewTab {
+    /// The Project's path.
+    pub project: String,
+    pub branch: String,
+    pub window: String,
+}
+
+/// Records a Tab in the `store`, which held `state` just now, and drops the closed
+/// ones of its Worktree. Returns false, and records nothing, if Rex doesn't have the
+/// window or moira doesn't have the Project.
+pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error> {
+    let NewTab {
+        project,
+        branch,
+        window,
+    } = tab;
+    let Some(records) = state.projects.get(project) else {
+        return Ok(false);
+    };
     let recorded = records.tabs(branch);
     // Not another Tab, so the closed ones stay too.
     if recorded.iter().any(|tab| tab == window) {
         return Ok(true);
     }
-    let mut ids = vec![window];
+    let mut ids = vec![window.as_str()];
     ids.extend(recorded.iter().map(String::as_str));
     let found = rex::find(&ids)?;
     if found[0].is_none() {
@@ -75,12 +91,15 @@ pub fn add_tab(
         .map(|(id, _)| *id)
         .collect();
     store.update(|state| {
-        let worktrees = &mut state.project_mut(project).worktrees;
-        let tabs = &mut worktrees.entry(branch.to_owned()).or_default().tabs;
+        let Some(project) = state.projects.get_mut(project) else {
+            return;
+        };
+        let worktrees = &mut project.worktrees;
+        let tabs = &mut worktrees.entry(branch.clone()).or_default().tabs;
         // Another process can have recorded more since the check.
         tabs.retain(|tab| !closed.contains(&tab.as_str()));
         if !tabs.iter().any(|tab| tab == window) {
-            tabs.push(window.to_owned());
+            tabs.push(window.clone());
         }
     })?;
     Ok(true)

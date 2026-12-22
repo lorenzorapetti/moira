@@ -10,13 +10,16 @@ use crate::error::{Error, Kind};
 use crate::lock;
 use crate::parallel;
 use crate::project;
-use crate::records;
+use crate::records::{self, NewTab};
 use crate::rex::{self, Created, Events, Window};
 use crate::state::{State, Store};
 use crate::xdg;
 
 /// How long to leave a locked state alone.
 const RETRY: Duration = Duration::from_secs(1);
+/// How long to wait for the state at once. It is short, because the folders of new
+/// tabs have to be read before the user goes elsewhere.
+const LOCK_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Another daemon runs, so this one has nothing to do.
 pub struct AlreadyRunning;
@@ -27,7 +30,7 @@ pub fn run() -> Result<AlreadyRunning, Error> {
     let Some(_lock) = lock()? else {
         return Ok(AlreadyRunning);
     };
-    let store = Store::open()?;
+    let store = Store::open()?.with_lock_timeout(LOCK_TIMEOUT);
     // One from a newer moira stops the daemon before it does anything.
     store.read()?;
     // First the events, so that no tab is created unseen after the check of all.
@@ -35,25 +38,17 @@ pub fn run() -> Result<AlreadyRunning, Error> {
     let mut watch = Watch {
         store,
         sessions: HashMap::new(),
-        found: VecDeque::new(),
+        waiting: VecDeque::new(),
         is_late: false,
     };
     watch.check(None)?;
     loop {
         watch.record()?;
-        let retry = (!watch.found.is_empty()).then_some(RETRY);
+        let retry = (!watch.waiting.is_empty()).then_some(RETRY);
         if let Some(created) = events.next(retry)? {
             watch.check(Some(&created))?;
         }
     }
-}
-
-/// A tab created in a Worktree's folder.
-struct Found {
-    /// The Project's path.
-    project: String,
-    branch: String,
-    window: String,
 }
 
 struct Watch {
@@ -61,22 +56,17 @@ struct Watch {
     /// The session each window was last seen in.
     sessions: HashMap<String, String>,
     /// What still has to be recorded, the oldest first.
-    found: VecDeque<Found>,
+    waiting: VecDeque<NewTab>,
     /// The log already says that they have to wait.
     is_late: bool,
 }
 
 impl Watch {
     /// Looks which of the tabs just created are in a Worktree of a known Project,
-    /// or which of all tabs.
+    /// or which of all tabs. If Rex can't tell, the daemon has to end: the next one
+    /// checks all tabs again.
     fn check(&mut self, created: Option<&Created>) -> Result<(), Error> {
-        let mut windows = rex::windows(created).unwrap_or_else(|unavailable| {
-            eprintln!(
-                "warning: can't check for new Tabs: {}",
-                unavailable.reason()
-            );
-            Vec::new()
-        });
+        let mut windows = rex::windows(created)?;
         // Moving a tab creates it again in the other session. Its panes can be
         // anywhere by then. Undoing a close creates it again where it was.
         windows.retain(|window| {
@@ -87,19 +77,19 @@ impl Watch {
         let state = self.store.read()?;
         // A Tab stays with its Worktree, wherever its panes are now.
         windows.retain(|window| !state.has_tab(&window.id));
-        let found = parallel::map(&windows, |window| find(&state, window));
-        self.found.extend(found.into_iter().flatten());
+        let new = parallel::map(&windows, |window| new_tab(&state, window));
+        self.waiting.extend(new.into_iter().flatten());
         Ok(())
     }
 
     /// Records what was found, as far as it can now. The rest stays for later.
     fn record(&mut self) -> Result<(), Error> {
-        while let Some(tab) = self.found.front() {
+        while let Some(tab) = self.waiting.front() {
             let state = self.store.read()?;
-            if let Some(records) = state.projects.get(&tab.project) {
-                match records::add_tab(&self.store, records, &tab.project, &tab.branch, &tab.window)
-                {
-                    // Without the window, it was closed again.
+            // While it waited, it can have become a Tab of another Worktree.
+            if !state.has_tab(&tab.window) {
+                match records::add_tab(&self.store, &state, tab) {
+                    // It can also have been closed again.
                     Ok(_) => {}
                     Err(error) if matches!(error.kind, Kind::StateBusy | Kind::RexUnavailable) => {
                         if !self.is_late {
@@ -111,16 +101,16 @@ impl Watch {
                     Err(error) => return Err(error),
                 }
             }
-            self.found.pop_front();
+            self.waiting.pop_front();
             self.is_late = false;
         }
         Ok(())
     }
 }
 
-/// The Worktree a window has a pane in, if its Project is in the state. If there are
-/// several, the first one counts.
-fn find(state: &State, window: &Window) -> Option<Found> {
+/// The window as a Tab of the Worktree it has a pane in, if that is of a Project in the
+/// state. If there are several, the first one counts.
+fn new_tab(state: &State, window: &Window) -> Option<NewTab> {
     // A deleted folder is in no Worktree any more.
     let folders = window.folders.iter().filter(|folder| folder.is_dir());
     let mut worktrees = folders.filter_map(|folder| {
@@ -131,7 +121,7 @@ fn find(state: &State, window: &Window) -> Option<Found> {
         })
     });
     let (project, branch) = worktrees.find(|(project, _)| state.projects.contains_key(project))?;
-    Some(Found {
+    Some(NewTab {
         project,
         branch,
         window: window.id.clone(),

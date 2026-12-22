@@ -493,8 +493,8 @@ fn a_tab_noticed_while_the_state_is_locked_is_recorded_later() {
     sandbox.rex_finds(&[("window:1", Some("session:a"))]);
     let folders = ["home/moira.feature"];
     create(&sandbox, &mut events, "window:1", "session:a", &folders);
-    // Longer than the 2 s one attempt waits.
-    thread::sleep(Duration::from_millis(2500));
+    // Longer than one attempt waits.
+    thread::sleep(Duration::from_millis(1500));
     assert!(daemon.is_running());
     assert_eq!(tabs(&sandbox), Value::Null);
 
@@ -521,4 +521,26 @@ fn a_state_that_becomes_too_new_ends_it_with_7() {
 
     assert!(run.stderr.contains("from a newer moira"), "{run:?}");
     assert_eq!(run.code, Some(7));
+}
+
+#[test]
+fn when_rex_cannot_tell_the_tabs_it_ends_so_that_the_next_one_checks_them_all() {
+    let (sandbox, mut events) = sandbox();
+    let all = read_windows(&json!({}));
+    sandbox.reply(&all, "echo 'Error: boom' >&2; exit 1");
+    let run = sandbox.moira(&["daemon"]);
+    let error = "error: can't reach Rex: `rex` failed: Error: boom\n";
+    assert_eq!((run.stderr.as_str(), run.code), (error, Some(1)));
+
+    sandbox.rex_windows(&json!({}), &[]);
+    let mut daemon = Daemon::start(&sandbox);
+    let only = json!({"session_id": "session:a", "window_id": "window:1"});
+    sandbox.reply(&read_windows(&only), "echo 'Error: boom' >&2; exit 1");
+    let event = json!({"type": "session_event", "payload": {
+        "session_id": "session:a",
+        "event": {"type": "window_created", "payload": {"window_id": "window:1"}},
+    }});
+    events.send(format!("{event}\n").as_bytes());
+    let run = daemon.end();
+    assert_eq!((run.stderr.as_str(), run.code), (error, Some(1)));
 }

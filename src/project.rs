@@ -144,8 +144,9 @@ pub fn main_worktree(folder: &Path) -> Result<Option<String>, String> {
     Ok(Some(path.strip_suffix('\n').unwrap_or(&path).to_owned()))
 }
 
-/// The Worktree `folder` is in: the path of its Project, which moira doesn't have
-/// to know, and its branch. None in a main worktree, a detached one, or no repo.
+/// The path of the main worktree of the repo `folder` is in, which doesn't have to be
+/// a Project, and the branch of the Worktree there. None in a main worktree, a detached
+/// one, or no repo. It asks git, because `wt list` can't tell where a folder belongs.
 pub fn worktree_at(folder: &Path) -> Result<Option<(String, String)>, String> {
     let Some(project) = main_worktree(folder)? else {
         return Ok(None);
