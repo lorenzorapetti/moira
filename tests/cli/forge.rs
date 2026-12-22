@@ -71,8 +71,8 @@ fn list_shows_the_pr_of_each_worktree_with_its_checks() {
     let variables = &requests[0].body["variables"];
     assert_eq!(variables["owner"], "acme");
     assert_eq!(variables["name"], "shop");
-    assert_eq!(variables["branch0"], "login");
-    assert_eq!(variables["branch2"], "unpushed");
+    assert_eq!(variables["open0"], "login");
+    assert_eq!(variables["ended2"], "unpushed");
     let open = json!({
         "number": 51,
         "title": "Fix the login",
@@ -105,7 +105,7 @@ fn list_shows_the_pr_of_each_worktree_with_its_checks() {
 /// The recorded PR #51 with these changes.
 fn pr_with(changes: &Value) -> Value {
     let reply = Github::fixture("pull_requests");
-    let mut pr = reply["data"]["repository"]["branch0"]["nodes"][0].clone();
+    let mut pr = reply["data"]["repository"]["open0"]["nodes"][0].clone();
     for (field, value) in changes.as_object().unwrap() {
         pr[field] = value.clone();
     }
@@ -117,14 +117,23 @@ fn page(prs: &[Value], next: Option<&str>) -> Value {
     json!({"nodes": prs, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}})
 }
 
-/// GitHub's answer about the three branches of the sandbox.
+/// GitHub's answer about the three branches of the sandbox, which are asked for
+/// their open PRs and for the others.
 fn reply(pages: [Value; 3]) -> Value {
-    let [login, rotate_keys, unpushed] = pages;
-    let pages = json!({"branch0": login, "branch1": rotate_keys, "branch2": unpushed});
-    answer(pages)
+    let mut split = json!({});
+    for (at, page) in pages.into_iter().enumerate() {
+        let prs = page["nodes"].as_array().unwrap().clone();
+        let (open, ended): (Vec<Value>, Vec<Value>) =
+            prs.into_iter().partition(|pr| pr["state"] == "OPEN");
+        for (name, prs) in [("open", open), ("ended", ended)] {
+            let page = json!({"nodes": prs, "pageInfo": page["pageInfo"]});
+            split[format!("{name}{at}")] = page;
+        }
+    }
+    answer(split)
 }
 
-/// The same for these branches, by the name they have in the query.
+/// The answer with these pages, by the name they have in the query.
 fn answer(mut pages: Value) -> Value {
     pages["owner"] = json!({"login": "acme"});
     json!({"data": {"repository": pages}})
@@ -260,6 +269,8 @@ fn list_describes_each_pr_in_words() {
     let github = Github::start();
     let sandbox = sandbox(&github);
     let home = sandbox.path("home");
+    let run = sandbox.moira(&["list"]);
+    assert_eq!(run.stdout.matches("  PR not fetched yet\n").count(), 3);
 
     let run = sandbox.moira(&["refresh"]);
     assert_eq!(run.stdout, "127.0.0.1 (GitHub)  refreshed\n");
@@ -290,11 +301,10 @@ fn a_pr_behind_those_of_many_forks_is_found() {
         let server = &github.server;
         server.reply_once(&operation, 200, "", &reply.to_string());
     };
-    // The one asked last comes first. Only branches that aren't done are asked
-    // for again, so the second page is about two of them.
+    // The one asked last comes first. Only searches that aren't over go on.
     let second = json!({
-        "branch0": page(&[pr_with(&json!({"number": 40}))], None),
-        "branch1": page(std::slice::from_ref(&fork), None),
+        "open0": page(&[pr_with(&json!({"number": 40}))], None),
+        "open1": page(std::slice::from_ref(&fork), None),
     });
     once(&answer(second));
     once(&reply([
@@ -307,13 +317,31 @@ fn a_pr_behind_those_of_many_forks_is_found() {
     assert_refreshed(&refresh(&sandbox));
 
     let variables = &github.take_variables("PullRequests")[1];
-    assert_eq!(variables["branch0"], "login");
-    assert_eq!(variables["after0"], "cursor-a");
-    assert_eq!(variables["branch1"], "rotate-keys");
-    assert_eq!(variables["after1"], "cursor-b");
-    assert_eq!(variables["branch2"], Value::Null);
+    assert_eq!(variables["open0"], "login");
+    assert_eq!(variables["open0After"], "cursor-a");
+    assert_eq!(variables["open1"], "rotate-keys");
+    assert_eq!(variables["open1After"], "cursor-b");
+    for over in ["ended0", "ended1", "open2", "ended2"] {
+        assert_eq!(variables[over], Value::Null);
+    }
     assert_eq!(pr(&sandbox, 0).0["number"], 40);
     assert_eq!(pr(&sandbox, 1).0["number"], 50);
+}
+
+/// Such as `develop`, which is merged again and again.
+#[test]
+fn of_a_branch_with_many_merged_prs_only_the_newest_are_read() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    let merged = pr_with(&json!({"number": 300, "state": "MERGED"}));
+    let mut pages = reply([none(), none(), none()]);
+    pages["data"]["repository"]["ended0"] = page(&[merged], Some("cursor"));
+    github.answers("PullRequests", &pages);
+
+    assert_refreshed(&refresh(&sandbox));
+
+    assert_eq!(github.take_variables("PullRequests").len(), 1);
+    assert_eq!(pr(&sandbox, 0).0["number"], 300);
 }
 
 /// moira doesn't read the PRs of forks forever, and doesn't say "no PR" either.
@@ -340,7 +368,7 @@ fn more_than_100_checks_are_read_page_by_page() {
     let sandbox = sandbox(&github);
     let mut recorded = Github::fixture("pull_requests");
     let pull_requests = &mut recorded["data"]["repository"];
-    let rollup = &mut pull_requests["branch0"]["nodes"][0]["statusCheckRollup"];
+    let rollup = &mut pull_requests["open0"]["nodes"][0]["statusCheckRollup"];
     rollup["contexts"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "cursor-100"});
     github.answers("PullRequests", &recorded);
     let failed =
@@ -470,6 +498,42 @@ fn my_fork_behind_an_ssh_alias_is_known() {
 
     assert_eq!(pr(&sandbox, 0).0["number"], 51);
     assert_eq!(pr(&sandbox, 1).0["number"], 51);
+}
+
+/// `git push` sends it there too, so its PR has that name.
+#[test]
+fn a_branch_pushed_under_another_name_is_looked_for_by_that() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    let set = |key: &str, value: &str| {
+        sandbox.run_in("home/moira", "git", &["config", key, value]);
+    };
+    set("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    set("push.default", "upstream");
+    set("branch.login.remote", "origin");
+    set("branch.login.merge", "refs/heads/me/login");
+
+    assert_refreshed(&refresh(&sandbox));
+
+    let variables = &github.take_variables("PullRequests")[0];
+    assert_eq!(variables["open0"], "me/login");
+    assert_eq!(variables["open1"], "rotate-keys");
+    assert_eq!(pr(&sandbox, 0).0["number"], 51);
+}
+
+/// Nothing was asked, so "refreshed" would be wrong.
+#[test]
+fn without_a_list_of_worktrees_the_refresh_fails() {
+    let github = Github::start();
+    let mut sandbox = sandbox(&github);
+    std::fs::remove_dir_all(sandbox.dir("cache/moira/v1/wt-list")).unwrap();
+    sandbox.stub_wt("broken");
+
+    let failed = failure(&refresh(&sandbox));
+
+    let message = "`wt --version` failed: wt: broken install";
+    assert_eq!(failed, ("wt_failed".to_owned(), message.to_owned()));
+    assert!(github.server.take_requests().is_empty());
 }
 
 #[test]

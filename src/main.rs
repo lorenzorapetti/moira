@@ -13,6 +13,7 @@ mod keys;
 mod links;
 mod list;
 mod open;
+mod parallel;
 mod process;
 mod project;
 mod reconcile;

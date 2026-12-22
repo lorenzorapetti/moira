@@ -5,7 +5,6 @@ mod github;
 mod linear;
 mod orbit;
 
-use std::thread;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +12,7 @@ use serde_json::Value;
 
 use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::parallel;
 use crate::start::{Rules, Started};
 
 /// How many Issues are read one by one at the same time.
@@ -63,19 +63,7 @@ pub trait Tracker: Send + Sync {
                 found.extend(keys.iter().map(|key| (key.clone(), Err(error.clone()))));
                 continue;
             }
-            let issues: Vec<_> = thread::scope(|scope| {
-                let threads: Vec<_> = keys
-                    .iter()
-                    .map(|key| (key, scope.spawn(|| self.get(key))))
-                    .collect();
-                threads
-                    .into_iter()
-                    .map(|(key, thread)| {
-                        let issue = thread.join().expect("reading an Issue doesn't panic");
-                        (key.clone(), issue)
-                    })
-                    .collect()
-            });
+            let issues = parallel::map(keys, |key| (key.clone(), self.get(key)));
             down = failure_of_tracker(&issues).cloned();
             found.extend(issues);
         }

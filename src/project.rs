@@ -253,6 +253,8 @@ pub fn origin(project: &str) -> Option<String> {
 /// The remote a branch is pushed to, as far as git's settings tell.
 pub struct PushRemote {
     pub url: String,
+    /// The branch's name there.
+    pub branch: String,
     /// False if the branch only tracks another one there, such as the one it was
     /// made from. It can be pushed elsewhere then.
     pub is_certain: bool,
@@ -267,22 +269,28 @@ pub fn push_remotes(project: &str) -> HashMap<String, PushRemote> {
         .lines()
         .filter_map(|line| line.strip_suffix(" (push)")?.split_once('\t'))
         .collect();
-    let format = "--format=%(refname) %(push:remotename) %(upstream:remotename) \
-                  %(upstream:remoteref)";
+    let format = "--format=%(refname:lstrip=2) %(push:remotename) %(push) \
+                  %(upstream:remotename) %(upstream:remoteref)";
     let branches = read(&["for-each-ref", format, "refs/heads"]);
     let remote = |line: &str| {
         let mut fields = line.split(' ');
-        let (branch, remote) = (fields.next()?, fields.next()?);
-        let tracks_another = fields.next() == Some(remote) && fields.next() != Some(branch);
+        let (branch, remote, pushed) = (fields.next()?, fields.next()?, fields.next()?);
         if remote.is_empty() {
             return None;
         }
+        // Empty if git can't tell, which mostly means the same name.
+        let there = pushed.strip_prefix("refs/remotes/");
+        let there = there.and_then(|there| there.strip_prefix(remote)?.strip_prefix('/'));
+        let there = there.unwrap_or(branch);
+        let tracks_another = fields.next() == Some(remote)
+            && fields.next()?.strip_prefix("refs/heads/") != Some(there);
         let remote = PushRemote {
             // Without a name, as for the PR of a fork, the setting is the URL itself.
             url: (*remotes.get(remote).unwrap_or(&remote)).to_owned(),
+            branch: there.to_owned(),
             is_certain: !tracks_another,
         };
-        Some((branch.strip_prefix("refs/heads/")?.to_owned(), remote))
+        Some((branch.to_owned(), remote))
     };
     branches.lines().filter_map(remote).collect()
 }

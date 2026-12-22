@@ -3,12 +3,12 @@
 pub mod github;
 
 use std::fmt::{self, Display, Formatter};
-use std::thread;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, ForgeAccess};
 use crate::error::Error;
+use crate::parallel;
 use crate::project;
 
 /// A PR as its Forge has it.
@@ -31,7 +31,7 @@ pub struct PullRequest {
 }
 
 /// What came of looking for the PR of a branch. None if it has no PR.
-pub type Found = Result<Option<PullRequest>, Error>;
+pub type PrResult = Result<Option<PullRequest>, Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -113,6 +113,7 @@ pub enum ForgeKind {
 /// The Forge of one Project.
 pub struct ForgeOf<'a> {
     pub host: &'a str,
+    pub kind: ForgeKind,
     pub access: &'a ForgeAccess,
     /// Where its PRs are.
     pub repository: Repository,
@@ -124,6 +125,8 @@ pub struct ForgeOf<'a> {
 /// Where the commits of a PR come from.
 pub struct Head {
     pub branch: String,
+    /// The branch's name in that repository, mostly the same.
+    pub pushed_as: String,
     /// Whose repository the branch can be in. Others can have the same branch.
     pub owners: Vec<String>,
 }
@@ -146,6 +149,7 @@ impl<'a> ForgeOf<'a> {
         };
         Some(Self {
             host,
+            kind: ForgeKind::Github,
             access,
             repository,
             origin_owners,
@@ -171,6 +175,9 @@ impl<'a> ForgeOf<'a> {
             .into_iter()
             .map(|branch| Head {
                 owners: owners(&branch),
+                pushed_as: remotes
+                    .get(&branch)
+                    .map_or_else(|| branch.clone(), |remote| remote.branch.clone()),
                 branch,
             })
             .collect()
@@ -179,16 +186,8 @@ impl<'a> ForgeOf<'a> {
 
 /// The Projects at these paths that have a Forge. This asks git about each.
 pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, ForgeOf<'a>)> {
-    thread::scope(|scope| {
-        let threads: Vec<_> = paths
-            .iter()
-            .map(|path| scope.spawn(|| Some((*path, ForgeOf::find(config, path)?))))
-            .collect();
-        threads
-            .into_iter()
-            .filter_map(|thread| thread.join().expect("finding a Forge doesn't panic"))
-            .collect()
-    })
+    let find = |path: &&'a str| Some((*path, ForgeOf::find(config, path)?));
+    parallel::map(paths, find).into_iter().flatten().collect()
 }
 
 /// A repository with its host, as the config names it.

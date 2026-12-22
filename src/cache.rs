@@ -118,14 +118,22 @@ pub struct TrackerSource {
     issues: BTreeMap<String, Dated>,
 }
 
+/// How the last refresh of one Project went.
+#[derive(Default, Deserialize, Serialize)]
+pub struct LastRefresh {
+    /// When the last one that got an answer began to ask. For a Tracker, only my
+    /// Issues count.
+    pub at: Option<Time>,
+    /// What failed in the last one. It can be only a part.
+    pub error: Option<Error>,
+}
+
 /// What was fetched for one Project.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Fetched {
     scope: Vec<Text>,
-    /// When the last refresh that got my Issues began to ask for them.
-    pub at: Option<Time>,
-    /// What failed in the last refresh. It can be only some Issues of Worktrees.
-    pub error: Option<Error>,
+    #[serde(flatten)]
+    pub last: LastRefresh,
     /// The keys of my Issues, in the Tracker's order.
     pub mine: Vec<String>,
     /// The keys of the Issues of its Worktrees that aren't among mine.
@@ -220,18 +228,20 @@ impl TrackerSource {
                 ..Fetched::default()
             };
         }
-        if project.at.is_some_and(is_newer) {
+        if project.last.at.is_some_and(is_newer) {
             return;
         }
         let found = match result {
             Ok(found) => found,
             Err(error) => {
-                project.error = Some(error);
+                project.last.error = Some(error);
                 return;
             }
         };
-        project.at = Some(began);
-        project.error = found.failure();
+        project.last = LastRefresh {
+            at: Some(began),
+            error: found.failure(),
+        };
         let Found { mine, others } = found;
         project.mine = mine.iter().map(|issue| issue.key.clone()).collect();
         project.others = others.iter().map(|(key, _)| key.clone()).collect();
@@ -447,8 +457,8 @@ mod tests {
 
         assert_eq!(state(&source, "A-1"), Some("new"));
         let project = source.project(PROJECT, &[]).unwrap();
-        assert_eq!(project.at, Some(200));
-        assert!(project.error.is_none());
+        assert_eq!(project.last.at, Some(200));
+        assert!(project.last.error.is_none());
     }
 
     /// Two Projects can share an Issue, so its own time counts and not only

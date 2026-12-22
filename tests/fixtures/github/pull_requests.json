@@ -4,7 +4,7 @@
       "owner": {
         "login": "acme"
       },
-      "branch0": {
+      "open0": {
         "nodes": [
           {
             "number": 51,
@@ -133,7 +133,21 @@
           "endCursor": "cursor-51"
         }
       },
-      "branch1": {
+      "ended0": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      },
+      "open1": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      },
+      "ended1": {
         "nodes": [
           {
             "number": 47,
@@ -210,7 +224,14 @@
           "endCursor": "cursor-47"
         }
       },
-      "branch2": {
+      "open2": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      },
+      "ended2": {
         "nodes": [],
         "pageInfo": {
           "hasNextPage": false,

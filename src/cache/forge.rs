@@ -5,10 +5,10 @@ use std::fs::File;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{NetworkFile, is_newer};
+use crate::cache::{LastRefresh, NetworkFile, is_newer};
 use crate::clock::{self, Time};
 use crate::error::Error;
-use crate::forge::{ForgeOf, Found, PullRequest};
+use crate::forge::{ForgeOf, PrResult, PullRequest};
 
 /// What was fetched from one Forge.
 #[derive(Default, Deserialize, Serialize)]
@@ -21,10 +21,8 @@ pub struct ForgeSource {
 #[derive(Default, Deserialize, Serialize)]
 pub struct FetchedPrs {
     repository: String,
-    /// When the last refresh that got an answer began to ask.
-    pub at: Option<Time>,
-    /// What failed in the last refresh. It can be only some branches.
-    pub error: Option<Error>,
+    #[serde(flatten)]
+    pub last: LastRefresh,
     /// By branch.
     lookups: BTreeMap<String, Lookup>,
 }
@@ -46,7 +44,7 @@ pub struct PrRefresh<'a> {
     /// When it began to ask the Forge.
     pub began: Time,
     /// By branch.
-    pub lookups: Vec<(String, Found)>,
+    pub lookups: Vec<(String, PrResult)>,
 }
 
 impl ForgeSource {
@@ -73,13 +71,13 @@ impl ForgeSource {
                 ..FetchedPrs::default()
             };
         }
-        if project.at.is_some_and(|at| is_newer(at, began, now)) {
+        if project.last.at.is_some_and(|at| is_newer(at, began, now)) {
             return;
         }
         let failures = lookups.iter().filter_map(|(_, found)| found.as_ref().err());
-        project.error = Error::join(failures.cloned());
+        project.last.error = Error::join(failures.cloned());
         if lookups.is_empty() || lookups.iter().any(|(_, found)| found.is_ok()) {
-            project.at = Some(began);
+            project.last.at = Some(began);
         }
         let mut old = std::mem::take(&mut project.lookups);
         project.lookups = lookups

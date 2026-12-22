@@ -155,9 +155,9 @@ start_on_open = false       # only `moira start` Starts an Issue
 
 `moira list` shows the PR of each Worktree's branch with its checks, as `moira refresh` last fetched them, wherever the Project's Issues live. moira never creates or changes a PR, and never pushes.
 
-- **Which PR:** the newest open one, or else the newest. One from a fork with a branch of the same name isn't yours, unless your branch is pushed to that fork.
+- **Which PR:** the newest open one, or else the newest. One from a fork with a branch of the same name isn't yours, unless your branch is pushed to that fork. If `git push` gives your branch another name there, moira looks for that one.
 - **Checks** are summed up as `gh pr checks` does.
-- **`PR unknown`** and `not up to date` mean that the last refresh couldn't tell. Without a PR there is nothing. In JSON, `pr_lookup` says which it is.
+- **`PR unknown`** and `not up to date` mean that the last refresh couldn't tell, and `PR not fetched yet` that none has looked. Without a PR there is nothing. In JSON, `pr_lookup` says which it is.
 
 For github.com nothing has to be set up. The token has to be able to read checks too, or the lookup fails. It comes from `GH_TOKEN` or `GITHUB_TOKEN`, or else from `gh auth token`. To use another one, or a GitHub Enterprise Server:
 

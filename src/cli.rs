@@ -539,10 +539,13 @@ fn describe_issue(issue: &Issue) -> String {
 
 /// The PR as the end of a Worktree's line. Nothing if there is none.
 fn describe_pr(pr: Option<&PullRequest>, lookup: &PrLookup) -> String {
-    let failed = matches!(lookup, PrLookup::Failed { .. });
     let Some(pr) = pr else {
-        let unknown = if failed { "  PR unknown" } else { "" };
-        return unknown.to_owned();
+        let why = match lookup {
+            PrLookup::Failed { .. } => "  PR unknown",
+            PrLookup::Never => "  PR not fetched yet",
+            PrLookup::NoForge | PrLookup::Done => "",
+        };
+        return why.to_owned();
     };
     let mut notes = vec![match pr.state {
         PrState::Open if pr.draft => "draft",
@@ -567,7 +570,7 @@ fn describe_pr(pr: Option<&PullRequest>, lookup: &PrLookup) -> String {
             ChecksState::Cancelled => "checks cancelled",
         }));
     }
-    if failed {
+    if matches!(lookup, PrLookup::Failed { .. }) {
         notes.push("not up to date");
     }
     format!("  PR #{} {}", pr.number, notes.join(", "))

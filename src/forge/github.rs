@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::config::ForgeAccess;
 use crate::error::{Error, Kind};
 use crate::forge::{
-    Checks, Counts, Found, Head, Mergeability, PrState, PullRequest, Repository, Reviews,
+    Checks, Counts, Head, Mergeability, PrResult, PrState, PullRequest, Repository, Reviews,
 };
 use crate::github;
 use crate::graphql::{Page, rest};
@@ -25,7 +25,7 @@ const MORE: u32 = 50;
 const MOST_PAGES: usize = 5;
 
 const PR_FIELDS: &str = "
-fragment Found on PullRequestConnection {
+fragment Prs on PullRequestConnection {
   nodes {
     number title url state isDraft baseRefName headRefOid headRepositoryOwner { login }
     reviewDecision mergeable
@@ -147,51 +147,102 @@ struct Workflow {
 struct Pages {
     /// Whose repository it is now. GitHub finds one by its old name too.
     owner: Owner,
-    /// By the branch's name in the query.
+    /// By the search's name in the query.
     #[serde(flatten)]
-    branches: BTreeMap<String, Page<GithubPr>>,
+    searches: BTreeMap<String, Page<GithubPr>>,
 }
 
-/// The search for the PR of one branch.
+/// The search for the PR of one branch. An open one wins, so those are asked for
+/// apart from the others, of which a branch can have any number.
 struct Search<'a> {
     head: &'a Head,
-    /// The best PR so far.
+    open: Newest,
+    ended: Newest,
+}
+
+/// The search for the branch's newest PR in one of these states.
+struct Newest {
+    /// Its name in the query.
+    name: String,
+    states: &'static [&'static str],
     found: Option<GithubPr>,
     /// The cursor the next page comes after.
     after: Option<String>,
     is_over: bool,
 }
 
-impl Search<'_> {
-    /// Takes the next PRs of the branch, the newest first. An open one wins,
-    /// otherwise the most recent. `renamed` is an owner's old and new name.
-    fn add(&mut self, page: Page<GithubPr>, renamed: (&str, &str)) {
-        self.after = page.next().map(str::to_owned);
-        let (old, new) = renamed;
-        let is_own = |login: &str| {
-            let mut owners = self.head.owners.iter();
-            owners.any(|owner| {
-                let owner = if owner.eq_ignore_ascii_case(old) {
-                    new
-                } else {
-                    owner
-                };
-                owner.eq_ignore_ascii_case(login)
-            })
-        };
-        for pr in page.nodes {
-            let owner = pr.head_repository_owner.as_ref();
-            if !owner.is_some_and(|owner| is_own(&owner.login)) {
-                continue;
-            }
-            if pr.state() == PrState::Open {
-                self.found = Some(pr);
-                self.is_over = true;
-                return;
-            }
-            self.found.get_or_insert(pr);
+/// An owner GitHub knows by a new name.
+struct Renamed<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+impl Renamed<'_> {
+    /// Whether an owner, by the old or the new name, has this login now.
+    fn is_now(&self, owner: &str, login: &str) -> bool {
+        let is_old = owner.eq_ignore_ascii_case(self.from);
+        let owner = if is_old { self.to } else { owner };
+        owner.eq_ignore_ascii_case(login)
+    }
+}
+
+impl<'a> Search<'a> {
+    /// `at` tells it apart from the others of a query.
+    fn new(at: usize, head: &'a Head) -> Self {
+        Self {
+            head,
+            open: Newest::new(format!("open{at}"), &["OPEN"]),
+            ended: Newest::new(format!("ended{at}"), &["CLOSED", "MERGED"]),
         }
-        self.is_over = self.after.is_none();
+    }
+
+    /// What there is still to ask for.
+    fn going(&mut self) -> impl Iterator<Item = (&'a Head, &mut Newest)> {
+        let has_open = self.open.found.is_some();
+        let ended = (!has_open).then_some(&mut self.ended);
+        let head = self.head;
+        [Some(&mut self.open), ended]
+            .into_iter()
+            .flatten()
+            .filter(|newest| !newest.is_over)
+            .map(move |newest| (head, newest))
+    }
+}
+
+impl Newest {
+    fn new(name: String, states: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            states,
+            found: None,
+            after: None,
+            is_over: false,
+        }
+    }
+
+    /// Takes the next PRs, the newest first, from this branch or one of the same
+    /// name in a fork.
+    fn add(&mut self, page: Page<GithubPr>, head: &Head, renamed: &Renamed) {
+        self.after = page.next().map(str::to_owned);
+        let is_own = |pr: &GithubPr| {
+            let login = pr.head_repository_owner.as_ref().map(|owner| &owner.login);
+            let mut owners = head.owners.iter();
+            login.is_some_and(|login| owners.any(|owner| renamed.is_now(owner, login)))
+        };
+        self.found = page.nodes.into_iter().find(is_own);
+        self.is_over = self.found.is_some() || self.after.is_none();
+    }
+
+    /// The PR, or why moira can't tell whether there is one.
+    fn conclude(self, head: &Head) -> Result<Option<GithubPr>, Error> {
+        if self.is_over {
+            return Ok(self.found);
+        }
+        let message = format!(
+            "too many forks have a PR from a branch named {}, so moira can't tell which is yours",
+            head.pushed_as
+        );
+        Err(Error::new(Kind::Unavailable, message))
     }
 }
 
@@ -209,7 +260,7 @@ impl Github {
     /// Finds the PRs in this repository whose commits come from these branches.
     /// Once GitHub itself fails, it doesn't ask for the rest, which then have
     /// the same error.
-    pub fn pull_requests(&mut self, repository: &Repository, heads: &[Head]) -> Vec<Found> {
+    pub fn pull_requests(&mut self, repository: &Repository, heads: &[Head]) -> Vec<PrResult> {
         let mut lookups = Vec::new();
         for heads in heads.chunks(AT_ONCE) {
             let found = match &self.down {
@@ -229,21 +280,14 @@ impl Github {
         lookups
     }
 
-    fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<Found>, Error> {
+    fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<PrResult>, Error> {
         let mut searches: Vec<Search> = heads
             .iter()
-            .map(|head| Search {
-                head,
-                found: None,
-                after: None,
-                is_over: false,
-            })
+            .enumerate()
+            .map(|(at, head)| Search::new(at, head))
             .collect();
         for page in 0..MOST_PAGES {
-            let mut going: Vec<&mut Search> = searches
-                .iter_mut()
-                .filter(|search| !search.is_over)
-                .collect();
+            let mut going: Vec<_> = searches.iter_mut().flat_map(Search::going).collect();
             if going.is_empty() {
                 break;
             }
@@ -256,50 +300,47 @@ impl Github {
             .collect())
     }
 
-    /// Reads the next PRs of each of these branches with one query.
+    /// Goes on with all of these searches with one query.
     fn read_next(
         &self,
         repository: &Repository,
-        searches: &mut [&mut Search],
+        searches: &mut [(&Head, &mut Newest)],
         first: u32,
     ) -> Result<(), Error> {
         let mut variables = json!({ "first": first });
-        for (at, search) in searches.iter().enumerate() {
-            variables[format!("branch{at}")] = json!(search.head.branch);
-            variables[format!("after{at}")] = json!(search.after);
+        for (head, newest) in &*searches {
+            let name = &newest.name;
+            variables[name] = json!(head.pushed_as);
+            variables[format!("{name}After")] = json!(newest.after);
         }
-        let text = search_query(searches.len());
+        let text = search_query(searches.iter().map(|(_, newest)| &**newest));
         let query = Query {
             name: "PullRequests",
             text: &text,
             is_change: false,
         };
         let mut pages: Pages = self.read(repository, "its PRs and checks", &query, variables)?;
-        for (at, search) in searches.iter_mut().enumerate() {
-            let page = pages
-                .branches
-                .remove(&format!("branch{at}"))
-                .ok_or_else(|| {
-                    let message = "can't read the answer of GitHub: a branch is missing";
-                    Error::new(Kind::Unavailable, message)
-                })?;
-            search.add(page, (&repository.owner, &pages.owner.login));
+        let renamed = Renamed {
+            from: &repository.owner,
+            to: &pages.owner.login,
+        };
+        for (head, newest) in searches {
+            let page = pages.searches.remove(&newest.name).ok_or_else(|| {
+                let message = "can't read the answer of GitHub: a branch is missing";
+                Error::new(Kind::Unavailable, message)
+            })?;
+            newest.add(page, head, &renamed);
         }
         Ok(())
     }
 
     /// Turns the end of a search into its result, with the rest of the checks.
-    fn conclude(&self, repository: &Repository, search: Search) -> Found {
-        if !search.is_over {
-            // An open one could still come.
-            let message = format!(
-                "too many forks have a PR from a branch named {}, so moira can't tell which is \
-                 yours",
-                search.head.branch
-            );
-            return Err(Error::new(Kind::Unavailable, message));
-        }
-        let Some(mut pr) = search.found else {
+    fn conclude(&self, repository: &Repository, search: Search) -> PrResult {
+        let found = match search.open.conclude(search.head)? {
+            Some(open) => Some(open),
+            None => search.ended.conclude(search.head)?,
+        };
+        let Some(mut pr) = found else {
             return Ok(None);
         };
         let checks = match pr.checks.status_check_rollup.take() {
@@ -350,19 +391,20 @@ impl Github {
     }
 }
 
-/// The query for the next PRs of this many branches.
-fn search_query(count: usize) -> String {
+/// The query for the next PRs of these searches.
+fn search_query<'a>(searches: impl Iterator<Item = &'a Newest>) -> String {
     let mut variables = String::new();
     let mut fields = String::new();
-    for at in 0..count {
-        let _ = write!(variables, ", $branch{at}: String!, $after{at}: String");
+    for Newest { name, states, .. } in searches {
+        let _ = write!(variables, ", ${name}: String!, ${name}After: String");
+        let states = states.join(", ");
         let _ = write!(
             fields,
             "
-    branch{at}: pullRequests(
-      headRefName: $branch{at}, states: [OPEN, CLOSED, MERGED], first: $first, after: $after{at}
+    {name}: pullRequests(
+      headRefName: ${name}, states: [{states}], first: $first, after: ${name}After
       orderBy: {{ field: CREATED_AT, direction: DESC }}
-    ) {{ ...Found }}"
+    ) {{ ...Prs }}"
         );
     }
     format!(
@@ -421,10 +463,9 @@ fn sum_up(mut checks: Vec<Check>) -> Option<Checks> {
         let count = match check.result() {
             "SUCCESS" => &mut counts.passed,
             "SKIPPED" | "NEUTRAL" => &mut counts.skipped,
-            "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
-                &mut counts.failed
-            }
+            "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" => &mut counts.failed,
             "CANCELLED" => &mut counts.cancelled,
+            // Also STARTUP_FAILURE and STALE, as for gh.
             _ => &mut counts.pending,
         };
         *count += 1;
@@ -495,7 +536,7 @@ mod tests {
                 &["PENDING", "ERROR", "CANCELLED"],
                 Some(ChecksState::Failed),
             ),
-            (&["STARTUP_FAILURE"], Some(ChecksState::Failed)),
+            (&["SUCCESS", "STARTUP_FAILURE"], Some(ChecksState::Pending)),
             (&["TIMED_OUT"], Some(ChecksState::Failed)),
             (&["ACTION_REQUIRED"], Some(ChecksState::Failed)),
             // One GitHub adds later.

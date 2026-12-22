@@ -14,6 +14,7 @@ use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::{self, ForgeOf};
 use crate::links;
+use crate::parallel;
 use crate::project;
 use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
@@ -113,22 +114,14 @@ fn read_wanted<'a>(
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
     let state = context.store.read()?;
-    Ok(thread::scope(|scope| {
-        let threads: Vec<_> = projects
-            .iter()
-            .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
-            .map(|(path, tracker, records)| {
-                scope.spawn(move || Wanted {
-                    path,
-                    tracker,
-                    keys: worktree_issues(context, path, records),
-                })
-            })
-            .collect();
-        threads
-            .into_iter()
-            .map(|thread| thread.join().expect("listing a Project doesn't panic"))
-            .collect()
+    let known: Vec<_> = projects
+        .iter()
+        .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
+        .collect();
+    Ok(parallel::map(&known, |&(path, tracker, records)| Wanted {
+        path,
+        tracker,
+        keys: worktree_issues(context, path, records),
     }))
 }
 

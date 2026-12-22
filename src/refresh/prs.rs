@@ -1,13 +1,12 @@
 //! Fetching the PRs of Worktrees from a Forge.
 
-use std::thread;
-
 use crate::cache::SourceKind;
 use crate::cache::forge::{ForgeFile, PrRefresh};
 use crate::clock;
 use crate::error::Error;
 use crate::forge::github::Github;
-use crate::forge::{ForgeKind, ForgeOf, Head};
+use crate::forge::{ForgeOf, Head};
+use crate::parallel;
 use crate::refresh::{Context, Refreshed};
 
 /// Looks up the PRs of these Projects, which all have this Forge, one Project
@@ -22,7 +21,14 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Refreshed {
     let mut github = None;
     let mut errors = Vec::new();
     for ((path, forge), heads) in projects.iter().zip(heads) {
-        let Some(heads) = heads else { continue };
+        let heads = match heads {
+            Some(Ok(heads)) => heads,
+            Some(Err(error)) => {
+                errors.push(error);
+                continue;
+            }
+            None => continue,
+        };
         let began = clock::now();
         let found = if heads.is_empty() {
             Vec::new()
@@ -47,31 +53,28 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Refreshed {
     }
     Refreshed {
         name: source.host.to_owned(),
-        kind: SourceKind::Forge(ForgeKind::Github),
+        kind: SourceKind::Forge(source.kind),
         error: Error::join(errors),
         warnings: Vec::new(),
     }
 }
 
-/// The branches of each Project's Worktrees. None if moira can't tell which it has.
-fn read_heads(context: &Context, projects: &[(&str, ForgeOf)]) -> Vec<Option<Vec<Head>>> {
-    let read = |path: &str, forge: &ForgeOf| {
+/// The branches of each Project's Worktrees, or why moira can't tell which it has.
+/// None if the Project is gone.
+fn read_heads(
+    context: &Context,
+    projects: &[(&str, ForgeOf)],
+) -> Vec<Option<Result<Vec<Head>, Error>>> {
+    parallel::map(projects, |(path, forge)| {
         let read = context.worktrees(path);
-        if read.missing || (read.failure.is_some() && !read.old) {
+        if read.missing {
             return None;
+        }
+        if let Some(error) = read.failure.filter(|_| !read.old) {
+            return Some(Err(error));
         }
         let worktrees = read.listing.worktrees.into_iter();
         let branches = worktrees.map(|worktree| worktree.branch).collect();
-        Some(forge.heads(path, branches))
-    };
-    thread::scope(|scope| {
-        let threads: Vec<_> = projects
-            .iter()
-            .map(|(path, forge)| scope.spawn(move || read(path, forge)))
-            .collect();
-        threads
-            .into_iter()
-            .map(|thread| thread.join().expect("listing a Project doesn't panic"))
-            .collect()
+        Some(Ok(forge.heads(path, branches)))
     })
 }
