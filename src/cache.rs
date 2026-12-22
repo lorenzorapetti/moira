@@ -197,6 +197,15 @@ impl Found {
         errors.find(|error| error.is_of_account())
     }
 
+    /// Why the source can't be reached, if that turned out only after my Issues.
+    /// One Issue can be what it fails on, but hardly all of them.
+    pub fn outage(&self) -> Option<&Error> {
+        let errors = self.others.iter().map(|(_, issue)| issue.as_ref().err());
+        let mut errors = errors.map(|error| error.filter(|error| error.is_of_source()));
+        let first = errors.next()??;
+        errors.all(|error| error.is_some()).then_some(first)
+    }
+
     /// Why some of the other Issues couldn't be read. One the Tracker doesn't
     /// have is no failure, since a guess can be wrong.
     pub fn failure(&self) -> Option<Error> {
@@ -358,6 +367,16 @@ impl NetworkFile {
         self.update(|standing, _: &mut Map<String, Value>| {
             *standing = standing.after(outcome, clock::now());
         });
+    }
+
+    /// Saves this error if it means that nobody may ask the source for a while.
+    pub fn record_rate_limit(&self, error: &Error) {
+        if error.kind == Kind::RateLimited {
+            self.record(&Outcome {
+                failure: Some(error.clone()),
+                budget: None,
+            });
+        }
     }
 
     /// Waits until no other process refreshes this source, but not for longer

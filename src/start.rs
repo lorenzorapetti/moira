@@ -2,6 +2,7 @@
 //! write to a Tracker.
 
 use std::borrow::Cow;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::ser::SerializeStruct;
@@ -11,7 +12,7 @@ use crate::cache::TrackerFile;
 use crate::clock;
 use crate::config::{Config, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
-use crate::http::Limit;
+use crate::http::{Limit, TIME_TO_ANSWER};
 use crate::links;
 use crate::project;
 use crate::state::Store;
@@ -489,8 +490,17 @@ fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
         until: Instant::now() + TIME,
         waits: true,
     };
+    let cached = file.load();
+    let service = source.account.kind.name();
+    if let Some(error) = cached.standing.refusal(service, clock::now()) {
+        // As with the Tracker's own answer, only a short wait is worth it.
+        match error.retry_after {
+            Some(wait) if wait + TIME_TO_ANSWER < TIME => thread::sleep(wait),
+            _ => return Err(error),
+        }
+    }
     let began = clock::now();
-    let tracker = tracker::connect(source, file.load().facts, Some(limit))?;
+    let tracker = tracker::connect(source, cached.facts, Some(limit))?;
     let started = tracker.start(key, rules);
     let has_changed = started.as_ref().is_ok_and(|started| {
         let parts = [&started.moving, &started.assigning];
@@ -500,5 +510,13 @@ fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
     let at = if has_changed { clock::now() } else { began };
     let issue = started.as_ref().map(|started| started.issue.clone());
     file.save_issue(key, at, issue.map_err(Clone::clone), tracker.facts());
+    let failures = match &started {
+        Ok(started) => vec![started.moving.error(), started.assigning.error()],
+        Err(error) => vec![Some(error)],
+    };
+    let mut failures = failures.into_iter().flatten();
+    if let Some(error) = failures.find(|error| error.kind == Kind::RateLimited) {
+        file.network().record_rate_limit(error);
+    }
     started
 }

@@ -462,7 +462,7 @@ fn print_listed(Listed { projects, sources }: &Listed) {
         never_fetched,
         error,
         is_due,
-        low_budget,
+        low_budget_left,
     } in sources
     {
         let name = describe_source(name, *kind);
@@ -481,7 +481,7 @@ fn print_listed(Listed { projects, sources }: &Listed) {
             )),
             None => print(&format_args!("{name}  never fetched, use moira refresh")),
         }
-        if let Some(seconds) = low_budget {
+        if let Some(seconds) = low_budget_left {
             let minutes = seconds.div_ceil(60);
             eprintln!(
                 "warning: {name}: little is left of its hourly budget, so for {minutes} min \

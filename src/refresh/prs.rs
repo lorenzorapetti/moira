@@ -29,17 +29,19 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     };
     let cached = file.load();
     let last = |path, forge| Some(&cached.project(path, forge)?.last);
-    let projects: Vec<&(&str, ForgeOf)> = projects
+    let mut projects: Vec<&(&str, ForgeOf)> = projects
         .iter()
         .filter(|(path, forge)| turn.is_for(last(path, forge)))
         .collect();
     if projects.is_empty() {
         return None;
     }
+    Turn::sort(&mut projects, |(path, forge)| last(path, forge));
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
     let mut github = None;
+    let mut has_answered = false;
     let mut errors = Vec::new();
     for ((path, forge), heads) in projects.into_iter().zip(heads) {
         let began = clock::now();
@@ -74,6 +76,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
                 Err(error) => heads.iter().map(|_| Err(error.clone())).collect(),
             }
         };
+        has_answered |= found.iter().any(Result::is_ok);
         errors.extend(
             found
                 .iter()
@@ -89,7 +92,10 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     }
     // Without a token GitHub wasn't asked.
     let outcome = github.and_then(Result::ok).map(|github| Outcome {
-        failure: github.failure().cloned(),
+        failure: github
+            .failure()
+            .filter(|error| turn.is_trouble(error, has_answered))
+            .cloned(),
         budget: github.budget(),
     });
     turn.end(outcome.as_ref());

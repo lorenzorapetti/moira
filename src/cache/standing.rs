@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::error::{Error, Kind};
-use crate::http::Budget;
+use crate::http::{self, Budget};
 
 const MINUTE: Time = 60 * 1000;
-/// The longest wait before an unreachable source is tried again, in minutes.
-const LONGEST: Time = 10;
+/// The longest wait before an unreachable source is tried again.
+const LONGEST: Time = 10 * MINUTE;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Standing {
@@ -81,9 +81,9 @@ impl Standing {
                     _ => 0,
                 };
                 // 1, 2, 4 and 8 minutes, and then always the longest.
-                let minutes = 1 << before.min(4);
+                let wait = MINUTE << before.min(4);
                 Trouble::Unreachable {
-                    wait: Wait::new(now, LONGEST.min(minutes) * MINUTE),
+                    wait: Wait::new(now, wait.min(LONGEST)),
                     times: before.saturating_add(1),
                 }
             }
@@ -98,8 +98,15 @@ impl Standing {
         }
     }
 
+    /// Why nobody may ask the source for anything now. `service` is its name for
+    /// people.
+    pub fn refusal(&self, service: &str, now: Time) -> Option<Error> {
+        let left = self.rate_limit_left(now)?;
+        Some(http::rate_limited(service, Some(left.div_ceil(1000))))
+    }
+
     /// For how long the source wants no requests at all.
-    pub fn rate_limit(&self, now: Time) -> Option<Time> {
+    fn rate_limit_left(&self, now: Time) -> Option<Time> {
         match self.trouble {
             Some(Trouble::RateLimited { wait }) => wait.left(now),
             _ => None,
@@ -107,14 +114,14 @@ impl Standing {
     }
 
     /// For how long automatic refreshes leave the rest of the budget to others.
-    pub fn low_budget(&self, now: Time) -> Option<Time> {
+    pub fn low_budget_left(&self, now: Time) -> Option<Time> {
         self.low_budget?.left(now)
     }
 
     /// Whether an automatic refresh should fetch a Project whose last refresh was
     /// this one, if any. `max_age` is how old what it fetched may be.
     pub fn is_due(&self, last: Option<&LastRefresh>, max_age: Time, now: Time) -> bool {
-        if self.low_budget(now).is_some() {
+        if self.low_budget_left(now).is_some() {
             return false;
         }
         let retry_at = match self.trouble {
@@ -206,22 +213,22 @@ mod tests {
         outcome.failure.as_mut().unwrap().retry_after = Some(Duration::from_secs(300));
         let standing = Standing::default().after(&outcome, NOW);
 
-        assert_eq!(standing.rate_limit(NOW + MINUTE), Some(4 * MINUTE));
+        assert_eq!(standing.rate_limit_left(NOW + MINUTE), Some(4 * MINUTE));
         assert!(!is_due(&standing, NOW, NOW + 5 * MINUTE - 1));
-        assert_eq!(standing.rate_limit(NOW + 5 * MINUTE), None);
+        assert_eq!(standing.rate_limit_left(NOW + 5 * MINUTE), None);
         assert!(is_due(&standing, NOW, NOW + 5 * MINUTE));
         // The clock was wrong when it was saved.
-        assert_eq!(standing.rate_limit(NOW - 1), None);
+        assert_eq!(standing.rate_limit_left(NOW - 1), None);
 
         let standing = Standing::default().after(&failed(Kind::RateLimited), NOW);
-        assert_eq!(standing.rate_limit(NOW), Some(MINUTE));
+        assert_eq!(standing.rate_limit_left(NOW), Some(MINUTE));
     }
 
     #[test]
     fn a_rejected_token_is_never_tried_again_by_itself() {
         let standing = Standing::default().after(&failed(Kind::Auth), NOW);
         assert!(!is_due(&standing, NOW, NOW + 10_000 * MINUTE));
-        assert_eq!(standing.rate_limit(NOW), None);
+        assert_eq!(standing.rate_limit_left(NOW), None);
 
         let standing = standing.after(&succeeded(None), NOW);
         assert!(is_due(&standing, NOW, NOW + MINUTE));

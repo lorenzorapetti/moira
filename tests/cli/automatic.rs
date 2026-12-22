@@ -192,6 +192,74 @@ fn a_rate_limit_also_holds_for_a_typed_refresh() {
     assert_refreshed(&refresh_if_old(&sandbox), "orbit", &[]);
 }
 
+/// Whoever hears of a rate limit first, it holds for everyone.
+#[test]
+fn a_rate_limit_is_shared_with_start_and_open() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    sandbox.refresh_every("60s");
+    refresh(&sandbox);
+    let server = &orbit.server;
+    let path = Orbit::issue("MOIRA-9");
+    let issue = Orbit::issue_9("Todo", &[]).to_string();
+    let limited = fixture("rate_limited");
+    let start = || sandbox.moira_in("home/moira", &["start", "MOIRA-9", "--json"]);
+    let open = || sandbox.moira_in("home/moira", &["open", "MOIRA-9", "--json"]);
+    for (run, is_start) in [(&start as &dyn Fn() -> Run, true), (&open, false)] {
+        server.reply_with(&path, 429, "Retry-After: 300\r\n", &limited);
+        assert_eq!(run().code, Some(1));
+        server.reply(&path, 200, &issue);
+        server.take_requests();
+
+        sandbox.time_passes(MINUTE);
+        assert_idle(&sandbox);
+        assert_eq!(failure(&refresh(&sandbox)).0, "rate_limited");
+        assert_eq!(start().json()["writes"][0]["error_kind"], "rate_limited");
+        assert_eq!(open().json()["error"]["kind"], "rate_limited");
+        assert!(server.take_requests().is_empty(), "{is_start}");
+        sandbox.time_passes(4 * MINUTE);
+    }
+}
+
+/// My Issues came, but none of the others did.
+#[test]
+fn an_outage_halfway_is_waited_out_too() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-3-api");
+    sandbox.refresh_every("60s");
+    orbit.fails(&Orbit::issue("MOIRA-3"), 500, "rate_limited");
+
+    for _ in 0..2 {
+        assert_eq!(failure(&refresh_if_old(&sandbox)).0, "unavailable");
+        sandbox.time_passes(MINUTE);
+    }
+    // The second wait is 2 minutes.
+    assert_idle(&sandbox);
+}
+
+#[test]
+fn what_is_the_oldest_is_fetched_first() {
+    let github = Github::start();
+    let sandbox = github::sandbox(&github);
+    github::add_project_without_scope(&sandbox, "alone");
+    let origin = "git@127.0.0.1:acme/alone.git";
+    sandbox.run_in("home/alone", "git", &["remote", "add", "origin", origin]);
+    let order = || -> Vec<Value> {
+        let asked = github.take_variables("Issues").into_iter();
+        asked.map(|variables| variables["name"].clone()).collect()
+    };
+    refresh(&sandbox);
+    assert_eq!(order(), ["alone", "shop"]);
+
+    sandbox.time_passes(MINUTE);
+    sandbox.moira(&["refresh", "--project", "alone"]);
+    order();
+    refresh(&sandbox);
+    assert_eq!(order(), ["shop", "alone"]);
+}
+
 #[test]
 fn an_unreachable_source_is_tried_less_often_unless_asked() {
     let orbit = Orbit::start();

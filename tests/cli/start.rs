@@ -322,6 +322,7 @@ fn a_rate_limit_is_waited_for_once_if_it_is_short() {
         assert_eq!(run.json()["writes"], expected);
         assert_eq!(run.code, Some(1));
         assert_eq!(orbit.take_changes().len(), times);
+        sandbox.time_passes(Duration::from_secs(30));
     }
 }
 

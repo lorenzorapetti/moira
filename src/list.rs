@@ -47,7 +47,7 @@ pub struct SourceRow {
     /// For how many seconds automatic refreshes leave it alone, because little
     /// is left of its hourly budget.
     #[serde(skip)]
-    pub low_budget: Option<u64>,
+    pub low_budget_left: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -310,8 +310,8 @@ fn source_row<'a>(
         never_fetched,
         error: Error::join(errors),
         is_due,
-        low_budget: max_age
-            .and_then(|_| standing.low_budget(now))
+        low_budget_left: max_age
+            .and_then(|_| standing.low_budget_left(now))
             .map(|left| left.div_ceil(1000)),
     }
 }

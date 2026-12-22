@@ -6,13 +6,13 @@ use crate::cache::standing::{Outcome, Standing};
 use crate::cache::{LastRefresh, NetworkFile, RefreshLock};
 use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
-use crate::http::{self, Limit};
+use crate::http::Limit;
 
 /// How long one refresh may ask a source.
 const TIME: Duration = Duration::from_secs(60);
-/// How long to wait for another one. Before it asks, it also reads the token and
-/// the Worktrees.
-const PATIENCE: Duration = Duration::from_secs(75);
+/// How long to wait for others, of which several can be in line. Only one that hangs
+/// takes longer.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 /// What a refresh is for.
 #[derive(Clone, Copy)]
@@ -61,8 +61,7 @@ impl<'a> Turn<'a> {
         // Only now, since the other process can have changed it.
         let standing = file.standing();
         let began = clock::now();
-        let wait = standing.rate_limit(began);
-        let refusal = wait.map(|wait| http::rate_limited(service, Some(wait.div_ceil(1000))));
+        let refusal = standing.refusal(service, began);
         Ok(Some(Self {
             file,
             _lock: lock,
@@ -95,6 +94,19 @@ impl<'a> Turn<'a> {
             let is_new = last.at.is_some_and(|at| asked <= at && at <= self.began);
             is_new && last.error.is_none()
         })
+    }
+
+    /// Puts those first whose data is the oldest, so that everyone has a chance if
+    /// the time isn't enough for all.
+    pub fn sort<T>(projects: &mut [T], last: impl Fn(&T) -> Option<&LastRefresh>) {
+        projects.sort_by_key(|project| last(project).and_then(|last| last.at));
+    }
+
+    /// Whether this error says something about the source. After it answered, one
+    /// at the end of the time only means that there was too much to ask for.
+    pub fn is_trouble(&self, error: &Error, has_answered: bool) -> bool {
+        let is_over = Instant::now() >= self.limit.until;
+        !(has_answered && is_over && error.kind == Kind::Unavailable)
     }
 
     /// Ends the turn, and saves how the source is doing if it was asked.

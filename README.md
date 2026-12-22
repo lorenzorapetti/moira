@@ -162,7 +162,7 @@ interval = "5m" # at least "30s", or "off" for only `moira refresh`
 
 If a source fails, its old data stays, and automatic refreshes leave it alone for a while:
 
-- **Too many requests:** for as long as it says. This holds for `moira refresh` too.
+- **Too many requests:** for as long as it says. This holds for `moira refresh`, `moira start` and opening an Issue too.
 - **Unreachable:** for 1, 2, 4 and 8 minutes, and then 10 each time.
 - **Token rejected:** until `moira refresh` works.
 - **Under 10% left of the hourly budget** of GitHub or Linear, which you share with tools such as `gh`: until it starts again.

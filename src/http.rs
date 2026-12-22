@@ -59,7 +59,7 @@ pub struct Budget {
 const HOUR: Time = 60 * 60 * 1000;
 
 /// How much of the time has to be left for the request after a wait.
-const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
+pub const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
 
 /// Why a service didn't do what it was asked for.
 #[derive(Clone, Copy)]

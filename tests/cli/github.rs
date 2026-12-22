@@ -124,7 +124,7 @@ fn an_unknown_number_in_a_branch_name_is_only_a_warning() {
 
 /// Adds a Project in this folder of `home`, bound to the same account without
 /// a scope.
-fn add_project_without_scope(sandbox: &Sandbox, name: &str) {
+pub fn add_project_without_scope(sandbox: &Sandbox, name: &str) {
     let folder = format!("home/{name}");
     sandbox.repo(&folder);
     sandbox.moira_in(&folder, &["list"]);

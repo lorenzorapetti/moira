@@ -183,11 +183,13 @@ fn refresh_tracker(
     if projects.is_empty() {
         return Ok(None);
     }
+    Turn::sort(&mut projects, |(path, tracker)| last(path, tracker));
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
     let wanted = read_wanted(context, &projects)?;
     // What the Tracker answered, once it was asked.
     let mut outcome: Option<Outcome> = None;
+    let mut has_answered = false;
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     // Why there is no use in asking for the next Project.
@@ -214,31 +216,36 @@ fn refresh_tracker(
         let (result, facts) = match &tracker {
             Ok(tracker) => {
                 let result = fetch(context.config, tracker.as_ref(), wanted);
+                has_answered |= result.is_ok();
                 let failure = match &result {
-                    Ok(found) => found.failure_of_account(),
-                    Err(error) => Some(error).filter(|error| error.is_of_source()),
+                    Ok(found) => {
+                        down = found.failure_of_account().cloned();
+                        found.failure_of_account().or_else(|| found.outage())
+                    }
+                    Err(error) => {
+                        down = Some(error.clone()).filter(Error::is_of_source);
+                        down.as_ref()
+                    }
                 };
-                down = failure.cloned();
+                let failure = failure.filter(|error| turn.is_trouble(error, has_answered));
                 let before = outcome.take().and_then(|outcome| outcome.budget);
                 outcome = Some(Outcome {
-                    failure: down.clone(),
+                    failure: failure.cloned(),
                     budget: tracker.budget().or(before),
                 });
                 (result, Some(tracker.facts()))
             }
-            Err(error) => (Err(error.clone()), None),
+            Err(error) => {
+                down = Some(error.clone()).filter(Error::is_of_source);
+                (Err(error.clone()), None)
+            }
         };
         match &result {
             Ok(found) => {
                 warnings.extend(found.others.iter().filter_map(|(_, issue)| warning(issue)));
                 errors.extend(found.failure());
             }
-            Err(error) => {
-                errors.push(error.clone());
-                if error.is_of_source() {
-                    down = Some(error.clone());
-                }
-            }
+            Err(error) => errors.push(error.clone()),
         }
         let refresh = Refresh {
             project: wanted.path,
