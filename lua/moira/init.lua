@@ -9,6 +9,7 @@
 --       }
 --     end,
 --   }
+--   rex.bind("ctrl+b>p", "moira_pick")
 --   rex.bind("ctrl+b>w", "moira_open")
 --
 -- `layout` gets { project, project_path, branch, path, issue, session_id }, where
@@ -18,17 +19,13 @@
 -- Every file is loaded here, so that an upgrade never mixes versions.
 local binary = require("moira.binary")
 local palette = require("moira.palette")
+local picker = require("moira.picker")
 local sessions = require("moira.sessions")
 local tabs = require("moira.tabs")
 
 local M = {}
 
-local function one_shell(wt)
-  return rex.layout.block{
-    flavor = "com.superlogical.terminal.shell",
-    options = { cwd = wt.path },
-  }
-end
+local function one_shell(wt) return tabs.shell(wt.path) end
 
 local layout = one_shell
 
@@ -90,10 +87,14 @@ local function failed_start(writes)
   return "the Start of the Issue: " .. table.concat(failures, "; ")
 end
 
-local function open(ctx, args)
+local function check_local(ctx)
   if ctx.server ~= nil then
     binary.fail("this session is on another machine, and moira only works with the local Rex")
   end
+end
+
+local function open(ctx, args)
+  check_local(ctx)
   local folder
   if args.project == nil then
     folder = focused_folder(ctx)
@@ -129,7 +130,10 @@ local function open(ctx, args)
     }
     unrecorded = err and err.message
   end
-  warnings[#warnings + 1] = tabs.show(ctx, session_id, window_id)
+  local not_shown = tabs.show(ctx, session_id, window_id)
+  if not_shown then
+    warnings[#warnings + 1] = "the Tab is open, but the app couldn't switch to it: " .. not_shown
+  end
   if unrecorded then
     -- An error and not a warning, which an app wouldn't show: the next open
     -- makes another Tab.
@@ -146,6 +150,20 @@ local function open(ctx, args)
     -- Rex would turn an empty list into an object.
     warnings = #warnings > 0 and warnings or nil,
   }
+end
+
+local function pick(ctx)
+  check_local(ctx)
+  local choice = picker.choose()
+  if choice == nil then return nil end
+  -- Not through rex.invoke, where Rex can't ask anything.
+  if choice.target then return open(ctx, choice) end
+  -- In a repo, moira makes it a Project.
+  local project = choice.project
+    or binary.run({ "list", "--project=." }, choice.folder).projects[1]
+  local session_id = sessions.show(ctx, project)
+  if session_id == nil then return nil end
+  return { project = project.name, project_path = project.path, session_id = session_id }
 end
 
 function M.setup(opts)
@@ -173,6 +191,15 @@ function M.setup(opts)
       no_hooks = "boolean?",
     },
     run = open,
+  }
+
+  rex.action{
+    name = "moira_pick",
+    title = "Go to Work",
+    description = "Go to a Worktree or a Project, start an Issue, or add a Project.",
+    category = "moira",
+    keywords = "moira worktree issue project session folder open",
+    run = pick,
   }
 end
 

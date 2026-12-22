@@ -9,7 +9,7 @@ Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cl
 Usage: moira [OPTIONS] <COMMAND>
 
 Commands:
-  list     List every Project with its Worktrees, their PRs and my Issues, as last fetched
+  list     List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
   refresh  Fetch my Issues, and the Issues and PRs of the Worktrees now, and wait for them
   open     Make or find the Worktree of an Issue or a branch
   start    Move an Issue forward to its start state and assign it to me, without a Worktree
@@ -34,7 +34,7 @@ Exit codes:
 
 $ moira list
 
-List every Project with its Worktrees, their PRs and my Issues, as last fetched
+List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
 
 Usage: moira list [OPTIONS]
 

@@ -5,7 +5,7 @@ local binary = require("moira.binary")
 local M = {}
 
 -- The most items Rex takes.
-local MAX_ITEMS = 2000
+M.MAX_ITEMS = 2000
 
 local REASONS = {
   timeout = "nobody answered",
@@ -15,7 +15,7 @@ local REASONS = {
 }
 
 -- Returns the answer, or nil if the user cancelled.
-local function pick(options)
+function M.pick(options)
   local answer, why, detail = rex.ui.pick(options)
   if answer == nil and why ~= "cancelled" then
     local reason = REASONS[why] or detail or tostring(why)
@@ -31,7 +31,7 @@ function M.hooks(hooks)
     local name = hook.name and " " .. hook.name or ""
     commands[i] = hook.type .. name .. ": " .. hook.command
   end
-  return pick{
+  return M.pick{
     title = "Run this Project's hooks?",
     placeholder = "Nobody approved them yet",
     items = {
@@ -59,7 +59,7 @@ function M.session(opened)
   end
   local items = { { id = "new", title = "New session", icon = "plus" } }
   for _, session in ipairs(list.sessions or {}) do
-    if #items == MAX_ITEMS then break end
+    if #items == M.MAX_ITEMS then break end
     local used_by = users[session.session_id]
     items[#items + 1] = {
       id = session.session_id,
@@ -68,7 +68,7 @@ function M.session(opened)
       detail = used_by and "used by " .. used_by,
     }
   end
-  return pick{
+  return M.pick{
     title = "Session for " .. opened.project,
     placeholder = "Where its new Tabs open",
     items = items,
@@ -80,7 +80,7 @@ end
 local function branches(project)
   local items, seen = {}, {}
   local function add(branch, icon, detail)
-    if seen[branch] or #items == MAX_ITEMS then return end
+    if seen[branch] or #items == M.MAX_ITEMS then return end
     seen[branch] = true
     items[#items + 1] = { id = branch, title = branch, icon = icon, detail = detail }
   end
@@ -115,7 +115,7 @@ end
 function M.target(project_argument, folder)
   local listed = binary.run({ "list", "--project=" .. (project_argument or ".") }, folder)
   local project = listed.projects[1]
-  local answer = pick{
+  local answer = M.pick{
     title = "Open Worktree in " .. project.name,
     placeholder = "Branch, or a name for a new one",
     items = branches(project),

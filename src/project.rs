@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::fs;
 use std::path::{self, Path};
 
 use crate::config::Config;
@@ -167,6 +168,18 @@ pub fn worktree_at(folder: &Path) -> Result<Option<(String, String)>, String> {
 /// its repo doesn't count: git would find a repo around it.
 pub fn exists(path: &Path) -> bool {
     path.join(".git").exists() || path.join("HEAD").exists()
+}
+
+/// The path that would identify a Project at this folder. None unless it is the main
+/// folder of a repo.
+pub fn main_folder(folder: &Path) -> Option<String> {
+    // Spares most folders the calls of git.
+    if !exists(folder) {
+        return None;
+    }
+    let main = main_worktree(folder).ok()??;
+    // git resolves symlinks.
+    (fs::canonicalize(folder).ok()? == Path::new(&main)).then_some(main)
 }
 
 /// A Project's name: the one in the config, or else its folder's.

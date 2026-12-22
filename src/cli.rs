@@ -65,7 +65,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List every Project with its Worktrees, their PRs and my Issues, as last fetched
+    /// List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
     #[command(after_help = EXIT_CODES)]
     List {
         /// List only this Project, given by name or path
@@ -456,7 +456,12 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
     Ok(())
 }
 
-fn print_listed(Listed { projects, sources }: &Listed) {
+fn print_listed(listed: &Listed) {
+    let Listed {
+        projects,
+        sources,
+        folders,
+    } = listed;
     if projects.is_empty() {
         print(&"No Projects yet. Run moira inside a git repo to add it.");
     }
@@ -497,6 +502,9 @@ fn print_listed(Listed { projects, sources }: &Listed) {
         if let Some(error) = &project.error {
             eprintln!("warning: {}: {}", project.name, error.message);
         }
+    }
+    for folder in folders {
+        print(&format_args!("(no Project)  {}", folder.path));
     }
     for SourceRow {
         source,

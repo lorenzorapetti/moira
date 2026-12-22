@@ -286,7 +286,10 @@ fn a_binding_for_a_missing_path_only_warns() {
     let run = sandbox.moira(&["list", "--json"]);
 
     // Neither binding registers a Project.
-    assert_eq!(run.json(), json!({"projects": [], "sources": []}));
+    assert_eq!(
+        run.json(),
+        json!({"projects": [], "sources": [], "folders": []})
+    );
     let file = sandbox.path("config/moira/config.toml");
     assert_eq!(
         run.stderr,

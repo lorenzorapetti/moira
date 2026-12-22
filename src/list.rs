@@ -1,6 +1,7 @@
 //! `moira list`: every Project with its Worktrees and my Issues.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -15,16 +16,28 @@ use crate::links::{self, Link};
 use crate::parallel;
 use crate::project;
 use crate::reconcile::{self, Stale};
-use crate::state::{self, Store};
+use crate::state::{self, State, Store};
 use crate::tracker;
 use crate::worktrees::{self, Worktrees};
 use crate::wt::{self, Unmanaged, Wt};
+use crate::zoxide;
 
 #[derive(Serialize)]
 pub struct Listed {
     pub projects: Vec<Row>,
     /// The network sources of these Projects.
     pub sources: Vec<SourceRow>,
+    /// Folders the user goes to that could become Projects, the most used first.
+    /// None if only one Project was asked for.
+    pub folders: Vec<Folder>,
+}
+
+/// The main folder of a repo that isn't a Project yet.
+#[derive(Serialize)]
+pub struct Folder {
+    /// The name it would have as a Project.
+    pub name: String,
+    pub path: String,
 }
 
 /// What the cache has of a network source.
@@ -58,6 +71,9 @@ pub struct Worktree {
     /// None means that there is no PR.
     pub pr: Option<PullRequest>,
     pub pr_lookup: PrLookup,
+    /// The Rex window IDs of its Tabs as recorded, the oldest first. Some can be
+    /// closed by now.
+    pub tabs: Vec<String>,
 }
 
 /// What came of looking for the PR of a Worktree.
@@ -216,7 +232,8 @@ impl<'a> Cached<'a> {
 }
 
 /// Registers the Project moira runs in, if it is new. Then lists the Project
-/// asked for, by name or path, or all of them, and forgets their stale records.
+/// asked for, by name or path, or all of them with the folders that could become
+/// one, and forgets the Projects' stale records.
 pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let store = Store::open()?;
     let (state, _) = project::register_current(&store)?;
@@ -246,7 +263,26 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
         sources: tracker_rows(config, &trackers, &sources)
             .chain(forge_rows(config, &forges))
             .collect(),
+        folders: match project {
+            Some(_) => Vec::new(),
+            None => new_folders(config, &state),
+        },
     })
+}
+
+fn new_folders(config: &Config, state: &State) -> Vec<Folder> {
+    let mut seen = HashSet::new();
+    let visited = zoxide::folders();
+    parallel::map(&visited, |folder| project::main_folder(Path::new(folder)))
+        .into_iter()
+        .flatten()
+        // zoxide can know a folder by several paths.
+        .filter(|path| !state.projects.contains_key(path) && seen.insert(path.clone()))
+        .map(|path| Folder {
+            name: project::name(config, &path).to_owned(),
+            path,
+        })
+        .collect()
 }
 
 fn tracker_rows<'a>(
@@ -389,6 +425,7 @@ fn with_details(
             });
             let (pr, pr_lookup) = cached.prs.look_up(&worktree.branch);
             Worktree {
+                tabs: records.tabs(&worktree.branch).to_vec(),
                 worktree,
                 issue,
                 pr,

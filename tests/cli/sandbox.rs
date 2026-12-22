@@ -94,8 +94,15 @@ impl Sandbox {
     }
 
     /// From now on, there is no `systemctl` at all, as on a system without
-    /// systemd. PATH keeps only what the suite needs.
+    /// systemd.
     pub fn remove_systemctl(&mut self) {
+        self.keep_only_needed_tools();
+        fs::remove_file(self.dir("fakes/bin/systemctl")).expect("remove the fake systemctl");
+    }
+
+    /// From now on, PATH has only the fakes and what moira can't do without. So
+    /// there is no `zoxide`.
+    pub fn keep_only_needed_tools(&mut self) {
         let tools = self.dir("fakes/tools");
         fs::create_dir(&tools).expect("create the folder of the tools");
         for tool in ["cat", "git", "sh", "wt"] {
@@ -105,7 +112,6 @@ impl Sandbox {
                 .unwrap_or_else(|| panic!("`{tool}` is on PATH"));
             symlink(found, tools.join(tool)).expect("link a tool");
         }
-        fs::remove_file(self.dir("fakes/bin/systemctl")).expect("remove the fake systemctl");
         self.path = format!("{}:{}", self.path("fakes/bin"), self.path("fakes/tools"));
     }
 
@@ -437,6 +443,11 @@ scope = {scope:?}
     /// Makes a Worktree with a new branch the way a user does, with `wt`.
     pub fn worktree(&self, repo: &str, branch: &str) {
         self.run_in(repo, "wt", &["switch", "--create", branch, "--no-cd"]);
+    }
+
+    /// zoxide knows this folder, as after a `cd` to it.
+    pub fn visit(&self, folder: &str) {
+        self.run_in("home", "zoxide", &["add", &self.path(folder)]);
     }
 
     /// Writes a repo's own worktrunk hooks, which nobody approved.

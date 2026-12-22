@@ -13,6 +13,7 @@ exit 0
 
 $ moira list --json
 {
+  "folders": [],
   "projects": [
     {
       "branch": "main",
@@ -36,7 +37,8 @@ $ moira list --json
           "pr": null,
           "pr_lookup": {
             "outcome": "no_forge"
-          }
+          },
+          "tabs": []
         },
         {
           "branch": "feature",
@@ -49,7 +51,8 @@ $ moira list --json
           "pr": null,
           "pr_lookup": {
             "outcome": "no_forge"
-          }
+          },
+          "tabs": []
         },
         {
           "branch": "other",
@@ -58,7 +61,8 @@ $ moira list --json
           "pr": null,
           "pr_lookup": {
             "outcome": "no_forge"
-          }
+          },
+          "tabs": []
         }
       ]
     }

@@ -14,6 +14,7 @@ mod links;
 mod list;
 mod open;
 mod open_issue;
+mod pick;
 mod plugin;
 mod records;
 mod refresh;

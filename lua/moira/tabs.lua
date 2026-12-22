@@ -15,12 +15,28 @@ function M.attached(method, args)
   return result, err
 end
 
+-- A layout of one shell in this folder.
+function M.shell(folder)
+  return rex.layout.block{
+    flavor = "com.superlogical.terminal.shell",
+    options = { cwd = folder },
+  }
+end
+
 -- Makes a window in the session and returns its ID. It has no name, so that
 -- it shows the title of its pane.
 function M.make(session_id, layout)
   local window, err = M.attached("session.new_window", { session_id = session_id, layout = layout })
   if err then binary.fail("can't make a Tab: " .. err) end
   return window.window_id
+end
+
+-- Looks for windows by ID, in every session. Returns what Rex says about each,
+-- in their order, with a `status`, or nil and an error.
+function M.find(windows)
+  local found, err = rex.call("target.resolve", { kinds = { "window" }, queries = windows })
+  if err then return nil, err end
+  return found.results
 end
 
 -- The app to switch: the one that ran the action, or else the one connected
@@ -40,7 +56,8 @@ local function find_app(ctx)
   return newest
 end
 
--- Switches the app to a window. Returns why it couldn't, or nil.
+-- Switches the app to a session, and to a window of it if there is one. Returns
+-- why it couldn't, or nil.
 function M.show(ctx, session_id, window_id)
   local args = { session_id = session_id, window_id = window_id }
   local app, err = find_app(ctx)
@@ -58,7 +75,7 @@ function M.show(ctx, session_id, window_id)
     if err == nil then return nil end
     err = err .. " (is Remote Control on in Rex's app?)"
   end
-  return "the Tab is open, but the app couldn't switch to it: " .. err
+  return err
 end
 
 return M

@@ -1,0 +1,144 @@
+-- Everything the user can go to, in one question of the palette.
+local binary = require("moira.binary")
+local palette = require("moira.palette")
+local tabs = require("moira.tabs")
+
+local M = {}
+
+-- From this age on, in seconds, what a source said is noted as old.
+local OLD = 10 * 60
+
+local function describe_age(seconds)
+  if seconds < 3600 then return math.floor(seconds / 60) .. " min old" end
+  return math.floor(seconds / 3600) .. " h old"
+end
+
+-- What the user should know about the sources, or nil if all is well.
+local function describe_sources(sources)
+  local notes = {}
+  for _, source in ipairs(sources) do
+    local wrong = {}
+    if source.error then wrong[#wrong + 1] = "failing" end
+    if source.age == nil then
+      wrong[#wrong + 1] = "never fetched"
+    else
+      if source.age > OLD then wrong[#wrong + 1] = describe_age(source.age) end
+      if #source.never_fetched > 0 then
+        wrong[#wrong + 1] = "never fetched for " .. table.concat(source.never_fetched, ", ")
+      end
+    end
+    if #wrong > 0 then notes[#notes + 1] = source.name .. ": " .. table.concat(wrong, ", ") end
+  end
+  return #notes > 0 and table.concat(notes, "; ") or nil
+end
+
+local function shorten(path)
+  local home = os.getenv("HOME")
+  if home and path:sub(1, #home + 1) == home .. "/" then return "~" .. path:sub(#home + 1) end
+  return path
+end
+
+local function describe_issue(issue)
+  local text = issue.key
+  if issue.guess then text = text .. " (guess)" end
+  if issue.title then text = text .. "  " .. issue.title end
+  return text
+end
+
+-- Which windows still exist, of the Worktrees with several recorded Tabs.
+local function find_living(projects)
+  local windows, living = {}, {}
+  for _, project in ipairs(projects) do
+    for _, worktree in ipairs(project.worktrees) do
+      if #worktree.tabs > 1 then
+        for _, window in ipairs(worktree.tabs) do windows[#windows + 1] = window end
+      end
+    end
+  end
+  if #windows == 0 then return living end
+  local found, err = tabs.find(windows)
+  if err then rex.log("warn", "moira: can't count the Tabs: " .. err) end
+  for i, result in ipairs(found or {}) do
+    living[windows[i]] = result.status == "resolved"
+  end
+  return living
+end
+
+-- Asks where to go. Returns nil if the user cancelled, or else a table with
+-- `target` and `project` for `moira_open`, with `project` as `moira list` has
+-- it, or with `folder`, the path of a repo that isn't a Project yet.
+function M.choose()
+  local listed = binary.run{ "list" }
+  local items, choices = {}, {}
+  local function add(choice, item)
+    if #items == palette.MAX_ITEMS then return end
+    item.id = tostring(#items + 1)
+    items[#items + 1] = item
+    choices[item.id] = choice
+  end
+
+  local living = find_living(listed.projects)
+  -- By URL, since Projects can share a Tracker, and by Project and key for
+  -- those moira knows no more about.
+  local has_worktree = {}
+  for _, project in ipairs(listed.projects) do
+    for _, worktree in ipairs(project.worktrees) do
+      local issue = worktree.issue
+      if issue then
+        has_worktree[project.path .. "\n" .. issue.key] = true
+        if issue.url then has_worktree[issue.url] = true end
+      end
+      local count = 0
+      for _, window in ipairs(worktree.tabs) do
+        if living[window] then count = count + 1 end
+      end
+      add({ target = worktree.branch, project = project.path }, {
+        title = worktree.branch,
+        subtitle = issue and describe_issue(issue),
+        icon = "branch",
+        detail = project.name .. (count > 1 and ", " .. count .. " Tabs" or ""),
+      })
+    end
+  end
+  for _, project in ipairs(listed.projects) do
+    for _, issue in ipairs(project.issues) do
+      if not (has_worktree[issue.url] or has_worktree[project.path .. "\n" .. issue.key]) then
+        add({ target = issue.key, project = project.path }, {
+          title = describe_issue(issue),
+          subtitle = issue.state,
+          icon = "document",
+          detail = project.name,
+        })
+      end
+    end
+  end
+  for _, project in ipairs(listed.projects) do
+    add({ project = project }, {
+      title = project.name,
+      subtitle = shorten(project.path),
+      icon = "terminal",
+      detail = project.missing and "missing Project" or "Project",
+    })
+  end
+  for _, folder in ipairs(listed.folders) do
+    add({ folder = folder.path }, {
+      title = folder.name,
+      subtitle = shorten(folder.path),
+      icon = "folder",
+      detail = "new Project",
+    })
+  end
+  if #items == 0 then
+    binary.fail("there is nothing to go to yet: run moira inside a git repo to add it")
+  end
+
+  local notes = describe_sources(listed.sources)
+  local answer = palette.pick{
+    title = "Go to",
+    placeholder = "Worktree, Issue, Project or folder" .. (notes and " (" .. notes .. ")" or ""),
+    items = items,
+  }
+  return answer and choices[answer]
+end
+
+return M

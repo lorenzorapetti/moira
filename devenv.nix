@@ -28,6 +28,7 @@ in {
   packages = [
     pkgs.git
     newestWt
+    pkgs.zoxide
     # The Lua version Rex runs, for the tests of the plugin.
     (pkgs.lua5_1.withPackages (lua: [lua.dkjson]))
   ];

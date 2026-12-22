@@ -14,45 +14,46 @@ use crate::sandbox::{Run, Sandbox, lookup};
 
 const APP: &str = "client:app";
 
-/// One run of `moira_open`. It starts as the user pressing a key in the Rex
+/// One run of an action, `moira_open` unless a test says otherwise. It starts as the user pressing a key in the Rex
 /// app, in a pane inside the Project, which has a living session.
-struct Scenario {
-    sandbox: Sandbox,
+pub struct Scenario {
+    pub sandbox: Sandbox,
+    pub action: &'static str,
     setup: String,
-    ctx: Value,
-    args: Value,
-    answers: Vec<Value>,
-    replies: Value,
+    pub ctx: Value,
+    pub args: Value,
+    pub answers: Vec<Value>,
+    pub replies: Value,
 }
 
 /// What it left behind.
 #[derive(Debug)]
-struct Outcome {
-    result: Value,
-    error: Option<String>,
+pub struct Outcome {
+    pub result: Value,
+    pub error: Option<String>,
     /// Every call, question and queued action, in order.
-    did: Vec<Value>,
+    pub did: Vec<Value>,
 }
 
 impl Outcome {
     /// The arguments of every call of this method.
-    fn calls(&self, method: &str) -> Vec<&Value> {
+    pub fn calls(&self, method: &str) -> Vec<&Value> {
         let calls = self.did.iter().filter(|did| did["call"] == method);
         calls.map(|did| &did["args"]).collect()
     }
 
     /// The questions in the palette.
-    fn questions(&self) -> Vec<&Value> {
+    pub fn questions(&self) -> Vec<&Value> {
         self.did.iter().filter_map(|did| did.get("pick")).collect()
     }
 
     /// The actions queued for the app that ran this one.
-    fn queued(&self) -> Vec<&Value> {
+    pub fn queued(&self) -> Vec<&Value> {
         let queued = self.did.iter().filter(|did| did.get("queue").is_some());
         queued.collect()
     }
 
-    fn error(&self) -> &str {
+    pub fn error(&self) -> &str {
         self.error.as_deref().unwrap_or_else(|| panic!("{self:?}"))
     }
 }
@@ -62,7 +63,7 @@ fn app(id: &str, connected_at: &str) -> Value {
 }
 
 impl Scenario {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let sandbox = Sandbox::new();
         sandbox.repo("home/moira");
         // Rex's own folder, which can be a repo too, such as one of dotfiles.
@@ -80,6 +81,7 @@ impl Scenario {
         let pwd = format!("file://host{}", sandbox.path("home/moira"));
         Self {
             sandbox,
+            action: "moira_open",
             setup: "{}".to_owned(),
             ctx: json!({"session_id": "session:x", "block_id": "block:1", "client_id": APP}),
             args: json!({"target": "feature"}),
@@ -93,7 +95,7 @@ impl Scenario {
     }
 
     /// The Project already has this session.
-    fn with_session(self, id: &str) -> Self {
+    pub fn with_session(self, id: &str) -> Self {
         let run = self.moira(&["session", "use", id]);
         assert_eq!(run.code, Some(0), "{run:?}");
         self
@@ -109,7 +111,7 @@ impl Scenario {
         self
     }
 
-    fn moira(&self, args: &[&str]) -> Run {
+    pub fn moira(&self, args: &[&str]) -> Run {
         self.sandbox.moira_in("home/moira", args)
     }
 
@@ -118,10 +120,10 @@ impl Scenario {
         run.json()["projects"][0]["worktrees"][0].clone()
     }
 
-    fn run(&self) -> Outcome {
+    pub fn run(&self) -> Outcome {
         let scenario = json!({
             "setup": self.setup,
-            "action": "moira_open",
+            "action": self.action,
             "ctx": self.ctx,
             "args": self.args,
             "answers": self.answers,
@@ -355,7 +357,7 @@ fn a_tab_that_cannot_be_recorded_is_an_error_the_user_sees() {
 }
 
 /// What Rex answers about the sessions of this machine.
-fn sessions() -> Value {
+pub fn sessions() -> Value {
     json!({"ok": {"sessions": [
         {"session_id": "session:a", "label": "work"},
         {"session_id": "session:b", "label": "shared"},

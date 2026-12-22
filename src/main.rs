@@ -29,6 +29,7 @@ mod tracker;
 mod worktrees;
 mod wt;
 mod xdg;
+mod zoxide;
 
 use std::process::ExitCode;
 

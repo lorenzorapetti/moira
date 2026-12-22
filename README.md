@@ -9,6 +9,7 @@ It is still being built. Today it lists Projects, their Worktrees with their PRs
 - `git` and `wt` (worktrunk) 0.84.0 to 0.85.1
 - A local Rex. Sessions on another machine aren't supported.
 - `moira`, `git`, `wt` and `rex` on the PATH of the Rex server
+- Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
 - Remote Control turned on in the settings of Rex's app, so that `moira open` typed in a terminal can switch to the Tab. Without it the Tab is still made.
 
 ## Rex plugin
@@ -21,6 +22,7 @@ package.path = lua .. "?.lua;" .. lua .. "?/init.lua;" .. package.path
 require("moira").setup{}
 
 -- The plugin never binds keys itself.
+rex.bind("ctrl+b>p", "moira_pick")
 rex.bind("ctrl+b>w", "moira_open")
 ```
 
@@ -46,12 +48,24 @@ require("moira").setup{
 
 `wt` has `project`, `project_path`, `branch`, `path` and `session_id`. Its `issue` is always nil for now.
 
+### The picker
+
+`moira_pick` ("Go to Work" in the palette) lists, for all Projects at once:
+
+- **Worktrees**, with their Issue, and how many Tabs they have if there are several. Picking one goes to its Tab, as described [below](#opening-a-worktree).
+- **Your Issues without a Worktree.** Picking one makes the Worktree and its Tab, and [Starts](#start) the Issue.
+- **Projects.** Picking one shows its session. If it has none, moira asks for one, and a new session gets a shell in the Project's folder.
+- **Folders from zoxide** that are the main folder of a git repo. Picking one makes it a Project and asks for its session.
+
+It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was.
+
 ### Opening a Worktree
 
-- **From a key or the palette** ("Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
+- **From the picker.**
+- **From a key or the palette** (`moira_open`, "Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
 - **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
-Both go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
+All go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
 
 Rex stops an action after 30 s, which includes worktrunk's `pre-start` hooks when you open from a key. Put slow work in `post-start`.
 
@@ -129,7 +143,7 @@ An Issue's state is its [planning status](https://docs.github.com/graphql/refere
 
 - **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled, and the Issues and [PRs](#prs) of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
-- **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network, but it [starts a refresh](#automatic-refreshes) of what is old.
+- **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network, but it [starts a refresh](#automatic-refreshes) of what is old. It also shows the repos zoxide knows that aren't Projects yet.
 
 What was fetched, and which Tabs were used last, is in `~/.cache/moira`, which is safe to delete.
 
