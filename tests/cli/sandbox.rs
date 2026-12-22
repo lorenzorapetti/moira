@@ -1,11 +1,14 @@
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// A temporary home for one test. Programs run in it see none of the
-/// developer's own files, tokens or `REX_*` variables.
+/// developer's own files, tokens or `REX_*` variables. `rex` and `systemctl`
+/// are always fakes, which fail the test on a call it didn't prepare.
 pub struct Sandbox {
     root: TempDir,
     path: String,
@@ -32,6 +35,14 @@ impl Sandbox {
         for dir in ["home", "config", "data", "state", "cache", "runtime"] {
             std::fs::create_dir(root.path().join(dir)).expect("create a sandbox folder");
         }
+        let bin = root.path().join("fakes/bin");
+        fs::create_dir_all(&bin).expect("create the folder of the fakes");
+        fs::create_dir(root.path().join("fakes/replies")).expect("create the folder of replies");
+        for program in ["rex", "systemctl"] {
+            let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fakes/fake");
+            symlink(fake, bin.join(program)).expect("link a fake");
+        }
+        let path = format!("{}:{path}", bin.display());
         Self {
             root,
             path,
@@ -60,9 +71,99 @@ impl Sandbox {
         self.stub_wt_list = Some(script.to_owned());
     }
 
-    /// A sandbox with nothing on PATH.
+    /// A sandbox with nothing but the fakes on PATH.
     pub fn without_wt() -> Self {
         Self::with_path(String::new())
+    }
+
+    /// From now on, there is no `systemctl` at all, as on a system without
+    /// systemd. PATH keeps only what the suite needs.
+    pub fn remove_systemctl(&mut self) {
+        let tools = self.dir("fakes/tools");
+        fs::create_dir(&tools).expect("create the folder of the tools");
+        for tool in ["cat", "git", "sh", "wt"] {
+            let found = std::env::split_paths(&self.path)
+                .map(|folder| folder.join(tool))
+                .find(|file| file.exists())
+                .unwrap_or_else(|| panic!("`{tool}` is on PATH"));
+            symlink(found, tools.join(tool)).expect("link a tool");
+        }
+        fs::remove_file(self.dir("fakes/bin/systemctl")).expect("remove the fake systemctl");
+        self.path = format!("{}:{}", self.path("fakes/bin"), self.path("fakes/tools"));
+    }
+
+    /// Prepares the shell script that answers this call of `rex` or
+    /// `systemctl`. It replaces the one from before.
+    pub fn reply(&self, call: &str, script: &str) {
+        let replies = self.dir("fakes/replies");
+        let entries = fs::read_dir(&replies).expect("read the replies");
+        let folders: Vec<PathBuf> = entries.map(|entry| entry.unwrap().path()).collect();
+        let folder = folders
+            .iter()
+            .find(|folder| fs::read_to_string(folder.join("call")).unwrap() == call)
+            .cloned()
+            .unwrap_or_else(|| replies.join(folders.len().to_string()));
+        fs::create_dir_all(&folder).expect("create the folder of the reply");
+        fs::write(folder.join("call"), call).expect("write the call");
+        fs::write(folder.join("script"), script).expect("write the script");
+    }
+
+    /// The service behind Rex's default socket is in this state.
+    pub fn rex_service(&self, state: &str) {
+        self.rex_service_at(&self.path("runtime/rex/server.sock"), state);
+    }
+
+    /// The service behind this socket is in this state.
+    pub fn rex_service_at(&self, socket: &str, state: &str) {
+        let sockets = json!([
+            {"listen": "/run/user/1000/bus", "unit": "dbus.socket", "activates": "dbus.service"},
+            {"listen": "/run/user/1000/ask", "unit": "ask.socket", "activates": null},
+            {"listen": socket, "unit": "my-rex.socket", "activates": "my-rex.service"},
+        ]);
+        self.reply(LIST_SOCKETS, &format!("echo '{sockets}'"));
+        self.reply(
+            "systemctl --user show my-rex.service --property=ActiveState --value",
+            &format!("echo {state}"),
+        );
+    }
+
+    /// Rex answers a lookup of these IDs, in this order: each is in this
+    /// session, or gone. A session is in itself.
+    pub fn rex_finds(&self, ids: &[(&str, Option<&str>)]) {
+        let results: Vec<Value> = ids
+            .iter()
+            .map(|(id, session)| match session {
+                Some(session) => {
+                    let kind = id.split(':').next();
+                    let target = json!({"kind": kind, "session_id": session, "label": "Some name"});
+                    json!({"query": id, "status": "resolved", "target": target})
+                }
+                None => json!({"query": id, "status": "not_found"}),
+            })
+            .collect();
+        let ids: Vec<&str> = ids.iter().map(|(id, _)| *id).collect();
+        let reply = json!({ "results": results });
+        self.reply(&lookup(&ids), &format!("echo '{reply}'"));
+    }
+
+    /// The calls of `rex` and `systemctl` so far.
+    pub fn calls(&self) -> Vec<String> {
+        let calls = fs::read_to_string(self.dir("fakes/calls")).unwrap_or_default();
+        calls.lines().map(str::to_owned).collect()
+    }
+
+    /// The calls of `rex` so far.
+    pub fn rex_calls(&self) -> Vec<String> {
+        let mut calls = self.calls();
+        calls.retain(|call| call.starts_with("rex "));
+        calls
+    }
+
+    /// What `state.json` holds about the Project at this folder.
+    pub fn state_of(&self, folder: &str) -> Value {
+        let state = fs::read(self.dir("state/moira/state.json")).expect("read the state");
+        let state: Value = serde_json::from_slice(&state).expect("the state is JSON");
+        state["projects"][self.path(folder)].clone()
     }
 
     pub fn root(&self) -> &Path {
@@ -181,6 +282,26 @@ impl Sandbox {
             .into_string()
             .expect("the sandbox's path is UTF-8")
     }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        // A second panic would abort the whole suite.
+        if !std::thread::panicking()
+            && let Ok(calls) = fs::read_to_string(self.dir("fakes/unexpected"))
+        {
+            panic!("calls the test didn't prepare:\n{calls}");
+        }
+    }
+}
+
+/// How moira asks for the systemd sockets.
+pub const LIST_SOCKETS: &str = "systemctl --user list-sockets --all --output=json";
+
+/// How moira asks Rex for these IDs.
+pub fn lookup(ids: &[&str]) -> String {
+    let query = json!({"kinds": ["session", "window"], "queries": ids});
+    format!("rex --autostart=false api call target.resolve {query}")
 }
 
 /// What a finished `moira` left behind.

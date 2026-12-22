@@ -11,6 +11,8 @@ Usage: moira [OPTIONS] <COMMAND>
 Commands:
   list     List every Project with its Worktrees
   open     Make or find the Worktree of a branch
+  tab      Work with the Tabs of a Worktree
+  session  Work with a Project's Rex session
   config   Work with the config file
   version  Show the protocol, the wt version found and whether it is supported
 
@@ -53,8 +55,103 @@ Options:
       --base <BASE>        Where a new branch starts, instead of the default branch
       --approve-hooks      Run the project's worktrunk hooks, even those nobody approved
       --no-hooks           Skip every worktrunk hook
-      --json               Print JSON on stdout, errors included
       --no-tab             Don't open a Tab for the Worktree
+      --json               Print JSON on stdout, errors included
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira tab
+
+Work with the Tabs of a Worktree
+
+Usage: moira tab [OPTIONS] <COMMAND>
+
+Commands:
+  record  Record a Rex window as a Tab of a Worktree, for the Rex plugin
+
+Options:
+      --json  Print JSON on stdout, errors included
+  -h, --help  Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira tab record
+
+Record a Rex window as a Tab of a Worktree, for the Rex plugin
+
+Usage: moira tab record [OPTIONS] --window <ID> <BRANCH>
+
+Arguments:
+  <BRANCH>  The branch of the Worktree
+
+Options:
+      --window <ID>        The full ID of the window
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --json               Print JSON on stdout, errors included
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira session
+
+Work with a Project's Rex session
+
+Usage: moira session [OPTIONS] <COMMAND>
+
+Commands:
+  use     Change the session where the Project's new Tabs open
+  record  Record the Project's session unless it has a living one, for the Rex plugin
+
+Options:
+      --json  Print JSON on stdout, errors included
+  -h, --help  Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira session use
+
+Change the session where the Project's new Tabs open
+
+Usage: moira session use [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The full ID of the session
+
+Options:
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --json               Print JSON on stdout, errors included
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira session record
+
+Record the Project's session unless it has a living one, for the Rex plugin
+
+Usage: moira session record [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The full ID of the session
+
+Options:
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --json               Print JSON on stdout, errors included
   -h, --help               Print help
 
 Exit codes:

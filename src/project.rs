@@ -21,11 +21,33 @@ pub fn register_current(store: &Store) -> Result<(State, Option<String>), Error>
         });
     let state = match &current {
         Some(path) if !state.projects.contains_key(path) => store.update(|state| {
-            state.projects.entry(path.clone()).or_default();
+            state.project_mut(path);
         })?,
         _ => state,
     };
     Ok((state, current))
+}
+
+/// The path of the Project a command is about: the one its `--project` means, or
+/// else the one moira runs in, which it registers if it is new. Also returns the
+/// state, which has that Project, and whether moira runs in it.
+pub fn choose(
+    config: &Config,
+    store: &Store,
+    argument: Option<&str>,
+) -> Result<(State, String, bool), Error> {
+    let (state, current) = register_current(store)?;
+    let path = match argument {
+        Some(argument) => find(config, &state, argument)?.to_owned(),
+        None => current.clone().ok_or_else(|| {
+            Error::new(
+                Kind::NotAProject,
+                "this folder isn't in a Project: run moira inside a git repo, or use --project",
+            )
+        })?,
+    };
+    let is_current = current.as_ref() == Some(&path);
+    Ok((state, path, is_current))
 }
 
 /// The path that identifies the Project `folder` is in: its main worktree, or
@@ -93,8 +115,16 @@ pub fn find<'a>(config: &Config, state: &'a State, argument: &str) -> Result<&'a
         })
 }
 
-/// Whether git accepts this as the name of a new branch.
-pub fn is_branch_name(name: &str) -> bool {
+/// Fails unless git accepts this as the name of a new branch.
+pub fn check_branch_name(name: &str) -> Result<(), Error> {
+    if is_branch_name(name) {
+        return Ok(());
+    }
+    let message = format!("{name} isn't a branch name");
+    Err(Error::new(Kind::Usage, message))
+}
+
+fn is_branch_name(name: &str) -> bool {
     // git takes `@`, but to wt it is the current worktree. The full reference
     // leaves no room for other shortcuts, such as `@{-1}`.
     let reference = format!("refs/heads/{name}");

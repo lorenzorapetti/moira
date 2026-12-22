@@ -7,6 +7,8 @@ mod list;
 mod open;
 mod process;
 mod project;
+mod records;
+mod rex;
 mod state;
 mod token;
 mod wt;

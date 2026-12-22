@@ -132,26 +132,48 @@ fn the_json_of_open_matches_its_snapshot() {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
     let mut snapshot = String::new();
-    let mut add = |args: &[&str]| {
-        let args = [args, &["--no-tab", "--json"]].concat();
-        let run = sandbox.moira_in("home/moira", &args);
-        let json = serde_json::to_string_pretty(&run.json()).unwrap();
-        let json = json.replace(sandbox.root().to_str().unwrap(), "[sandbox]");
-        let code = run.code.unwrap();
-        writeln!(
-            snapshot,
-            "$ moira {}\n{json}\nexit {code}\n",
-            args.join(" ")
-        )
-        .unwrap();
-    };
 
-    add(&["open", "feature"]);
-    add(&["open", "feature", "--base", "main"]);
+    let mut add = |args| add_json(&sandbox, args, &mut snapshot);
+    add(&["open", "feature", "--no-tab"]);
+    add(&["open", "feature", "--base", "main", "--no-tab"]);
     sandbox.project_hooks("home/moira", "pre-start = { setup = 'npm install' }");
-    add(&["open", "other"]);
+    add(&["open", "other", "--no-tab"]);
 
     insta::assert_snapshot!("open", snapshot);
+}
+
+/// The same for the commands that ask Rex.
+#[test]
+fn the_json_of_tabs_and_sessions_matches_its_snapshot() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.rex_service("active");
+    let session = Some("session:a");
+    sandbox.rex_finds(&[("session:a", session)]);
+    sandbox.rex_finds(&[("window:1", session)]);
+    sandbox.rex_finds(&[("window:1", session), ("session:a", session)]);
+    let mut snapshot = String::new();
+
+    let mut add = |args| add_json(&sandbox, args, &mut snapshot);
+    add(&["session", "record", "session:a"]);
+    add(&["session", "use", "session:a"]);
+    add(&["tab", "record", "feature", "--window", "window:1"]);
+    add(&["open", "feature"]);
+    sandbox.rex_service("inactive");
+    add(&["open", "feature"]);
+
+    insta::assert_snapshot!("rex", snapshot);
+}
+
+/// Runs moira with these arguments and `--json`, and adds what it said.
+fn add_json(sandbox: &Sandbox, args: &[&str], snapshot: &mut String) {
+    let args = [args, &["--json"]].concat();
+    let run = sandbox.moira_in("home/moira", &args);
+    let json = serde_json::to_string_pretty(&run.json()).unwrap();
+    let json = json.replace(sandbox.root().to_str().unwrap(), "[sandbox]");
+    let code = run.code.unwrap();
+    let args = args.join(" ");
+    writeln!(snapshot, "$ moira {args}\n{json}\nexit {code}\n").unwrap();
 }
 
 /// Adds the help of the command at `path` and of every command below it.

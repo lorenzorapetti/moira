@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::project;
+use crate::rex;
 use crate::state::Store;
 use crate::wt::{Hooks, Switch, Switched, Wt};
 
@@ -18,6 +19,8 @@ pub struct Request<'a> {
     /// Where a new branch starts, if not at the default branch.
     pub base: Option<&'a str>,
     pub hooks: Hooks,
+    /// Ask Rex for the Tab to go to and the Project's session.
+    pub ask_rex: bool,
 }
 
 #[derive(Serialize)]
@@ -29,17 +32,27 @@ pub struct Opened {
     pub path: String,
     /// The Worktree is new.
     pub created: bool,
+    /// The living Tab to go to. None too if `ask_rex` was off.
+    pub tab: Option<Tab>,
+    /// The Project's session, under the same conditions.
+    pub session_id: Option<String>,
     pub warnings: Vec<String>,
+}
+
+/// A Rex window that is a Worktree's Tab.
+#[derive(Serialize)]
+pub struct Tab {
+    pub window_id: String,
+    /// The session it is in, which isn't always the Project's.
+    pub session_id: String,
 }
 
 /// Makes or finds the Worktree of a branch.
 pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let branch = request.branch;
-    if !project::is_branch_name(branch) {
-        let message = format!("{branch} isn't a branch name");
-        return Err(Error::new(Kind::Usage, message));
-    }
-    let (project, folder) = find_project(config, request.project)?;
+    project::check_branch_name(branch)?;
+    let store = Store::open()?;
+    let (project, folder) = find_project(config, &store, request.project)?;
     let unreadable = |reason| {
         let message = format!("can't read the branches of {project}: {reason}");
         Error::new(Kind::NotAProject, message)
@@ -72,14 +85,58 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         .switch(&folder, &switch)
         .or_else(|error| recover(&wt, &project, &folder, &switch, error))?;
     warnings.extend(switched.failure.map(|error| error.message));
+    let (tab, session_id) = if request.ask_rex {
+        find_tab_and_session(&store, &project, branch).map_err(|error| {
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            let message = format!(
+                "{}. The Worktree {branch} is at {}",
+                error.message, switched.path
+            );
+            Error { message, ..error }
+        })?
+    } else {
+        (None, None)
+    };
     Ok(Opened {
         project: project::name(config, &project).to_owned(),
         branch: branch.to_owned(),
         path: switched.path,
         created: switched.created,
+        tab,
+        session_id,
         warnings,
         project_path: project,
     })
+}
+
+/// The Worktree's oldest living Tab and the Project's session, if it is living.
+/// The records of closed Tabs stay, since Undo Close can bring them back.
+fn find_tab_and_session(
+    store: &Store,
+    project: &str,
+    branch: &str,
+) -> Result<(Option<Tab>, Option<String>), Error> {
+    // Read again, because the switch can have taken long.
+    let state = store.read()?;
+    let Some(records) = state.projects.get(project) else {
+        return Ok((None, None));
+    };
+    let tabs = records.tabs(branch);
+    let mut ids: Vec<&str> = tabs.iter().map(String::as_str).collect();
+    ids.extend(records.session_id.as_deref());
+    let mut found = rex::find(&ids)?;
+    // What is left after the Tabs is the Project's session, if it has one.
+    let session = found.split_off(tabs.len()).pop().flatten();
+    // The daemon will know which Tab was used last. Until then the oldest wins.
+    let tab = tabs.iter().zip(found).find_map(|(window, session)| {
+        Some(Tab {
+            window_id: window.clone(),
+            session_id: session?,
+        })
+    });
+    Ok((tab, session))
 }
 
 /// Looks again after `wt switch` failed without naming a worktree: there may be
@@ -121,25 +178,20 @@ fn recover(
 
 /// The path of the Project to open the Worktree in, and the folder to run `wt`
 /// in: the current one if it is in that Project, so that a base such as `@`
-/// means what the user sees. Registers the current Project if it is new.
-fn find_project(config: &Config, argument: Option<&str>) -> Result<(String, PathBuf), Error> {
-    let (state, current) = project::register_current(&Store::open()?)?;
-    let path = match argument {
-        Some(argument) => project::find(config, &state, argument)?.to_owned(),
-        None => current.clone().ok_or_else(|| {
-            Error::new(
-                Kind::NotAProject,
-                "this folder isn't in a Project: run moira inside a git repo, or use --project",
-            )
-        })?,
-    };
+/// means what the user sees.
+fn find_project(
+    config: &Config,
+    store: &Store,
+    argument: Option<&str>,
+) -> Result<(String, PathBuf), Error> {
+    let (_, path, is_current) = project::choose(config, store, argument)?;
     if !project::exists(Path::new(&path)) {
         let message = format!("the Project at {path} is missing");
         return Err(Error::new(Kind::NotAProject, message));
     }
     let folder = env::current_dir()
         .ok()
-        .filter(|_| current.as_ref() == Some(&path))
+        .filter(|_| is_current)
         .unwrap_or_else(|| PathBuf::from(&path));
     Ok((path, folder))
 }

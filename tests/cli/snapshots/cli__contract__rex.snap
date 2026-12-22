@@ -1,0 +1,53 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira session record session:a --json
+{
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "session_id": "session:a"
+}
+exit 0
+
+$ moira session use session:a --json
+{
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "session_id": "session:a"
+}
+exit 0
+
+$ moira tab record feature --window window:1 --json
+{
+  "branch": "feature",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "window_id": "window:1"
+}
+exit 0
+
+$ moira open feature --json
+{
+  "branch": "feature",
+  "created": true,
+  "path": "[sandbox]/home/moira.feature",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "session_id": "session:a",
+  "tab": {
+    "session_id": "session:a",
+    "window_id": "window:1"
+  },
+  "warnings": []
+}
+exit 0
+
+$ moira open feature --json
+{
+  "error": {
+    "kind": "rex_unavailable",
+    "message": "Rex isn't running. The Worktree feature is at [sandbox]/home/moira.feature"
+  }
+}
+exit 1

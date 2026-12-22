@@ -14,6 +14,8 @@ fn opened(sandbox: &Sandbox, branch: &str, folder: &str, created: bool) -> Value
         "branch": branch,
         "path": sandbox.path(folder),
         "created": created,
+        "tab": null,
+        "session_id": null,
         "warnings": [],
     })
 }
@@ -218,7 +220,10 @@ fn base_is_where_a_new_branch_starts() {
     sandbox.run_in("home/moira", "git", &["checkout", "--quiet", "main"]);
 
     let open = |args: &[&str]| {
-        let run = sandbox.moira_in("home/moira", &[&["open", "--json"], args].concat());
+        let run = sandbox.moira_in(
+            "home/moira",
+            &[&["open", "--no-tab", "--json"], args].concat(),
+        );
         assert_eq!(run.code, Some(0), "{run:?}");
         run.json()
     };
@@ -309,7 +314,7 @@ fn approve_hooks_runs_them_and_no_hooks_skips_them() {
         ("one", "--approve-hooks", true),
         ("two", "--no-hooks", false),
     ] {
-        let run = sandbox.moira_in("home/moira", &["open", branch, flag, "--json"]);
+        let run = sandbox.moira_in("home/moira", &["open", branch, flag, "--no-tab", "--json"]);
 
         let folder = format!("home/moira.{branch}");
         assert_eq!(run.json(), opened(&sandbox, branch, &folder, true));
@@ -332,7 +337,7 @@ fn an_existing_worktree_needs_approval_only_for_the_hooks_it_runs() {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
     sandbox.worktree("home/moira", "feature");
-    let open = ["open", "feature", "--json"];
+    let open = ["open", "feature", "--no-tab", "--json"];
 
     sandbox.project_hooks("home/moira", "pre-start = 'true'");
     let run = sandbox.moira_in("home/moira", &open);
@@ -370,7 +375,7 @@ fn a_worktree_whose_hook_failed_is_created_with_a_warning() {
 
     let run = sandbox.moira_in(
         "home/moira",
-        &["open", "feature", "--approve-hooks", "--json"],
+        &["open", "feature", "--approve-hooks", "--no-tab", "--json"],
     );
     let mut json = run.json();
     let warnings = json["warnings"].take();
@@ -405,7 +410,7 @@ fn a_worktree_someone_else_made_at_the_same_time_is_found() {
     )
     .unwrap();
 
-    let run = sandbox.moira_in("home/moira", &["open", "feature", "--json"]);
+    let run = sandbox.moira_in("home/moira", &["open", "feature", "--no-tab", "--json"]);
 
     let mut json = run.json();
     let warnings = json["warnings"].take();
@@ -457,11 +462,132 @@ fn a_relative_base_is_relative_to_where_moira_runs() {
     sandbox.commit("home/moira.stack", "Stacked");
 
     for (branch, base) in [("one", "@"), ("two", "HEAD")] {
-        let args = ["open", branch, "--base", base, "--json"];
+        let args = ["open", branch, "--base", base, "--no-tab", "--json"];
         let run = sandbox.moira_in("home/moira.stack", &args);
 
         let folder = format!("home/moira.{branch}");
         assert_eq!(run.json(), opened(&sandbox, branch, &folder, true));
         assert_eq!(sandbox.last_commit(&folder), "Stacked", "{base}");
     }
+}
+
+/// A sandbox where the Project's session is `session:a` and the Worktree
+/// `feature` has the Tabs `window:1` and `window:2`.
+fn with_records() -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.rex_service("active");
+    let a = Some("session:a");
+    sandbox.rex_finds(&[("session:a", a)]);
+    sandbox.rex_finds(&[("window:1", a)]);
+    sandbox.rex_finds(&[("window:2", a), ("window:1", a)]);
+    for args in [
+        ["session", "use", "session:a"].as_slice(),
+        &["tab", "record", "feature", "--window=window:1"],
+        &["tab", "record", "feature", "--window=window:2"],
+    ] {
+        let run = sandbox.moira_in("home/moira", args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
+    sandbox
+}
+
+#[test]
+fn returns_the_oldest_living_tab_where_it_is_now_and_the_session() {
+    let sandbox = with_records();
+    let records = sandbox.state_of("home/moira");
+    let (a, b) = (Some("session:a"), Some("session:b"));
+    let tab = |window, session| json!({"window_id": window, "session_id": session});
+
+    for (session, first, second, expected_session, expected_tab) in [
+        (a, a, a, json!("session:a"), tab("window:1", "session:a")),
+        // Someone moved the first one, or closed it.
+        (a, b, a, json!("session:a"), tab("window:1", "session:b")),
+        (a, None, b, json!("session:a"), tab("window:2", "session:b")),
+        (a, None, None, json!("session:a"), Value::Null),
+        (None, None, None, Value::Null, Value::Null),
+    ] {
+        sandbox.rex_finds(&[
+            ("window:1", first),
+            ("window:2", second),
+            ("session:a", session),
+        ]);
+
+        let run = sandbox.moira_in("home/moira", &["open", "feature", "--json"]);
+
+        assert_eq!(run.json()["session_id"], expected_session);
+        assert_eq!(run.json()["tab"], expected_tab);
+        assert_eq!(run.code, Some(0));
+        // Undo Close can bring a Tab back.
+        assert_eq!(sandbox.state_of("home/moira"), records);
+    }
+}
+
+#[test]
+fn without_records_there_is_no_tab_and_no_session() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.rex_service("active");
+    sandbox.reply("rex --autostart=false api call server.status", "echo '{}'");
+
+    let run = sandbox.moira_in("home/moira", &["open", "feature", "--json"]);
+
+    assert_eq!(
+        run.json(),
+        opened(&sandbox, "feature", "home/moira.feature", true)
+    );
+}
+
+#[test]
+fn without_rex_it_fails_but_keeps_the_worktree_and_the_records() {
+    let sandbox = with_records();
+    let records = sandbox.state_of("home/moira");
+    sandbox.rex_service("inactive");
+    let path = sandbox.path("home/moira.feature");
+
+    for branch in ["feature", "other"] {
+        let run = sandbox.moira_in("home/moira", &["open", branch, "--json"]);
+
+        let path = path.replace("feature", branch);
+        assert_eq!(
+            run.json(),
+            json!({"error": {
+                "kind": "rex_unavailable",
+                "message": format!("Rex isn't running. The Worktree {branch} is at {path}"),
+            }})
+        );
+        assert_eq!(run.code, Some(1));
+    }
+    assert_eq!(worktrees(&sandbox), ["feature", "other"]);
+    assert_eq!(sandbox.state_of("home/moira"), records);
+}
+
+#[test]
+fn without_rex_a_failed_hook_is_still_reported() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.rex_service("inactive");
+    sandbox.project_hooks("home/moira", "pre-start = 'echo no database; exit 1'");
+
+    let args = ["open", "feature", "--approve-hooks", "--json"];
+    let run = sandbox.moira_in("home/moira", &args);
+
+    assert_eq!(run.json()["error"]["kind"], "rex_unavailable");
+    assert!(run.stderr.starts_with("warning: `wt switch` failed: "));
+    assert!(run.stderr.contains("no database"), "{run:?}");
+}
+
+#[test]
+fn no_tab_or_no_json_leaves_rex_alone() {
+    let sandbox = with_records();
+    let calls = sandbox.calls();
+
+    for flag in ["--no-tab --json", "--no-tab", ""] {
+        let mut args = vec!["open", "feature"];
+        args.extend(flag.split_whitespace());
+        let run = sandbox.moira_in("home/moira", &args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
+
+    assert_eq!(sandbox.calls(), calls);
 }

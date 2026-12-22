@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
 use clap::builder::NonEmptyStringValueParser;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
@@ -14,6 +14,7 @@ use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::list;
 use crate::open::{self, Request};
+use crate::records::{self, SessionRecorded};
 use crate::wt::{Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -73,6 +74,18 @@ enum Command {
         #[arg(long)]
         no_tab: bool,
     },
+    /// Work with the Tabs of a Worktree
+    #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
+    Tab {
+        #[command(subcommand)]
+        command: TabCommand,
+    },
+    /// Work with a Project's Rex session
+    #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     /// Work with the config file
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
     Config {
@@ -82,6 +95,62 @@ enum Command {
     /// Show the protocol, the wt version found and whether it is supported
     #[command(after_help = EXIT_CODES)]
     Version,
+}
+
+#[derive(Subcommand)]
+enum TabCommand {
+    /// Record a Rex window as a Tab of a Worktree, for the Rex plugin
+    #[command(after_help = EXIT_CODES)]
+    Record {
+        /// The branch of the Worktree
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        branch: String,
+
+        /// The full ID of the window
+        #[arg(long, value_name = "ID", value_parser = window_id)]
+        window: String,
+
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCommand {
+    /// Change the session where the Project's new Tabs open
+    #[command(after_help = EXIT_CODES)]
+    Use(SessionArgs),
+    /// Record the Project's session unless it has a living one, for the Rex plugin
+    #[command(after_help = EXIT_CODES)]
+    Record(SessionArgs),
+}
+
+#[derive(Args)]
+struct SessionArgs {
+    /// The full ID of the session
+    #[arg(value_name = "ID", value_parser = session_id)]
+    session: String,
+
+    /// The Project, given by name or path, instead of the one moira runs in
+    #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+    project: Option<String>,
+}
+
+fn window_id(argument: &str) -> Result<String, String> {
+    full_id("window:", argument)
+}
+
+fn session_id(argument: &str) -> Result<String, String> {
+    full_id("session:", argument)
+}
+
+/// Accepts only full IDs: Rex would also look for a label or a position.
+fn full_id(prefix: &str, argument: &str) -> Result<String, String> {
+    match argument.strip_prefix(prefix) {
+        Some(id) if !id.is_empty() => Ok(argument.to_owned()),
+        _ => Err(format!("a full ID starts with `{prefix}`")),
+    }
 }
 
 #[derive(Subcommand)]
@@ -124,14 +193,13 @@ fn execute(cli: &Cli) -> Result<(), Error> {
     let config = Config::load()?;
     match &cli.command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
-        // Nothing opens Tabs yet, so there is nothing for `no_tab` to turn off.
         Command::Open {
             branch,
             project,
             base,
             approve_hooks,
             no_hooks,
-            no_tab: _,
+            no_tab,
         } => {
             let request = Request {
                 branch,
@@ -142,8 +210,30 @@ fn execute(cli: &Cli) -> Result<(), Error> {
                     (_, true) => Hooks::Skip,
                     _ => Hooks::Approved,
                 },
+                // Without JSON, nothing would come of it.
+                ask_rex: cli.json && !no_tab,
             };
             open(&config, &request, cli.json)
+        }
+        Command::Tab {
+            command:
+                TabCommand::Record {
+                    branch,
+                    window,
+                    project,
+                },
+        } => record_tab(&config, project.as_deref(), branch, window, cli.json),
+        Command::Session { command } => {
+            let recorded = match command {
+                SessionCommand::Use(args) => {
+                    records::use_session(&config, args.project.as_deref(), &args.session)
+                }
+                SessionCommand::Record(args) => {
+                    records::record_session(&config, args.project.as_deref(), &args.session)
+                }
+            }?;
+            print_session(&recorded, cli.json);
+            Ok(())
         }
         Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
@@ -241,6 +331,36 @@ fn open(config: &Config, request: &Request, json: bool) -> Result<(), Error> {
         eprintln!("warning: {warning}");
     }
     Ok(())
+}
+
+fn record_tab(
+    config: &Config,
+    project: Option<&str>,
+    branch: &str,
+    window: &str,
+    json: bool,
+) -> Result<(), Error> {
+    let recorded = records::record_tab(config, project, branch, window)?;
+    if json {
+        print(&json!(recorded));
+    } else {
+        print(&format_args!(
+            "{} is a Tab of {}",
+            recorded.window_id, recorded.branch
+        ));
+    }
+    Ok(())
+}
+
+fn print_session(recorded: &SessionRecorded, json: bool) {
+    if json {
+        print(&json!(recorded));
+    } else {
+        print(&format_args!(
+            "{} uses {}",
+            recorded.project, recorded.session_id
+        ));
+    }
 }
 
 #[derive(Serialize)]

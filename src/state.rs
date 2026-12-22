@@ -33,21 +33,37 @@ pub struct State {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_id: Option<String>,
+    pub session_id: Option<String>,
     /// By branch, which can outlive its Worktree.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    worktrees: BTreeMap<String, WorktreeRecords>,
+    pub worktrees: BTreeMap<String, WorktreeRecords>,
+}
+
+impl State {
+    /// The Project at this path, added if it is new.
+    pub fn project_mut(&mut self, path: &str) -> &mut Project {
+        self.projects.entry(path.to_owned()).or_default()
+    }
+}
+
+impl Project {
+    /// The Tabs recorded for the Worktree of a branch, the oldest first.
+    pub fn tabs(&self, branch: &str) -> &[String] {
+        self.worktrees
+            .get(branch)
+            .map_or(&[], |records| &records.tabs)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct WorktreeRecords {
+pub struct WorktreeRecords {
     /// The key of the Issue in the stored Issue Link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<String>,
-    /// The Rex window IDs of its Tabs.
+    /// The Rex window IDs of its Tabs, the oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tabs: Vec<String>,
+    pub tabs: Vec<String>,
 }
 
 impl Default for State {
