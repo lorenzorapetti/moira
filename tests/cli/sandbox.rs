@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -159,6 +160,31 @@ impl Sandbox {
         let ids: Vec<&str> = ids.iter().map(|(id, _)| *id).collect();
         let reply = json!({ "results": results });
         self.reply(&lookup(&ids), &format!("echo '{reply}'"));
+    }
+
+    /// Rex runs, and `rex events` plays back what is sent to the returned stream.
+    pub fn rex_events(&self) -> EventStream {
+        self.rex_service("active");
+        let events = self.dir("fakes/events");
+        let open = self.dir("fakes/events-open");
+        let file = File::create(&events).expect("create the events");
+        File::create(&open).expect("open the event stream");
+        // It looks whether the stream is open before it reads, so that it never
+        // misses the last events. Without the sandbox it ends too.
+        let script = format!(
+            "\
+exec 3<'{}'
+while :; do
+  open=; [ -e '{}' ] && open=1
+  cat <&3
+  [ \"$open\" ] || exit 0
+  sleep 0.02
+done",
+            events.display(),
+            open.display()
+        );
+        self.reply(EVENTS, &script);
+        EventStream { file, open }
     }
 
     /// The calls of `rex` and `systemctl` so far.
@@ -470,6 +496,29 @@ pub fn writes(moving: &str, assigning: &str) -> Value {
         {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
     ])
 }
+
+/// What the fake `rex events` plays back. It stays open until this is dropped.
+pub struct EventStream {
+    file: File,
+    open: PathBuf,
+}
+
+impl EventStream {
+    /// Sends these bytes, which are one line for each event.
+    pub fn send(&mut self, lines: &[u8]) {
+        self.file.write_all(lines).expect("send the events");
+    }
+}
+
+impl Drop for EventStream {
+    fn drop(&mut self) {
+        // The sandbox can be gone already.
+        let _ = fs::remove_file(&self.open);
+    }
+}
+
+/// How the daemon listens to Rex.
+pub const EVENTS: &str = "rex --autostart=false events --all --json";
 
 /// How moira asks for the systemd sockets.
 pub const LIST_SOCKETS: &str = "systemctl --user list-sockets --all --output=json";

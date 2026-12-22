@@ -2,6 +2,7 @@ mod cache;
 mod cli;
 mod clock;
 mod config;
+mod daemon;
 mod error;
 mod forge;
 mod github;

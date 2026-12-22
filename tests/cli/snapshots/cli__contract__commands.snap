@@ -17,6 +17,7 @@ Commands:
   unlink   Clear the stored Issue Link of a Worktree
   tab      Work with the Tabs of a Worktree
   session  Work with a Project's Rex session
+  daemon   Follow Rex in the background for as long as it runs, as the only copy
   config   Work with the config file
   version  Show the protocol, the wt version found and whether it is supported
 
@@ -259,6 +260,24 @@ Exit codes:
   1  error
   2  usage
   6  protocol mismatch
+
+$ moira daemon
+
+Follow Rex in the background for as long as it runs, as the only copy
+
+Usage: moira daemon [OPTIONS]
+
+Options:
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
+
+Exit codes:
+  0  ok, also when another one is already running
+  1  error, also when Rex isn't running or ends
+  2  usage
+  6  protocol mismatch
+  7  a newer moira wrote the state
 
 $ moira config
 

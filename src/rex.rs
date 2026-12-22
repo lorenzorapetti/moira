@@ -3,18 +3,18 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{Error, Kind};
-use crate::process::output_within;
+use crate::process::{end_within, output_within};
+use crate::xdg;
 
 /// For both calls of `systemctl` together.
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -100,18 +100,73 @@ pub fn run_action(name: &str, args: &Value) -> Result<Vec<u8>, Unavailable> {
     run(&["do", name, "--json", "--args", &args.to_string()], None)
 }
 
+/// Hands over every event of every session, as long as Rex runs, and returns why
+/// that is over. It goes on after a line it can't read. What `rex` says on stderr
+/// goes to moira's own.
+pub fn follow(on_event: impl FnMut(Value)) -> Unavailable {
+    let mut command = match command(&["events", "--all", "--json"]) {
+        Ok(command) => command,
+        Err(unavailable) => return unavailable,
+    };
+    match stream(&mut command, on_event) {
+        Err(error) => failed("rex", &error.to_string()),
+        Ok(Some(status)) if status.code() == Some(NO_SERVER) => Unavailable::NotRunning,
+        Ok(Some(status)) if !status.success() => failed("rex", &status.to_string()),
+        Ok(_) => Unavailable::CantTell("its event stream ended".to_owned()),
+    }
+}
+
+/// Runs a program to the end of its stdout and hands over each line that is JSON.
+/// Returns None if it had to be killed after that.
+fn stream(
+    command: &mut Command,
+    mut on_event: impl FnMut(Value),
+) -> io::Result<Option<ExitStatus>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut line = Vec::new();
+    while stdout.read_until(b'\n', &mut line)? > 0 {
+        if let Ok(event) = serde_json::from_slice(&line) {
+            on_event(event);
+        }
+        line.clear();
+    }
+    end_within(REX_TIMEOUT, &mut child)
+}
+
 /// Runs a `rex` command that answers at once.
 fn call(args: &[&str]) -> Result<Vec<u8>, Unavailable> {
     run(args, Some(REX_TIMEOUT))
 }
 
-/// Runs `rex` and returns its stdout. Every call of `rex` goes through here.
+/// Runs `rex` and returns its stdout.
+fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable> {
+    let mut command = command(args)?;
+    let output = match timeout {
+        Some(timeout) => output_within(timeout, command)
+            .map_err(|error| failed("rex", &error.to_string()))?
+            .ok_or_else(|| timed_out("rex", timeout))?,
+        None => command
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| failed("rex", &error.to_string()))?,
+    };
+    if output.status.code() == Some(NO_SERVER) {
+        return Err(Unavailable::NotRunning);
+    }
+    succeeded("rex", output)
+}
+
+/// A call of `rex` that is safe to make now. Every call goes through here.
 ///
 /// With socket activation, any connection starts Rex, whatever `--autostart`
 /// says. So this first asks systemd about the service behind the socket, every
 /// time. If Rex stops between that and the call, the call starts it again.
-fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable> {
-    let runtime_dir = runtime_dir().map_err(|error| {
+fn command(args: &[&str]) -> Result<Command, Unavailable> {
+    let runtime_dir = xdg::runtime_base().map_err(|error| {
         Unavailable::CantTell(format!("can't find the runtime folder: {error}"))
     })?;
     let socket = socket(&runtime_dir)?;
@@ -132,33 +187,9 @@ fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable>
             state => return Err(Unavailable::CantTell(format!("{service} is {state}"))),
         }
     }
-
     let mut command = Command::new("rex");
     command.arg("--autostart=false").args(args);
-    let output = match timeout {
-        Some(timeout) => output_within(timeout, command)
-            .map_err(|error| failed("rex", &error.to_string()))?
-            .ok_or_else(|| timed_out("rex", timeout))?,
-        None => command
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| failed("rex", &error.to_string()))?,
-    };
-    if output.status.code() == Some(NO_SERVER) {
-        return Err(Unavailable::NotRunning);
-    }
-    succeeded("rex", output)
-}
-
-/// The user's runtime folder, found as `rex` does. systemctl needs it too.
-fn runtime_dir() -> io::Result<PathBuf> {
-    match env::var_os("XDG_RUNTIME_DIR") {
-        Some(folder) if !folder.is_empty() => Ok(folder.into()),
-        _ => {
-            let user = fs::metadata("/proc/self")?.uid();
-            Ok(PathBuf::from(format!("/run/user/{user}")))
-        }
-    }
+    Ok(command)
 }
 
 /// The socket `rex` would connect to.

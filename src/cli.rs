@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::cache::SourceKind;
 use crate::clock;
 use crate::config::Config;
+use crate::daemon::{self, AlreadyRunning};
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::links::{self, Linked, Target};
@@ -33,6 +34,18 @@ Exit codes:
   1  error
   2  usage
   6  protocol mismatch";
+
+/// How the daemon exits when a newer moira wrote the state, so that systemd can
+/// tell it from a crash and doesn't start it again.
+const STATE_TOO_NEW: u8 = 7;
+
+const DAEMON_EXIT_CODES: &str = "\
+Exit codes:
+  0  ok, also when another one is already running
+  1  error, also when Rex isn't running or ends
+  2  usage
+  6  protocol mismatch
+  7  a newer moira wrote the state";
 
 /// Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cleanup
 #[derive(Parser)]
@@ -138,6 +151,9 @@ enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    /// Follow Rex in the background for as long as it runs, as the only copy
+    #[command(after_help = DAEMON_EXIT_CODES)]
+    Daemon,
     /// Work with the config file
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
     Config {
@@ -358,10 +374,31 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Refresh { project, if_old } => {
             return refresh(&config, project.as_deref(), *if_old, cli.json);
         }
+        Command::Daemon => return Ok(run_daemon(cli.json)),
         Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn run_daemon(json: bool) -> ExitCode {
+    match daemon::run() {
+        Ok(AlreadyRunning) => {
+            if json {
+                print(&json!({ "already_running": true }));
+            } else {
+                print(&"already running");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let code = fail(&error, json);
+            if error.kind == Kind::StateTooNew {
+                return ExitCode::from(STATE_TOO_NEW);
+            }
+            code
+        }
+    }
 }
 
 /// Handles arguments clap didn't turn into a command: `--help`, or wrong usage.

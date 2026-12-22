@@ -34,6 +34,8 @@ pub enum Kind {
     StateBusy,
     /// A newer moira wrote `state.json`.
     StateTooNew,
+    /// The daemon can't use the file that keeps it the only one.
+    LockFailed,
     /// A Tracker or Forge got no token, rejected it, or doesn't let it do this.
     Auth,
     /// The Tracker or Forge doesn't have it, or doesn't show it to this token.

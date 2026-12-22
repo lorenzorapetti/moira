@@ -2,7 +2,7 @@
 
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,25 +40,36 @@ pub fn output_within(timeout: Duration, mut command: Command) -> io::Result<Opti
     let read = stdout
         .recv_timeout(left())
         .and_then(|stdout| Ok((stdout, stderr.recv_timeout(left())?)));
-    if let Ok((stdout, stderr)) = read {
-        // It normally ends right after closing its output, but it doesn't have to.
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(Some(Output {
-                    status,
-                    stdout: stdout?,
-                    stderr: stderr?,
-                }));
-            }
-            if left().is_zero() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
+    let Ok((stdout, stderr)) = read else {
+        child.kill()?;
+        child.wait()?;
+        return Ok(None);
+    };
+    let Some(status) = end_within(left(), &mut child)? else {
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status,
+        stdout: stdout?,
+        stderr: stderr?,
+    }))
+}
+
+/// Waits for a program that closed its output, or kills it and returns None at the
+/// timeout. It normally ends right after that, but it doesn't have to.
+pub fn end_within(timeout: Duration, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(1));
     }
-    child.kill()?;
-    child.wait()?;
-    Ok(None)
 }
 
 /// The thread is never joined: a program left behind by a killed one can keep

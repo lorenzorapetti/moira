@@ -1,6 +1,9 @@
 //! moira's own folders.
 
 use std::env;
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 /// The folder for what the user chose.
@@ -16,6 +19,18 @@ pub fn state_dir() -> Option<PathBuf> {
 /// The folder for what moira can read again elsewhere.
 pub fn cache_dir() -> Option<PathBuf> {
     dir("XDG_CACHE_HOME", ".cache")
+}
+
+/// The user's runtime folder, which moira shares with other programs. It is found
+/// as `rex` does.
+pub fn runtime_base() -> io::Result<PathBuf> {
+    match env::var_os("XDG_RUNTIME_DIR") {
+        Some(folder) if !folder.is_empty() => Ok(folder.into()),
+        _ => {
+            let user = fs::metadata("/proc/self")?.uid();
+            Ok(PathBuf::from(format!("/run/user/{user}")))
+        }
+    }
 }
 
 /// moira's folder below `variable`, or below `fallback` in the home folder. As
