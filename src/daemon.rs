@@ -54,7 +54,7 @@ pub fn run() -> Result<AlreadyRunning, Error> {
         waiting: VecDeque::new(),
         is_late: false,
     };
-    let mut used = Used::load();
+    let mut used = UsedWindows::load();
     let mut end = follow(&mut events, &mut watch, &mut used);
     for event in events.rest() {
         match event {
@@ -97,7 +97,7 @@ fn ignored_signals() -> Option<u64> {
 
 /// Handles the events until something fails, or returns the signal that asks the
 /// daemon to end.
-fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<i32, Error> {
+fn follow(events: &mut Events, watch: &mut Watch, used: &mut UsedWindows) -> Result<i32, Error> {
     watch.check(None)?;
     loop {
         watch.record()?;
@@ -119,24 +119,24 @@ fn follow(events: &mut Events, watch: &mut Watch, used: &mut Used) -> Result<i32
 
 /// The windows used last. They don't have to be Tabs, since one can be used before it
 /// is recorded.
-struct Used {
+struct UsedWindows {
     /// The latest first.
     windows: Vec<String>,
     /// Whether the cache doesn't have them yet.
     is_unsaved: bool,
     /// When it last tried to save them.
-    saved_at: Instant,
+    tried_at: Instant,
     /// The log already says that they can't be saved.
     is_failing: bool,
 }
 
-impl Used {
+impl UsedWindows {
     fn load() -> Self {
         Self {
             windows: cache::load_used_windows(),
             is_unsaved: false,
             // The daemon before this one can have saved them just now.
-            saved_at: Instant::now(),
+            tried_at: Instant::now(),
             is_failing: false,
         }
     }
@@ -153,7 +153,7 @@ impl Used {
 
     /// How long until the next save, or None if there is nothing to save.
     fn due_in(&self) -> Option<Duration> {
-        let left = SAVE_INTERVAL.saturating_sub(self.saved_at.elapsed());
+        let left = SAVE_INTERVAL.saturating_sub(self.tried_at.elapsed());
         self.is_unsaved.then_some(left)
     }
 
@@ -163,7 +163,7 @@ impl Used {
             return;
         }
         let saved = cache::save_used_windows(&self.windows);
-        self.saved_at = Instant::now();
+        self.tried_at = Instant::now();
         self.is_unsaved = saved.is_err();
         if let Err(message) = &saved
             && !self.is_failing

@@ -760,6 +760,8 @@ fn the_cache_of_used_tabs_is_written_at_most_once_a_second_and_ends_with_the_lat
         look();
         file.exists() && used_windows(&sandbox)[0] == "window:latest"
     });
+    // The last write can have come after the last look.
+    look();
 
     assert!(writes.len() >= 2, "{writes:?}");
     for pair in writes.windows(2) {

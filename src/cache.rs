@@ -450,11 +450,12 @@ impl NetworkFile {
             return;
         };
         let file = path.with_extension("json");
+        let failed = |error| cant_cache(&file, &error);
         let save = || {
             // Only for this moment, unlike the other lock. It ends when the file
             // is dropped or the process dies.
-            let lock = self.lock_file("write.lock").transpose()?;
-            lock.as_ref().map(File::lock).transpose()?;
+            let lock = self.lock_file("write.lock").transpose().map_err(failed)?;
+            lock.as_ref().map(File::lock).transpose().map_err(failed)?;
             let (mut standing, mut content) = self.load();
             change(&mut standing, &mut content);
             let changed = Identified {
@@ -462,10 +463,10 @@ impl NetworkFile {
                 standing,
                 content,
             };
-            try_replace(&file, &changed)
+            replace(&file, &changed)
         };
-        if let Err(error) = save() {
-            eprintln!("warning: {}", cant_cache(&file, &error));
+        if let Err(message) = save() {
+            eprintln!("warning: {message}");
         }
     }
 
