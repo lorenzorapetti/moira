@@ -204,7 +204,9 @@ fn a_missing_token_is_logged_once_and_leaves_the_cache_as_it_was() {
         let token = sandbox.dir(token);
         let secret = fs::read(&token).unwrap();
         fs::remove_file(&token).unwrap();
-        let cache = || fs::read(&sandbox.source_files(".json")[0]).unwrap();
+        // Found once: a listing can miss the file while the daemon replaces it.
+        let file = sandbox.source_files(".json").remove(0);
+        let cache = || fs::read(&file).unwrap();
         let before = cache();
         orbit.server.take_requests();
         github.server.take_requests();
