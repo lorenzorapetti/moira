@@ -10,7 +10,7 @@ use crate::graphql::{Nodes, Page, pages};
 use crate::http::{Budget, BudgetHeaders, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{Issue, State, Tracker};
+use crate::tracker::{Answers, Issue, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.
 const PAGE: usize = 250;
@@ -365,8 +365,8 @@ impl Tracker for Linear {
         Ok(reply.issue.into_issue())
     }
 
-    fn get_many(&self, keys: &[String]) -> Vec<(String, Result<Issue, Error>)> {
-        let mut found = Vec::new();
+    fn get_many(&self, keys: &[String]) -> Answers<Issue> {
+        let mut each = Vec::new();
         let mut down: Option<Error> = None;
         for keys in keys.chunks(PAGE) {
             let variables = json!({"keys": keys, "count": keys.len()});
@@ -374,7 +374,7 @@ impl Tracker for Linear {
             let reply: Result<ManyReply, Error> = down.clone().map_or_else(ask, Err);
             let issues = reply.map(|reply| reply.issues.nodes);
             down = issues.as_ref().err().cloned();
-            found.extend(keys.iter().map(|key| {
+            each.extend(keys.iter().map(|key| {
                 let issue = match &issues {
                     // Linear leaves out what it doesn't find.
                     Ok(issues) => issues
@@ -387,7 +387,7 @@ impl Tracker for Linear {
                 (key.clone(), issue)
             }));
         }
-        found
+        Answers { each, down }
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {

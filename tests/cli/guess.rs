@@ -102,7 +102,8 @@ fn guess(sandbox: &Sandbox) -> Value {
     run.json()
 }
 
-fn found(branch: &str, key: &str, title: &str, origin: &Value) -> Value {
+fn found<'a>(branch: &str, key: &str, title: impl Into<Option<&'a str>>, origin: &Value) -> Value {
+    let title: Option<&str> = title.into();
     json!({"branch": branch, "key": key, "title": title, "origin": origin})
 }
 
@@ -264,14 +265,10 @@ fn without_the_tracker_the_name_and_the_pr_still_count() {
     assert_eq!(run.code, Some(1));
     let json = run.json();
     let matches = json!([
-        found("a", "ENG-2", "", &json!({"from": "pr_title", "pr": 1})),
-        found("eng-1", "ENG-1", "", &json!({"from": "branch_name"})),
+        found("a", "ENG-2", None, &json!({"from": "pr_title", "pr": 1})),
+        found("eng-1", "ENG-1", None, &json!({"from": "branch_name"})),
     ]);
-    let mut expected = matches;
-    for found in expected.as_array_mut().unwrap() {
-        found["title"] = Value::Null;
-    }
-    assert_eq!(json["matches"], expected);
+    assert_eq!(json["matches"], matches);
     assert_eq!(json["errors"].as_array().unwrap().len(), 1);
     assert_eq!(json["errors"][0]["kind"], "auth");
     // One failure is enough to stop asking.

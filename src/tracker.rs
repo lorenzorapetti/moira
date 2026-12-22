@@ -56,7 +56,7 @@ pub trait Tracker: Send + Sync {
 
     /// Reads several Issues. Once the Tracker itself fails, it doesn't ask for
     /// the rest, which then have the same error.
-    fn get_many(&self, keys: &[String]) -> Vec<(String, Result<Issue, Error>)> {
+    fn get_many(&self, keys: &[String]) -> Answers<Issue> {
         ask_each(keys, |key| self.get(key))
     }
 
@@ -74,7 +74,7 @@ pub trait Tracker: Send + Sync {
 
     /// The same for several branches. Once the Tracker itself fails, it doesn't ask
     /// for the rest, which then have the same error.
-    fn find_by_branches(&self, branches: &[String]) -> Vec<(String, Result<Option<Issue>, Error>)> {
+    fn find_by_branches(&self, branches: &[String]) -> Answers<Option<Issue>> {
         ask_each(branches, |branch| self.find_by_branch(branch))
     }
 
@@ -94,27 +94,36 @@ pub trait Tracker: Send + Sync {
     fn facts(&self) -> Value;
 }
 
+/// What came of several questions.
+pub struct Answers<T> {
+    /// What was asked about, with its answer.
+    pub each: Vec<(String, Result<T, Error>)>,
+    /// Why the Tracker itself failed, so that there is no use in asking more.
+    pub down: Option<Error>,
+}
+
 /// Asks about each of these, some at the same time, until the Tracker itself fails.
 fn ask_each<T: Send>(
     asked: &[String],
     ask: impl Fn(&str) -> Result<T, Error> + Sync,
-) -> Vec<(String, Result<T, Error>)> {
-    let mut answers = Vec::new();
+) -> Answers<T> {
+    let mut each = Vec::new();
     let mut down: Option<Error> = None;
     for asked in asked.chunks(AT_ONCE) {
         if let Some(error) = &down {
-            answers.extend(asked.iter().map(|one| (one.clone(), Err(error.clone()))));
+            each.extend(asked.iter().map(|one| (one.clone(), Err(error.clone()))));
             continue;
         }
-        let some = parallel::map(asked, |one| (one.clone(), ask(one)));
-        down = failure_of_tracker(&some).cloned();
-        answers.extend(some);
+        each.extend(parallel::map(asked, |one| (one.clone(), ask(one))));
+        // The last few can be too few to tell, so those before them count as well.
+        let latest = each.len().saturating_sub(AT_ONCE);
+        down = failure_of_tracker(&each[latest..]).cloned();
     }
-    answers
+    Answers { each, down }
 }
 
 /// Why the Tracker failed, and not just some of these questions.
-pub fn failure_of_tracker<T>(answers: &[(String, Result<T, Error>)]) -> Option<&Error> {
+fn failure_of_tracker<T>(answers: &[(String, Result<T, Error>)]) -> Option<&Error> {
     let mut errors = answers
         .iter()
         .filter_map(|(_, answer)| answer.as_ref().err());
@@ -163,4 +172,39 @@ pub fn connect(
         TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, limit)),
         TrackerKind::Github => Box::new(github::Github::new(tracker, token, facts, limit)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks this many questions, of which those from `failing` on fail. Returns
+    /// whether the Tracker is down.
+    fn is_down(questions: usize, failing: usize) -> bool {
+        let asked: Vec<String> = (0..questions).map(|at| at.to_string()).collect();
+        let answers = ask_each(&asked, |one| {
+            match one.parse::<usize>().unwrap() < failing {
+                true => Ok(()),
+                false => Err(Error::new(Kind::Unavailable, "502")),
+            }
+        });
+        assert_eq!(answers.each.len(), questions);
+        answers.down.is_some()
+    }
+
+    #[test]
+    fn a_tracker_is_down_once_it_fails_on_many_questions_in_a_row() {
+        for (questions, failing, down) in [
+            (0, 0, false),
+            (2, 0, true),
+            (2, 1, false),
+            // One failed question is alone in the last turn.
+            (9, 8, false),
+            // It answered at first.
+            (16, 8, true),
+            (24, 8, true),
+        ] {
+            assert_eq!(is_down(questions, failing), down, "{questions}, {failing}");
+        }
+    }
 }

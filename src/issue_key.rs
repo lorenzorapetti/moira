@@ -130,6 +130,12 @@ fn ends_with_closing_word(text: &str) -> bool {
     };
     let is_between = |character: char| character.is_whitespace() || ":[(<*_".contains(character);
     let text = text.trim_end_matches(is_between);
+    // The mark of a list item, but not the dash in `fix-ENG-12`.
+    let text = match text.strip_suffix(['-', '+']) {
+        Some(before) if before.ends_with(char::is_whitespace) => before,
+        _ => text,
+    };
+    let text = text.trim_end_matches(is_between);
     let mut words = text.rsplit(|character: char| !character.is_alphanumeric());
     let word = words.next().unwrap_or_default();
     CLOSING_WORDS
@@ -137,11 +143,33 @@ fn ends_with_closing_word(text: &str) -> bool {
         .any(|closing| word.eq_ignore_ascii_case(closing))
 }
 
-/// Whether this only joins two keys, as in `Closes ENG-12, ENG-13 and ENG-14`.
+/// Whether this only joins two keys, as in `Closes ENG-12, ENG-13 and ENG-14`. They can
+/// be in a list, in links or in the URLs of the Issues.
 fn is_and(text: &str) -> bool {
-    let words = text.split(|character: char| character.is_whitespace() || character == ',');
-    let mut words = words.filter(|word| !word.is_empty());
-    !text.is_empty() && words.all(|word| word == "and" || word == "&")
+    if text.is_empty() {
+        return false;
+    }
+    // The rest of the URL the first key is in.
+    let ends_url = |character: char| character.is_whitespace() || ",)>".contains(character);
+    let text = match text.starts_with(['/', '?', '#']) {
+        true => text.trim_start_matches(|character| !ends_url(character)),
+        false => text,
+    };
+    // The start of the one the second key is in.
+    let last = text.rfind(char::is_whitespace).unwrap_or(0);
+    let text = match text[last..].rfind("://") {
+        Some(at) => text[..last + at].trim_end_matches(char::is_alphanumeric),
+        None => text,
+    };
+    // From the text of a link to its own URL.
+    if let Some(label) = text.strip_suffix("](")
+        && !label.contains(['[', ']'])
+    {
+        return true;
+    }
+    let is_between = |character: char| character.is_whitespace() || ",[]()<>*_".contains(character);
+    let mut words = text.split(is_between).filter(|word| !word.is_empty());
+    words.all(|word| ["and", "&", "-", "+"].contains(&word))
 }
 
 /// The GitHub Issue whose number comes after the `#` or the `/issues/` here. Returns
@@ -329,6 +357,33 @@ mod tests {
             ),
             ("Closes [ENG-1](https://linear.app/x/issue/ENG-1)", "ENG-1!"),
             ("Closes https://linear.app/x/issue/ENG-1/login", "ENG-1!"),
+            // Several of them, in a list or as links.
+            ("Closes **ENG-1**, **ENG-2**", "ENG-1! ENG-2!"),
+            (
+                "Closes:\n* ENG-1\n* ENG-2\n\nSee ENG-3",
+                "ENG-1! ENG-2! ENG-3",
+            ),
+            (
+                "Closes:\n- ENG-1\n- ENG-2\n\nSee ENG-3",
+                "ENG-1! ENG-2! ENG-3",
+            ),
+            (
+                "Closes [ENG-1](https://linear.app/x/issue/ENG-1), [ENG-2](https://linear.app/x/issue/ENG-2). ENG-3",
+                "ENG-1! ENG-2! ENG-3",
+            ),
+            (
+                "Closes [ENG-1: The login](https://linear.app/x/issue/ENG-1/the-login) and [ENG-2: Out](https://linear.app/x/issue/ENG-2/out), not ENG-3",
+                "ENG-1! ENG-2! ENG-3",
+            ),
+            (
+                "Closes https://linear.app/x/issue/ENG-1/login, https://linear.app/x/issue/ENG-2/logout",
+                "ENG-1! ENG-2!",
+            ),
+            ("Closes ENG-1 (part of ENG-2)", "ENG-1! ENG-2"),
+            (
+                "Closes ENG-1, see https://linear.app/x/issue/ENG-2",
+                "ENG-1! ENG-2",
+            ),
             ("Discloses ENG-1", "ENG-1"),
             ("é ENG-1 é", "ENG-1"),
         ] {
@@ -343,6 +398,10 @@ mod tests {
             ("Fix the login (#42)", "#42"),
             ("Closes #42, #43", "#42! #43!"),
             ("Fixes acme/shop#42", "#42!"),
+            (
+                "Fixes https://github.com/acme/shop/issues/42#issuecomment-1, https://github.com/acme/shop/issues/43",
+                "#42! #43!",
+            ),
             ("Fixes acme/other#42", ""),
             ("&#42; and #0 and #12a", ""),
             ("Closes https://github.com/acme/shop/issues/42", "#42!"),

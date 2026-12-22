@@ -312,6 +312,6 @@ fn fetch(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Foun
     let is_mine = |key: &String| mine.iter().any(|issue| issue.key == *key);
     let mut keys = wanted.keys.clone();
     keys.retain(|key| !is_mine(key));
-    let others = tracker.get_many(&keys);
+    let others = tracker.get_many(&keys).each;
     Ok(Found { mine, others })
 }

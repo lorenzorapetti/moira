@@ -18,7 +18,7 @@ use crate::issue_key::{KeyFormat, Place};
 use crate::links;
 use crate::project;
 use crate::state::Store;
-use crate::tracker::{self, Issue, Tracker};
+use crate::tracker::{self, Answers, Issue, Tracker};
 use crate::wt::Wt;
 
 /// How long the Tracker, and then the Forge, may be asked.
@@ -202,9 +202,9 @@ impl Search<'_> {
         self.errors.extend(errors);
         let candidates = prs
             .into_iter()
-            .map(|found| {
-                let candidates = self.candidates_of_pr(&forge, &found);
-                (found.branch, candidates)
+            .map(|pr| {
+                let candidates = self.candidates_of_pr(&forge, &pr);
+                (pr.branch, candidates)
             })
             .collect();
         self.choose(candidates);
@@ -212,8 +212,8 @@ impl Search<'_> {
 
     /// The keys in the title and then in the body, each time those first that the PR
     /// closes.
-    fn candidates_of_pr(&self, forge: &ForgeOf, found: &Found) -> VecDeque<Candidates> {
-        let Found { pr, body, .. } = found;
+    fn candidates_of_pr(&self, forge: &ForgeOf, pr: &BranchPr) -> VecDeque<Candidates> {
+        let BranchPr { pr, body, .. } = pr;
         // Only GitHub has numbers, whose scope is one repository. The PRs can be in
         // another one.
         let scope = self.source.scope.first();
@@ -350,17 +350,7 @@ impl<'a> Issues<'a> {
         if keys.is_empty() {
             return;
         }
-        let Some(tracker) = self.connect() else {
-            return;
-        };
-        let issues = tracker.get_many(&keys);
-        let down = tracker::failure_of_tracker(&issues).cloned();
-        let errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
-        let errors: Vec<Error> = errors
-            .filter(|error| error.kind != Kind::NotFound)
-            .cloned()
-            .collect();
-        self.failed(errors, down);
+        let issues = self.ask(|tracker| tracker.get_many(&keys));
         self.read.extend(issues);
     }
 
@@ -379,30 +369,34 @@ impl<'a> Issues<'a> {
         if branches.is_empty() {
             return Vec::new();
         }
-        let Some(tracker) = self.connect() else {
-            return Vec::new();
-        };
-        let issues = tracker.find_by_branches(branches);
-        let down = tracker::failure_of_tracker(&issues).cloned();
-        let errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
-        self.failed(errors.cloned().collect(), down);
-        let issues = issues.into_iter();
+        let issues = self.ask(|tracker| tracker.find_by_branches(branches));
         issues
+            .into_iter()
             .filter_map(|(branch, issue)| Some((branch, issue.ok()??)))
             .collect()
     }
 
-    /// Keeps what went wrong, and why there is no use in asking again, if so.
-    fn failed(&mut self, errors: Vec<Error>, down: Option<Error>) {
-        for error in &errors {
-            let file = TrackerFile::of(&self.source);
+    /// Asks the Tracker, unless there is no use in it. Keeps what went wrong, and
+    /// whether to ask again.
+    fn ask<T>(
+        &mut self,
+        question: impl FnOnce(&dyn Tracker) -> Answers<T>,
+    ) -> Vec<(String, Result<T, Error>)> {
+        let Some(tracker) = self.connect() else {
+            return Vec::new();
+        };
+        let Answers { each, down } = question(tracker);
+        let file = TrackerFile::of(&self.source);
+        let errors = each.iter().filter_map(|(_, answer)| answer.as_ref().err());
+        for error in errors.filter(|error| error.kind != Kind::NotFound) {
             file.source_file().record_rate_limit(error);
+            self.errors.push(error.clone());
         }
-        self.errors.extend(errors);
         if let Some(error) = down {
             self.disconnect();
             self.tracker = Some(Err(error));
         }
+        each
     }
 }
 
@@ -414,7 +408,7 @@ fn limit() -> Limit {
 }
 
 /// The PR of a branch.
-struct Found {
+struct BranchPr {
     branch: String,
     pr: PullRequest,
     /// Empty if it couldn't be read.
@@ -422,7 +416,7 @@ struct Found {
 }
 
 /// The PRs of these branches, and what went wrong.
-fn read_prs(forge: &ForgeOf, path: &str, branches: &[String]) -> (Vec<Found>, Vec<Error>) {
+fn read_prs(forge: &ForgeOf, path: &str, branches: &[String]) -> (Vec<BranchPr>, Vec<Error>) {
     let file = ForgeFile::of(forge);
     let refusal = file.load().standing.refusal("GitHub", clock::now());
     let connect = || Github::connect(forge.host, forge.access, limit());
@@ -447,7 +441,7 @@ fn read_prs(forge: &ForgeOf, path: &str, branches: &[String]) -> (Vec<Found>, Ve
     for error in &errors {
         file.source_file().record_rate_limit(error);
     }
-    let prs = prs.into_iter().map(|(branch, pr)| Found {
+    let prs = prs.into_iter().map(|(branch, pr)| BranchPr {
         body: bodies.get(&pr.number).cloned().unwrap_or_default(),
         branch,
         pr,
