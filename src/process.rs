@@ -1,0 +1,75 @@
+//! Running git and `wt`.
+
+use std::io::{self, Read};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The variables git sets for its hooks and aliases. They would make git and
+/// `wt` look at that repo and not at the folder they are asked about.
+const GIT_VARIABLES: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// A program that works on the repo at `folder`. Both git and `wt` take `-C`.
+pub fn in_repo(program: &str, folder: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.arg("-C").arg(folder);
+    for variable in GIT_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// Runs a program to its end, or kills it and returns None at the timeout.
+pub fn output_within(timeout: Duration, mut command: Command) -> io::Result<Option<Output>> {
+    let deadline = Instant::now() + timeout;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = read_in_background(child.stdout.take().expect("stdout is piped"));
+    let stderr = read_in_background(child.stderr.take().expect("stderr is piped"));
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let read = stdout
+        .recv_timeout(left())
+        .and_then(|stdout| Ok((stdout, stderr.recv_timeout(left())?)));
+    if let Ok((stdout, stderr)) = read {
+        // It normally ends right after closing its output, but it doesn't have to.
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Some(Output {
+                    status,
+                    stdout: stdout?,
+                    stderr: stderr?,
+                }));
+            }
+            if left().is_zero() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    child.kill()?;
+    child.wait()?;
+    Ok(None)
+}
+
+/// The thread is never joined: a program left behind by a killed one can keep
+/// the pipe open.
+fn read_in_background(mut pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+        // Nobody listens any more after a timeout.
+        let _ = sender.send(result);
+    });
+    receiver
+}

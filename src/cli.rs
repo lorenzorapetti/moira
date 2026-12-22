@@ -4,11 +4,13 @@ use std::fmt::Display;
 use std::io::{self, Write};
 use std::process::{self, ExitCode};
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
 use crate::error::{Error, Kind};
+use crate::list;
 use crate::wt::Wt;
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -34,6 +36,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List every Project with its Worktrees
+    #[command(after_help = EXIT_CODES)]
+    List {
+        /// List only this Project, given by name or path
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+    },
     /// Show the protocol, the wt version found and whether it is supported
     #[command(after_help = EXIT_CODES)]
     Version,
@@ -45,6 +54,7 @@ pub fn run() -> ExitCode {
         Err(error) => return reject(&error),
     };
     let result = match cli.command {
+        Command::List { project } => list(project.as_deref(), cli.json),
         Command::Version => version(cli.json),
     };
     match result {
@@ -87,6 +97,43 @@ fn print(line: &dyn Display) {
         let _ = writeln!(io::stderr(), "error: can't write to stdout: {error}");
         process::exit(1);
     }
+}
+
+fn list(project: Option<&str>, json: bool) -> Result<(), Error> {
+    let projects = list::list(project)?;
+    if json {
+        print(&json!({ "projects": projects }));
+        return Ok(());
+    }
+    if projects.is_empty() {
+        print(&"No Projects yet. Run moira inside a git repo to add it.");
+    }
+    for project in projects {
+        let mut line = vec![project.name.as_str()];
+        line.extend(project.listing.branch.as_deref());
+        line.push(&project.path);
+        if project.missing {
+            line.push("missing");
+        }
+        let old = if project.old { "  old" } else { "" };
+        print(&format_args!("{}{old}", line.join("  ")));
+        for worktree in &project.listing.worktrees {
+            print(&format_args!(
+                "  {}  {}{old}",
+                worktree.branch, worktree.path
+            ));
+        }
+        for worktree in &project.listing.unmanaged {
+            print(&format_args!(
+                "  (detached)  {}  unmanaged{old}",
+                worktree.path
+            ));
+        }
+        if let Some(error) = &project.error {
+            eprintln!("warning: {}: {}", project.name, error.message);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]

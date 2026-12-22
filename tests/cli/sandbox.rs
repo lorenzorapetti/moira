@@ -10,6 +10,7 @@ pub struct Sandbox {
     root: TempDir,
     path: String,
     stub_wt_version: Option<String>,
+    stub_wt_list: Option<String>,
 }
 
 impl Sandbox {
@@ -35,17 +36,28 @@ impl Sandbox {
             root,
             path,
             stub_wt_version: None,
+            stub_wt_list: None,
         }
     }
 
     /// A sandbox whose `wt` only answers `--version`, with this version.
     pub fn with_stub_wt(version: &str) -> Self {
-        let real = std::env::var("PATH").expect("PATH is set");
+        let mut sandbox = Self::with_path(std::env::var("PATH").expect("PATH is set"));
+        sandbox.stub_wt(version);
+        sandbox
+    }
+
+    /// From now on, `wt` is the stub with this version.
+    pub fn stub_wt(&mut self, version: &str) {
         let stubs = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs");
-        Self {
-            stub_wt_version: Some(version.to_owned()),
-            ..Self::with_path(format!("{stubs}:{real}"))
-        }
+        self.path = format!("{stubs}:{}", self.path);
+        self.stub_wt_version = Some(version.to_owned());
+    }
+
+    /// From now on, `wt` is a supported one whose `list` runs this shell script.
+    pub fn stub_wt_list(&mut self, script: &str) {
+        self.stub_wt("0.84.0");
+        self.stub_wt_list = Some(script.to_owned());
     }
 
     /// A sandbox with nothing on PATH.
@@ -57,7 +69,7 @@ impl Sandbox {
         self.root.path()
     }
 
-    fn dir(&self, name: &str) -> PathBuf {
+    pub fn dir(&self, name: &str) -> PathBuf {
         self.root().join(name)
     }
 
@@ -77,16 +89,67 @@ impl Sandbox {
         if let Some(version) = &self.stub_wt_version {
             command.env("STUB_WT_VERSION", version);
         }
+        if let Some(script) = &self.stub_wt_list {
+            command.env("STUB_WT_LIST", script);
+        }
         command
     }
 
+    /// Runs moira in the home folder, which is outside any repo.
     pub fn moira(&self, args: &[&str]) -> Run {
+        self.moira_in("home", args)
+    }
+
+    /// Runs moira in this folder of the sandbox.
+    pub fn moira_in(&self, folder: &str, args: &[&str]) -> Run {
         let output = self
             .command(env!("CARGO_BIN_EXE_moira"))
+            .current_dir(self.dir(folder))
             .args(args)
             .output()
             .expect("run moira");
         Run::from(output)
+    }
+
+    /// Runs a program that has to succeed in this folder of the sandbox.
+    pub fn run_in(&self, folder: &str, program: &str, args: &[&str]) {
+        let output = self
+            .command(program)
+            .current_dir(self.dir(folder))
+            .args(args)
+            .output()
+            .expect("run the program");
+        assert!(
+            output.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Makes a repo with one commit on `main` in this folder of the sandbox.
+    pub fn repo(&self, folder: &str) {
+        std::fs::create_dir_all(self.dir(folder)).expect("create the repo's folder");
+        self.run_in(folder, "git", &["init", "--quiet", "--initial-branch=main"]);
+        self.run_in(folder, "git", &["config", "user.name", "Test"]);
+        self.run_in(folder, "git", &["config", "user.email", "test@example.com"]);
+        self.run_in(
+            folder,
+            "git",
+            &["commit", "--quiet", "--allow-empty", "--message=First"],
+        );
+    }
+
+    /// Makes a Worktree with a new branch the way a user does, with `wt`.
+    pub fn worktree(&self, repo: &str, branch: &str) {
+        self.run_in(repo, "wt", &["switch", "--create", branch, "--no-cd"]);
+    }
+
+    /// The absolute path of a file or folder of the sandbox, as text.
+    pub fn path(&self, name: &str) -> String {
+        self.dir(name)
+            .into_os_string()
+            .into_string()
+            .expect("the sandbox's path is UTF-8")
     }
 }
 

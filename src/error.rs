@@ -10,10 +10,20 @@ pub enum Kind {
     Usage,
     /// `wt` is missing, failed, or answered something moira can't read.
     WtFailed,
+    /// The command needs a Project and there is none.
+    NotAProject,
+    /// Several Projects have the name.
+    AmbiguousProject,
+    /// `state.json` can't be read or written.
+    StateFailed,
+    /// Another process kept the state locked.
+    StateBusy,
+    /// A newer moira wrote `state.json`.
+    StateTooNew,
 }
 
 /// Serializes to the `{"kind", "message"}` of the JSON contract.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub kind: Kind,
     pub message: String,
@@ -30,7 +40,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             Kind::Usage => 2,
-            Kind::WtFailed => 1,
+            _ => 1,
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Runs the real `moira` binary in a sandbox, with the real `wt` and git.
 
 mod contract;
+mod list;
 mod sandbox;
+mod state;
 mod version;

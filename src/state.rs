@@ -1,0 +1,183 @@
+//! The state store: the facts no other tool knows (ADR 0001).
+
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::error::{Error, Kind};
+use crate::xdg;
+
+const VERSION: u64 = 1;
+/// How long a writer waits for the lock, and how often it tries.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
+
+/// What `state.json` holds. A field it doesn't know makes the file unreadable,
+/// because the next write would lose it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    version: u64,
+    /// By the path of the Project's main worktree.
+    pub projects: BTreeMap<String, Project>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    /// By branch, which can outlive its Worktree.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    worktrees: BTreeMap<String, WorktreeRecords>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeRecords {
+    /// The key of the Issue in the stored Issue Link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issue: Option<String>,
+    /// The Rex window IDs of its Tabs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tabs: Vec<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            projects: BTreeMap::new(),
+        }
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn open() -> Result<Self, Error> {
+        let dir = xdg::state_dir().ok_or_else(|| {
+            Error::new(
+                Kind::StateFailed,
+                "can't tell where the state is: HOME isn't set",
+            )
+        })?;
+        Ok(Self { dir })
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+
+    /// Takes no lock: writers replace the file in one step.
+    pub fn read(&self) -> Result<State, Error> {
+        let file = self.file();
+        let bytes = match fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(State::default()),
+            Err(error) => return Err(self.failed("read", &error)),
+        };
+        self.parse(&bytes)
+    }
+
+    fn parse(&self, bytes: &[u8]) -> Result<State, Error> {
+        let unreadable = |error| self.failed("read", &error);
+        // The version comes first: a newer file can have any other shape.
+        let json: Value = serde_json::from_slice(bytes).map_err(unreadable)?;
+        match json.get("version").and_then(Value::as_u64) {
+            Some(VERSION) => serde_json::from_value(json).map_err(unreadable),
+            Some(newer) if newer > VERSION => Err(self.too_new(newer)),
+            _ => Err(self.failed("read", &"it has no valid version")),
+        }
+    }
+
+    /// Applies one change to the newest state and returns the result. The
+    /// change must be quick, since other processes wait for the lock: no calls
+    /// to `wt`, Rex or the network.
+    pub fn update(&self, change: impl FnOnce(&mut State)) -> Result<State, Error> {
+        let _lock = self.lock()?;
+        let old = self.read()?;
+        let mut new = old.clone();
+        change(&mut new);
+        if new != old {
+            self.write(&new)
+                .map_err(|error| self.failed("write", &error))?;
+        }
+        Ok(new)
+    }
+
+    /// Locks a file of its own, because a write replaces `state.json`. The
+    /// lock ends when the returned file is dropped or the process dies.
+    fn lock(&self) -> Result<File, Error> {
+        fs::create_dir_all(&self.dir).map_err(|error| self.failed("write", &error))?;
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.dir.join("state.lock"))
+            .map_err(|error| self.failed("lock", &error))?;
+        let start = Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::Error(error)) => return Err(self.failed("lock", &error)),
+                Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_TIMEOUT => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(self.busy()),
+            }
+        }
+    }
+
+    /// Needs the lock, which also makes the temporary file's name safe.
+    fn write(&self, state: &State) -> io::Result<()> {
+        let temporary = self.dir.join("state.json.tmp");
+        let mut json = serde_json::to_vec_pretty(state)?;
+        json.push(b'\n');
+        let mut file = File::create(&temporary)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        fs::rename(temporary, self.file())
+    }
+
+    fn busy(&self) -> Error {
+        Error::new(
+            Kind::StateBusy,
+            format!(
+                "another moira kept {} locked for {} s, try again",
+                self.file().display(),
+                LOCK_TIMEOUT.as_secs()
+            ),
+        )
+    }
+
+    fn too_new(&self, version: u64) -> Error {
+        let file = self.file();
+        let file = file.display();
+        Error::new(
+            Kind::StateTooNew,
+            format!(
+                "{file} has version {version}, from a newer moira, and this one reads version \
+                 {VERSION}. Upgrade moira, or restore {file}.v{VERSION}.bak, which loses every \
+                 change made since the upgrade"
+            ),
+        )
+    }
+
+    fn failed(&self, action: &str, reason: &dyn Display) -> Error {
+        let file = self.file();
+        Error::new(
+            Kind::StateFailed,
+            format!("can't {action} {}: {reason}", file.display()),
+        )
+    }
+}

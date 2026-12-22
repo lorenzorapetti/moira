@@ -9,11 +9,28 @@ Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cl
 Usage: moira [OPTIONS] <COMMAND>
 
 Commands:
+  list     List every Project with its Worktrees
   version  Show the protocol, the wt version found and whether it is supported
 
 Options:
       --json  Print JSON on stdout, errors included
   -h, --help  Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira list
+
+List every Project with its Worktrees
+
+Usage: moira list [OPTIONS]
+
+Options:
+      --project <PROJECT>  List only this Project, given by name or path
+      --json               Print JSON on stdout, errors included
+  -h, --help               Print help
 
 Exit codes:
   0  ok
