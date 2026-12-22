@@ -304,7 +304,7 @@ fn tracker_rows<'a>(
             let fetched = source.project(path, tracker.scope);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        let id = SourceId::tracker(name, config.accounts[*name].kind);
+        let id = SourceId::tracker(name, config.accounts[*name].kind());
         source_row(config, id, &source.standing, fetched)
     })
 }

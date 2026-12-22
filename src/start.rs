@@ -491,7 +491,7 @@ fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
         waits: true,
     };
     let cached = file.load();
-    let service = source.account.kind.name();
+    let service = source.account.kind().name();
     if let Some(error) = cached.standing.refusal(service, clock::now()) {
         // As with the Tracker's own answer, only a short wait is worth it.
         match error.retry_after {

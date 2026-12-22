@@ -151,7 +151,7 @@ fn fetch(config: &Config, project: &str, key: &str) -> Result<(Box<dyn Tracker>,
     let source = config.tracker(project).expect("a key is of a Tracker");
     let file = TrackerFile::of(&source);
     let cached = file.load();
-    let service = source.account.kind.name();
+    let service = source.account.kind().name();
     if let Some(error) = cached.standing.refusal(service, clock::now()) {
         return Err(error);
     }

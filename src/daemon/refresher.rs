@@ -28,6 +28,7 @@ impl Refresher {
             started: clock::now(),
             rests: Vec::new(),
             logged: BTreeMap::new(),
+            missing_files: Vec::new(),
         };
         thread::spawn(move || run(&is_app_connected, memory));
         Self(sender)
@@ -72,6 +73,8 @@ struct Memory {
     rests: Vec<Rest>,
     /// The last failure in the log by source, or by None for one of them all.
     logged: BTreeMap<Option<SourceId>, String>,
+    /// The missing files of the config that are in the log.
+    missing_files: Vec<String>,
 }
 
 /// A source to leave alone for a while.
@@ -91,6 +94,12 @@ impl Memory {
     fn try_refresh_old(&mut self) -> Result<(), Error> {
         // Read each time, because the user can change it. The tokens can change too.
         let config = Config::load_quietly()?;
+        for missing in &config.missing_files {
+            if !self.missing_files.contains(missing) {
+                eprintln!("warning: {missing}");
+            }
+        }
+        self.missing_files.clone_from(&config.missing_files);
         let Some(max_age) = config.refresh.max_age_unseen() else {
             return Ok(());
         };

@@ -178,7 +178,7 @@ fn refresh_tracker(
     projects: &[(&str, TrackerOf)],
 ) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
-    let id = SourceId::tracker(source.name, source.account.kind);
+    let id = SourceId::tracker(source.name, source.account.kind());
     let report = |error, warnings| Refreshed {
         source: id.clone(),
         error,

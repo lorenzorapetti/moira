@@ -9,6 +9,7 @@ mod forge;
 mod github;
 mod hand_off;
 mod http;
+mod include;
 mod linear;
 mod links;
 mod list;

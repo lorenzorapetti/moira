@@ -181,6 +181,37 @@ start_on_open = false       # only `moira start` Starts an Issue
 
 `moira open --no-start` leaves the Issue alone once.
 
+## Splitting the config
+
+`include` lets you publish `config.toml`, say in your dotfiles, and keep accounts, clients' repositories and local paths in a file that stays private:
+
+```toml
+# ~/.config/moira/config.toml, public. TOML wants include before the first table.
+include = ["private.toml"]
+
+[refresh]
+interval = "5m"
+```
+
+```toml
+# ~/.config/moira/private.toml, kept out of the public repo
+[tracker.work]
+kind = "linear"
+token_file = "/run/secrets/linear_api_key"
+
+[project."/path/to/repo"]
+account = "work"
+scope = ["ENG"]
+```
+
+- **Paths** are absolute, start with `~/`, or are relative to the folder of `config.toml`. If that is a link, it is the link's folder that counts.
+- **Any table** can be in any of the files, and one table can be spread over several. If two files set the same key, the included one wins over `config.toml`, and the last in the array wins over the others. A list such as `scope` is replaced as a whole.
+- **`[[state_category]]`** can only be in one file, because its order has a meaning.
+- **A missing file** is only a warning. A Project whose account is in it has no Issues until the file is there.
+- An included file can't include others.
+
+`moira config check <file>` checks a config with the files it includes. If one of those is missing, it warns, and accepts what that file could define.
+
 ## Automatic refreshes
 
 After it has answered, `moira list` starts a refresh in the background of what was fetched over 60 s ago. While a Rex app is connected, `moira daemon` also refreshes what is over 5 min old, or over the interval if that is longer. To change that:

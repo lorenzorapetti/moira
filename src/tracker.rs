@@ -127,7 +127,7 @@ pub fn connect(
         .account
         .token()
         .map_err(|reason| Error::new(Kind::Auth, reason))?;
-    Ok(match tracker.account.kind {
+    Ok(match tracker.account.kind() {
         TrackerKind::Orbit => Box::new(orbit::Orbit::new(tracker, token, facts, limit)),
         TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, limit)),
         TrackerKind::Github => Box::new(github::Github::new(tracker, token, facts, limit)?),

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::config::Problem;
+
 /// The actions of a screen, each with its built-in keys.
 type Actions = &'static [(&'static str, &'static [&'static str])];
 
@@ -93,20 +95,20 @@ pub struct Key(String);
 
 impl Keys {
     /// Refuses unknown screens and actions, and a key with two actions.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), Problem> {
         for (screen, keys) in &self.0 {
             if !SCREENS.iter().any(|(name, _)| name == screen) {
                 let screens = SCREENS.map(|(name, _)| name).join(", ");
-                return Err(format!(
-                    "[keys.{screen}]: unknown screen, use one of {screens}"
-                ));
+                let problem = format!("[keys.{screen}]: unknown screen, use one of {screens}");
+                return Err(Problem::of(&[screen], problem));
             }
             let actions: Vec<_> = actions(screen).map(|(action, _)| action).collect();
             if let Some(unknown) = keys.keys().find(|key| !actions.contains(&key.as_str())) {
-                return Err(format!(
+                let problem = format!(
                     "[keys.{screen}]: unknown action {unknown}, use one of {}",
                     actions.join(", ")
-                ));
+                );
+                return Err(Problem::of(&[unknown], problem).below(&[screen]));
             }
         }
         for (screen, _) in SCREENS {
@@ -114,16 +116,26 @@ impl Keys {
             for (action, keys) in self.on(screen) {
                 for key in keys {
                     if let Some((_, other)) = seen.iter().find(|(other, _)| *other == key) {
-                        return Err(format!(
+                        let problem = format!(
                             "[keys.{screen}]: {:?} is the key of both {other} and {action}",
                             key.0
-                        ));
+                        );
+                        let places = [other, action].map(|action| self.place(screen, action));
+                        return Err(Problem::at(places, problem));
                     }
                     seen.push((key, action));
                 }
             }
         }
         Ok(())
+    }
+
+    /// Where the user chose the key of an action on a screen, if they did.
+    fn place(&self, screen: &str, action: &str) -> Vec<String> {
+        let own = self.0.get(screen);
+        let is_own = own.is_some_and(|own| own.contains_key(action));
+        let table = if is_own { screen } else { COMMON };
+        vec![table.to_owned(), action.to_owned()]
     }
 
     /// The keys of each action on a screen: the screen's own, else the common

@@ -345,3 +345,32 @@ fn a_config_with_a_mistake_is_logged_once_and_read_again() {
     let log = end_after_a_while(daemon, events).stderr;
     assert_eq!(log.matches("config.toml").count(), 1, "{log}");
 }
+
+#[test]
+fn a_missing_included_file_is_logged_once_and_read_when_it_is_there() {
+    let orbit = Orbit::start();
+    let (sandbox, mut events) = sandbox(&orbit);
+    let file = sandbox.dir("config/moira/config.toml");
+    let private = sandbox.dir("config/moira/private.toml");
+    // All the accounts and Projects are in the missing file.
+    fs::rename(&file, &private).unwrap();
+    let hidden = sandbox.dir("config/moira/hidden.toml");
+    fs::rename(&private, &hidden).unwrap();
+    fs::write(&file, "include = [\"private.toml\"]\n").unwrap();
+    let daemon = Daemon::start(&sandbox);
+    for app in ["client:1", "client:2"] {
+        join(&mut events, app, "app");
+        thread::sleep(A_WHILE);
+    }
+
+    fs::rename(&hidden, &private).unwrap();
+    join(&mut events, "client:3", "app");
+    wait_for_refresh(&sandbox, &orbit);
+
+    let log = end_after_a_while(daemon, events).stderr;
+    assert_eq!(
+        log.matches("private.toml doesn't exist").count(),
+        1,
+        "{log}"
+    );
+}

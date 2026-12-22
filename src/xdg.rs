@@ -39,11 +39,16 @@ pub fn runtime_base() -> io::Result<PathBuf> {
 /// moira's folder below `variable`, or below `fallback` in the home folder. As
 /// the XDG spec asks, a relative path counts as unset.
 fn dir(variable: &str, fallback: &str) -> Option<PathBuf> {
-    let absolute = |name| {
-        env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let base = absolute(variable).or_else(|| Some(absolute("HOME")?.join(fallback)))?;
+    let base = absolute(variable).or_else(|| Some(home()?.join(fallback)))?;
     Some(base.join("moira"))
+}
+
+/// The user's home folder.
+pub fn home() -> Option<PathBuf> {
+    absolute("HOME")
+}
+
+fn absolute(variable: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(env::var_os(variable)?);
+    path.is_absolute().then_some(path)
 }
