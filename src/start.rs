@@ -454,7 +454,7 @@ impl Serialize for Write {
 /// `moira start`: Starts an Issue without a Worktree. It never writes the state,
 /// so it doesn't add the Project moira runs in either.
 pub fn start(config: &Config, project: Option<&str>, key: &str) -> Result<Report, Error> {
-    let state = project::read(config, &Store::open()?)?;
+    let state = project::load(config, &Store::open()?)?;
     let project = project::find_for(config, &state, project, key)?;
     let key = links::parse_key(config, &project, key)?;
     let writes = run(config, &project, &key);

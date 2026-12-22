@@ -42,6 +42,7 @@ pub fn record_tab(
         branch: branch.to_owned(),
         window: window.to_owned(),
         can_move: true,
+        is_new_project: false,
     };
     if !add_tab(&store, &state, &tab)? {
         return Err(unknown("window", window));
@@ -62,6 +63,8 @@ pub struct NewTab {
     pub window: String,
     /// Whether it leaves the Worktree it is already a Tab of. If not, it stays there.
     pub can_move: bool,
+    /// Whether only the config names its Project so far, so that it gets registered.
+    pub is_new_project: bool,
 }
 
 /// Records a Tab in the `store`, which held `state` just now, and drops the closed
@@ -73,11 +76,13 @@ pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error
         branch,
         window,
         can_move,
+        is_new_project,
     } = tab;
-    let Some(records) = state.projects.get(project) else {
+    let records = state.projects.get(project);
+    if records.is_none() && !is_new_project {
         return Ok(false);
-    };
-    let recorded = records.tabs(branch);
+    }
+    let recorded = records.map_or(&[][..], |records| records.tabs(branch));
     // Not another Tab, so the closed ones stay too.
     if recorded.iter().any(|tab| tab == window) {
         return Ok(true);
@@ -96,7 +101,8 @@ pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error
         .collect();
     let state = store.update(|state| {
         // Another process can have changed any of it since the check.
-        if !state.projects.contains_key(project) || (!can_move && state.has_tab(window)) {
+        let is_known = *is_new_project || state.projects.contains_key(project);
+        if !is_known || (!can_move && state.has_tab(window)) {
             return;
         }
         state.drop_tab(window);

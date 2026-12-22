@@ -16,6 +16,7 @@ use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::cache;
+use crate::config::Config;
 use crate::daemon::refresher::Refresher;
 use crate::error::{Error, Kind};
 use crate::lock;
@@ -283,7 +284,13 @@ impl Watch {
         let state = self.store.read()?;
         // A Tab stays with its Worktree, wherever its panes are now.
         windows.retain(|window| !state.has_tab(&window.id));
-        let new = parallel::map(&windows, |window| new_tab(&state, window));
+        // Read each time, because the user can change it. A broken one names no
+        // Projects, and every other command says what is wrong with it.
+        let known = match Config::load_quietly() {
+            Ok(config) => project::load_quietly(&config, &self.store)?,
+            Err(_) => state.clone(),
+        };
+        let new = parallel::map(&windows, |window| new_tab(&state, &known, window));
         self.waiting.extend(new.into_iter().flatten());
         Ok(())
     }
@@ -314,9 +321,9 @@ impl Watch {
     }
 }
 
-/// The window as a Tab of the Worktree it has a pane in, if that is of a Project in the
-/// state. If there are several, the first one counts.
-fn new_tab(state: &State, window: &Window) -> Option<NewTab> {
+/// The window as a Tab of the Worktree it has a pane in, if that is of a `known` Project:
+/// one in the `state` or the config. If there are several, the first one counts.
+fn new_tab(state: &State, known: &State, window: &Window) -> Option<NewTab> {
     // A deleted folder is in no Worktree any more.
     let folders = window.folders.iter().filter(|folder| folder.is_dir());
     let mut worktrees = folders.filter_map(|folder| {
@@ -326,8 +333,9 @@ fn new_tab(state: &State, window: &Window) -> Option<NewTab> {
             None
         })
     });
-    let (project, branch) = worktrees.find(|(project, _)| state.projects.contains_key(project))?;
+    let (project, branch) = worktrees.find(|(project, _)| known.projects.contains_key(project))?;
     Some(NewTab {
+        is_new_project: !state.projects.contains_key(&project),
         project,
         branch,
         window: window.id.clone(),

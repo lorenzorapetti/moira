@@ -97,7 +97,10 @@ pub fn refresh(
     trigger: Trigger,
 ) -> Result<Vec<Refreshed>, Error> {
     let store = Store::open()?;
-    let state = project::read(config, &store)?;
+    let state = match trigger {
+        Trigger::Typed { .. } => project::load(config, &store)?,
+        Trigger::Automatic { .. } => project::load_quietly(config, &store)?,
+    };
     let paths = project::select(config, &state, project)?;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
     for (path, tracker) in tracker::of_projects(config, &paths) {
@@ -141,7 +144,7 @@ fn read_wanted<'a>(
     context: &Context,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
-    let state = project::read(context.config, context.store)?;
+    let state = project::load_quietly(context.config, context.store)?;
     let known: Vec<_> = projects
         .iter()
         .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))

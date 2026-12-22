@@ -9,7 +9,7 @@ Which Tab was used last is the exception: no other tool knows it, but it is in t
 - **Record every Worktree, adopting outside ones** (what rex-workspaces does): it would duplicate worktrunk's list and drift from it whenever a worktree is created or removed without moira.
 - **Record the Rex server's `instance_id` with each Tab** (also rex-workspaces): Rex keeps sessions and window IDs across server restarts, so this would make every Tab look stale after a restart. A Tab is recorded by its window ID, and moira asks Rex whether it still exists and which session it is in.
 - **Record the session with each Tab**: a tab can be moved to another session and keeps its window ID, so the stored session could only go stale.
-- **Find a Project's session by its label**: users and agents rename sessions, and two Projects can have the same name. moira stores the session's ID instead. The user chooses it, unless exactly one session has all its panes in the Project's main worktree or its Worktrees: then moira links that one. Panes move too, so moira looks at them only while the Project has no living session, and never replaces one that is.
+- **Find a Project's session by its label**: users and agents rename sessions, and two Projects can have the same name. moira stores the session's ID instead. The user chooses it, unless exactly one session has all its panes in the Project's repo, detached worktrees included, and no other Project uses it: then moira links that one. Panes move too, so moira looks at them only while the Project has no living session, and never replaces one that is.
 
 ## Consequences
 

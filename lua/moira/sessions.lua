@@ -21,8 +21,9 @@ end
 
 -- Records a session for a Project, given as { name, path }, that has none.
 -- `options.choice` is its ID or `new`. Without it, moira takes the only session with
--- all its panes in the Project, or else the palette asks. A new one gets `options.windows`, if any. Returns the Project's session, or nil if the
--- user cancelled.
+-- all its panes in the Project, or else the palette asks. A new one gets
+-- `options.windows`, if any. Returns the Project's session, or nil if the user
+-- cancelled.
 function M.settle(project, options)
   local choice = options.choice
   if choice == nil then
@@ -54,7 +55,7 @@ function M.settle(project, options)
 end
 
 -- Shows the session of a Project, given as `moira list` has it. If it has none
--- that is living, the palette asks for one. Returns its ID, or nil if the user
+-- that is living, it gets one as `settle` says. Returns its ID, or nil if the user
 -- cancelled.
 function M.show(ctx, project)
   local session_id = project.session_id

@@ -2,6 +2,7 @@
 //! of a Project by the folders of its panes.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use serde_json::{Value, json};
 
@@ -82,6 +83,25 @@ fn a_refresh_knows_a_project_nothing_registered_yet() {
 
     assert_refreshed(&refresh(&sandbox), "orbit", &[]);
     assert!(!sandbox.dir("state/moira/state.json").exists());
+}
+
+/// The settings are under the path in the config, so the Project doesn't get them.
+#[test]
+fn start_and_refresh_warn_of_a_path_git_spells_differently() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    symlink(sandbox.dir("home/moira"), sandbox.dir("home/link")).unwrap();
+    name_projects(&sandbox, &["home/link"]);
+    let warning = format!(
+        "warning: the config names {}, which git calls {}: use that\n",
+        sandbox.path("home/link"),
+        sandbox.path("home/moira")
+    );
+
+    for args in [&["refresh"][..], &["start", "MOIRA-9"]] {
+        let run = sandbox.moira(args);
+        assert!(run.stderr.starts_with(&warning), "{run:?}");
+    }
 }
 
 #[test]
@@ -205,6 +225,49 @@ fn a_session_with_a_pane_in_an_unknown_folder_is_only_likely() {
 
     rex_has(&sandbox, &[("session:a", &["home/moira", "home/deleted"])]);
     assert_linked(&sandbox, None, &["session:a"]);
+}
+
+/// Runs the script that Rex runs, with a stand-in for its `rex` global.
+#[test]
+fn rex_tells_which_tabs_have_a_pane_without_a_known_folder() {
+    let stand_in = r#"
+        local function window(id, ...)
+            return { window_id = id, layers = { { blocks = { ... } } } }
+        end
+        local here = { block_id = "here", host_id = "host:1" }
+        local replies = {
+            ["server.status"] = { host_id = "host:1" },
+            ["session.list"] = { sessions = { { session_id = "session:a" } } },
+            ["session.attach"] = { view = { windows = {
+                window("window:known", here),
+                window("window:ended", here, { block_id = "ended", host_id = "host:1" }),
+                window("window:remote", { block_id = "here", host_id = "host:2" }),
+            } } },
+        }
+        rex = { args = {}, call = function(method, args)
+            if method ~= "block.method" then return replies[method] end
+            return args.block_id == "here" and { child = { cwd = "/moira" } } or {}
+        end }
+    "#;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/rex/tabs.lua");
+    let print = format!("print(require('dkjson').encode(dofile({script:?})))");
+
+    let output = Sandbox::new()
+        .command("lua")
+        .args(["-e", stand_in, "-e", &print])
+        .output()
+        .expect("the suite needs Lua 5.1 with dkjson: run it in `devenv shell`");
+
+    let tab = |id, has_unknown| json!({"window_id": id, "session_id": "session:a", "has_unknown": has_unknown});
+    let mut tabs = [
+        tab("window:known", false),
+        tab("window:ended", true),
+        tab("window:remote", true),
+    ];
+    for tab in &mut tabs[..2] {
+        tab["folders"] = json!(["/moira"]);
+    }
+    assert_eq!(Run::from(output).json(), json!({"tabs": tabs}));
 }
 
 #[test]

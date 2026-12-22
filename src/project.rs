@@ -16,23 +16,9 @@ use crate::state::{State, Store};
 pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>), Error> {
     let state = store.read()?;
     let current = current();
-    let mut new: Vec<String> = Vec::new();
-    for (path, main) in unregistered(config, &state) {
-        match main {
-            Some(main) => {
-                if main != path {
-                    eprintln!("warning: the config names {path}, which git calls {main}: use that");
-                }
-                new.push(main);
-            }
-            // The config already warned of a missing path.
-            None if Path::new(path).exists() => eprintln!(
-                "warning: the config names {path}, which isn't the main worktree of a git repo, \
-                 so it isn't a Project"
-            ),
-            None => {}
-        }
-    }
+    let found = unregistered(config, &state);
+    warn_of_paths(&found);
+    let mut new: Vec<String> = found.into_iter().filter_map(|(_, main)| main).collect();
     new.extend(current.clone());
     new.retain(|path| !state.projects.contains_key(path));
     if new.is_empty() {
@@ -46,17 +32,44 @@ pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>
     Ok((state, current))
 }
 
-/// The state with the Projects of the config, for a command that doesn't write it.
-pub fn read(config: &Config, store: &Store) -> Result<State, Error> {
-    let mut state = store.read()?;
-    let new: Vec<String> = unregistered(config, &state)
-        .into_iter()
-        .filter_map(|(_, main)| main)
-        .collect();
-    for path in &new {
-        state.project_mut(path);
+/// Reads the state and adds the Projects of the config, for a command that doesn't
+/// write it. Warns about their paths as `register` does.
+pub fn load(config: &Config, store: &Store) -> Result<State, Error> {
+    let state = store.read()?;
+    let found = unregistered(config, &state);
+    warn_of_paths(&found);
+    Ok(with_projects(state, found))
+}
+
+/// The same without the warnings, for whoever reads it again and again.
+pub fn load_quietly(config: &Config, store: &Store) -> Result<State, Error> {
+    let state = store.read()?;
+    let found = unregistered(config, &state);
+    Ok(with_projects(state, found))
+}
+
+fn with_projects(mut state: State, found: Vec<(&str, Option<String>)>) -> State {
+    for main in found.into_iter().filter_map(|(_, main)| main) {
+        state.project_mut(&main);
     }
-    Ok(state)
+    state
+}
+
+/// Warns about the paths that `unregistered` found, if they don't identify a Project.
+fn warn_of_paths(found: &[(&str, Option<String>)]) {
+    for (path, main) in found {
+        match main {
+            Some(main) if main != path => {
+                eprintln!("warning: the config names {path}, which git calls {main}: use that");
+            }
+            // The config already warned of a missing path.
+            None if Path::new(path).exists() => eprintln!(
+                "warning: the config names {path}, which isn't the main worktree of a git repo, \
+                 so it isn't a Project"
+            ),
+            _ => {}
+        }
+    }
 }
 
 /// The paths in the config that aren't Projects in the state, each with the one that
@@ -85,8 +98,8 @@ fn current() -> Option<String> {
 }
 
 /// The path of the Project a command is about: the one its `--project` means, or
-/// else the one moira runs in, which it registers if it is new. Also returns the
-/// state, which has that Project, and whether moira runs in it.
+/// else the one moira runs in. It registers that one and those of the config if they
+/// are new. Also returns the state, which has that Project, and whether moira runs in it.
 pub fn choose(
     config: &Config,
     store: &Store,
@@ -272,8 +285,10 @@ pub fn find<'a>(config: &Config, state: &'a State, argument: &str) -> Result<&'a
             paths().find(|path| *path == main)
         })
         .ok_or_else(|| {
-            let message =
-                format!("{argument} isn't a Project: run moira inside its repo once to add it");
+            let message = format!(
+                "{argument} isn't a Project: name it in the config or run moira inside its repo \
+                 once to add it"
+            );
             Error::new(Kind::NotAProject, message)
         })
 }

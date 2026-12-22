@@ -19,9 +19,9 @@ use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
-use crate::records::{self, SessionRecorded};
+use crate::records;
 use crate::refresh::{self, Trigger};
-use crate::session_link::{self, SessionLinked};
+use crate::session_link;
 use crate::start;
 use crate::wt::{self, Hooks, Wt};
 
@@ -377,23 +377,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
                     project,
                 },
         } => record_tab(&config, project.as_deref(), branch, window, cli.json),
-        Command::Session { command } => {
-            let recorded = match command {
-                SessionCommand::Use(args) => {
-                    records::use_session(&config, args.project.as_deref(), &args.session)
-                }
-                SessionCommand::Record(args) => {
-                    records::record_session(&config, args.project.as_deref(), &args.session)
-                }
-                SessionCommand::Link { project } => {
-                    let linked = session_link::link(&config, project.as_deref())?;
-                    print_session_linked(&linked, cli.json);
-                    return Ok(ExitCode::SUCCESS);
-                }
-            }?;
-            print_session(&recorded, cli.json);
-            Ok(())
-        }
+        Command::Session { command } => session(&config, command, cli.json),
         Command::Start { key, project } => {
             return start(&config, project.as_deref(), key, cli.json);
         }
@@ -754,26 +738,29 @@ fn record_tab(
     Ok(())
 }
 
-fn print_session(recorded: &SessionRecorded, json: bool) {
-    if json {
-        print(&json!(recorded));
-    } else {
-        print(&format_args!(
-            "{} uses {}",
-            recorded.project, recorded.session_id
-        ));
-    }
-}
-
-fn print_session_linked(linked: &SessionLinked, json: bool) {
-    match &linked.session_id {
-        _ if json => print(&json!(linked)),
-        Some(session) => print(&format_args!("{} uses {session}", linked.project)),
+fn session(config: &Config, command: &SessionCommand, json: bool) -> Result<(), Error> {
+    let (report, project, session) = match command {
+        SessionCommand::Use(args) => {
+            let used = records::use_session(config, args.project.as_deref(), &args.session)?;
+            (json!(used), used.project, Some(used.session_id))
+        }
+        SessionCommand::Record(args) => {
+            let used = records::record_session(config, args.project.as_deref(), &args.session)?;
+            (json!(used), used.project, Some(used.session_id))
+        }
+        SessionCommand::Link { project } => {
+            let linked = session_link::link(config, project.as_deref())?;
+            (json!(linked), linked.project, linked.session_id)
+        }
+    };
+    match session {
+        _ if json => print(&report),
+        Some(session) => print(&format_args!("{project} uses {session}")),
         None => print(&format_args!(
-            "{} has no session: not exactly one free session has all its panes in it",
-            linked.project
+            "{project} has no session: not exactly one free session has all its panes in it"
         )),
     }
+    Ok(())
 }
 
 #[derive(Serialize)]

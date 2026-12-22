@@ -451,7 +451,7 @@ fn a_project_moira_does_not_know_is_not_a_project() {
             run.json(),
             json!({"error": {
                 "kind": "not_a_project",
-                "message": format!("{argument} isn't a Project: run moira inside its repo once to add it"),
+                "message": format!("{argument} isn't a Project: name it in the config or run moira inside its repo once to add it"),
             }})
         );
         assert_eq!(run.code, Some(1));

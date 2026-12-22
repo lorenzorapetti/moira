@@ -386,6 +386,37 @@ fn tabs_open_before_the_daemon_are_recorded_at_startup() {
     });
 }
 
+/// Naming a repo in the config makes it a Project, also before a command registers it.
+#[test]
+fn a_tab_of_a_project_only_the_config_names_is_recorded() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.worktree("home/moira", "feature");
+    let mut events = sandbox.rex_events();
+    let _daemon = Daemon::start(&sandbox);
+    // The daemon was there before it, and reads it for each new tab.
+    let path = sandbox.path("home/moira");
+    sandbox.config(&format!("[project.{path:?}]\n"));
+
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    let folders = ["home/moira.feature"];
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+
+    wait_until("the state is written", || {
+        sandbox.dir("state/moira/state.json").exists()
+    });
+    assert_eq!(tabs(&sandbox), json!(["window:1"]));
+}
+
+#[test]
+fn a_broken_config_does_not_keep_it_from_recording_tabs() {
+    let (sandbox, mut events) = sandbox();
+    let _daemon = Daemon::start(&sandbox);
+    sandbox.config("broken");
+
+    create_last(&sandbox, &mut events, &[]);
+}
+
 #[test]
 fn the_first_tab_of_a_new_session_is_recorded() {
     let (sandbox, mut events) = sandbox();
