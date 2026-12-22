@@ -53,6 +53,17 @@ impl Project {
             .get(branch)
             .map_or(&[], |records| &records.tabs)
     }
+
+    /// Changes the records of a branch if it has any, and forgets the branch
+    /// once nothing is left of them.
+    pub fn change_records(&mut self, branch: &str, change: impl FnOnce(&mut WorktreeRecords)) {
+        if let Some(records) = self.worktrees.get_mut(branch) {
+            change(records);
+            if *records == WorktreeRecords::default() {
+                self.worktrees.remove(branch);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -60,7 +71,7 @@ impl Project {
 pub struct WorktreeRecords {
     /// The key of the Issue in the stored Issue Link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    issue: Option<String>,
+    pub issue: Option<String>,
     /// The Rex window IDs of its Tabs, the oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<String>,

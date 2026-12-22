@@ -71,7 +71,7 @@ fn a_run_in_a_worktree_or_a_subfolder_registers_the_main_worktree() {
 
     let mut expected = project(&sandbox, "moira", "home/moira");
     expected["worktrees"] =
-        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature")}]);
+        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature"), "issue": null}]);
     assert_eq!(run.json(), json!({"projects": [expected]}));
 }
 
@@ -98,8 +98,8 @@ fn shows_every_project_with_its_worktrees_and_unmanaged_ones() {
     let run = sandbox.moira(&["list", "--json"]);
     let mut alpha = project(&sandbox, "alpha", "home/alpha");
     alpha["worktrees"] = json!([
-        {"branch": "feature/login", "path": sandbox.path("home/alpha.feature-login")},
-        {"branch": "fix", "path": sandbox.path("home/elsewhere")},
+        {"branch": "feature/login", "path": sandbox.path("home/alpha.feature-login"), "issue": null},
+        {"branch": "fix", "path": sandbox.path("home/elsewhere"), "issue": null},
     ]);
     alpha["unmanaged"] = json!([{"path": sandbox.path("home/loose")}]);
     assert_eq!(
@@ -144,7 +144,8 @@ fn a_project_in_a_bare_repo_lists_every_worktree() {
 
     let mut expected = project(&sandbox, "bare", "home/bare");
     expected["branch"] = Value::Null;
-    expected["worktrees"] = json!([{"branch": "main", "path": sandbox.path("home/main")}]);
+    expected["worktrees"] =
+        json!([{"branch": "main", "path": sandbox.path("home/main"), "issue": null}]);
     assert_eq!(run.json(), json!({"projects": [expected]}));
 }
 
@@ -218,7 +219,7 @@ fn a_failing_wt_list_shows_the_last_known_worktrees_as_old() {
     expected["old"] = json!(true);
     expected["error"] = json!({"kind": "wt_failed", "message": "`wt list` failed: boom"});
     expected["worktrees"] =
-        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature")}]);
+        json!([{"branch": "feature", "path": sandbox.path("home/moira.feature"), "issue": null}]);
     assert_eq!(run.json(), json!({"projects": [expected]}));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));

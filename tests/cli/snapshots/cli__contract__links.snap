@@ -1,0 +1,72 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira link ENG-12 --branch feature --json
+{
+  "branch": "feature",
+  "key": "ENG-12",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira"
+}
+exit 0
+
+$ moira list --json
+{
+  "projects": [
+    {
+      "branch": "main",
+      "error": null,
+      "missing": false,
+      "name": "moira",
+      "old": false,
+      "path": "[sandbox]/home/moira",
+      "session_id": null,
+      "unmanaged": [],
+      "worktrees": [
+        {
+          "branch": "eng-12-login",
+          "issue": {
+            "guess": true,
+            "key": "ENG-12",
+            "shared": true
+          },
+          "path": "[sandbox]/home/moira.eng-12-login"
+        },
+        {
+          "branch": "feature",
+          "issue": {
+            "guess": false,
+            "key": "ENG-12",
+            "shared": true
+          },
+          "path": "[sandbox]/home/moira.feature"
+        },
+        {
+          "branch": "other",
+          "issue": null,
+          "path": "[sandbox]/home/moira.other"
+        }
+      ]
+    }
+  ]
+}
+exit 0
+
+$ moira unlink --branch feature --json
+{
+  "branch": "feature",
+  "key": null,
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira"
+}
+exit 0
+
+$ moira link feature --branch feature --json
+{
+  "error": {
+    "kind": "usage",
+    "message": "feature isn't an Issue key of this Project, such as ENG-12"
+  }
+}
+exit 2

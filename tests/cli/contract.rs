@@ -205,6 +205,26 @@ fn the_json_of_tabs_and_sessions_matches_its_snapshot() {
     insta::assert_snapshot!("rex", snapshot);
 }
 
+/// The same for Issue Links.
+#[test]
+fn the_json_of_links_matches_its_snapshot() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    for branch in ["feature", "eng-12-login", "other"] {
+        sandbox.worktree("home/moira", branch);
+    }
+    sandbox.bind_to_linear("home/moira");
+    let mut snapshot = String::new();
+
+    let mut add = |args| add_json(&sandbox, args, &mut snapshot);
+    add(&["link", "ENG-12", "--branch", "feature"]);
+    add(&["list"]);
+    add(&["unlink", "--branch", "feature"]);
+    add(&["link", "feature", "--branch", "feature"]);
+
+    insta::assert_snapshot!("links", snapshot);
+}
+
 /// Runs moira with these arguments and `--json`, and adds what it said.
 fn add_json(sandbox: &Sandbox, args: &[&str], snapshot: &mut String) {
     let args = [args, &["--json"]].concat();

@@ -180,6 +180,20 @@ impl Sandbox {
         std::fs::write(self.dir("config/moira/config.toml"), content).expect("write the config");
     }
 
+    /// Binds the Project at this folder to the Linear teams `ENG` and `OPS`.
+    pub fn bind_to_linear(&self, folder: &str) {
+        let path = self.path(folder);
+        self.config(&format!(
+            "\
+[tracker.work]
+kind = \"linear\"
+[project.{path:?}]
+account = \"work\"
+scope = [\"ENG\", \"OPS\"]
+"
+        ));
+    }
+
     /// A program that gets only the sandbox's own environment.
     pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);

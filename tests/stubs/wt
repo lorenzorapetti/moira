@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stands in for a `wt` the suite can't install, such as an unsupported version.
-# The version `broken` makes every call fail. `wt list` runs $STUB_WT_LIST.
+# The version `broken` makes every call fail. `wt list` runs $STUB_WT_LIST,
+# which can tell its calls apart by `$*`.
 if [ "$STUB_WT_VERSION" = broken ]; then
   echo "wt: broken install" >&2
   exit 1
@@ -8,5 +9,6 @@ fi
 case "$*" in
   --version) echo "wt $STUB_WT_VERSION" ;;
   "-C "*" list --format=json") eval "$STUB_WT_LIST" ;;
+  "-C "*" list --branches --format=json") eval "$STUB_WT_LIST" ;;
   *) echo "stub wt: unexpected call: wt $*" >&2; exit 99 ;;
 esac

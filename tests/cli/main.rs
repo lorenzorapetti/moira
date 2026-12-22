@@ -3,6 +3,7 @@
 mod config;
 mod contract;
 mod hand_off;
+mod links;
 mod list;
 mod open;
 mod plugin;

@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects and their Worktrees, and opens a branch's Worktree in a Tab.
+It is still being built. Today it lists Projects and their Worktrees, opens a branch's Worktree in a Tab, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -54,6 +54,24 @@ require("moira").setup{
 Both go to the Worktree's Tab if it has one, and make one otherwise. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
 
 Rex stops an action after 30 s, which includes worktrunk's `pre-start` hooks when you open from a key. Put slow work in `post-start`.
+
+## Issue Links
+
+Tell moira in `~/.config/moira/config.toml` where a Project's Issues live:
+
+```toml
+[tracker.work]
+kind = "linear" # or "orbit", which also needs a base_url, or "github"
+
+[project."/path/to/repo"]
+account = "work"
+scope = ["ENG"] # the prefixes of its keys; not needed for GitHub
+```
+
+- **`moira link ENG-12`** stores that the current Worktree is for that Issue, and **`moira unlink`** clears it. `--branch` chooses another Worktree. In a shell, a GitHub key needs quotes: `moira link '#42'`.
+- **Guesses:** a Worktree without a stored link gets one from its branch's name, such as `eng-12-login` or, for GitHub, `42-login`. `moira list` marks it as a guess, and moira never stores it.
+
+A stored link lasts as long as the branch, even without a Worktree. Renaming the branch loses it.
 
 ## Development
 

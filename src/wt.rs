@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use semver::Version;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +31,17 @@ pub struct Listing {
     pub branch: Option<String>,
     pub worktrees: Vec<Worktree>,
     pub unmanaged: Vec<Unmanaged>,
+    /// The branches of worktrees that are detached only until a rebase ends.
+    #[serde(skip)]
+    rebasing: Vec<String>,
+}
+
+impl Listing {
+    /// Whether the branch has a Worktree, also one that a rebase detached.
+    pub fn has_worktree(&self, branch: &str) -> bool {
+        let mut branches = self.worktrees.iter().map(|worktree| &worktree.branch);
+        branches.any(|listed| listed == branch) || self.rebasing.iter().any(|held| held == branch)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -48,6 +60,8 @@ pub struct Unmanaged {
 #[derive(Deserialize)]
 struct Item {
     branch: Option<String>,
+    /// Only a branch that isn't here but on a remote has it.
+    remote: Option<IgnoredAny>,
     /// Missing for a branch without one, which wt lists if its config says so.
     worktree: Option<ItemWorktree>,
 }
@@ -180,6 +194,17 @@ impl Wt {
         parse_list(project, &json).map_err(|reason| failed("list", &reason))
     }
 
+    /// The local branches of the Project at this path, with a worktree or not.
+    pub fn branches(&self, project: &str) -> Result<Vec<String>, Error> {
+        let mut command = process::in_repo("wt", project.as_ref());
+        command.args(["list", "--branches", "--format=json"]);
+        let json = read("list", command)?;
+        let items = parse_items(&json).map_err(|reason| failed("list", &reason))?;
+        // The user's own config can add the branches of remotes.
+        let local = items.into_iter().filter(|item| item.remote.is_none());
+        Ok(local.filter_map(|item| item.branch).collect())
+    }
+
     /// Makes or finds the worktree of a branch. It has no time limit, because
     /// it waits for the user's hooks.
     pub fn switch(&self, folder: &Path, switch: &Switch) -> Result<Switched, Error> {
@@ -256,27 +281,37 @@ fn failed(name: &str, reason: &str) -> Error {
     Error::new(Kind::WtFailed, format!("`wt {name}` failed: {reason}"))
 }
 
-fn parse_list(project: &str, json: &[u8]) -> Result<Listing, String> {
+fn parse_items(json: &[u8]) -> Result<Vec<Item>, String> {
     let unreadable = |error| format!("can't read its JSON: {error}");
     let mut json: Value = serde_json::from_slice(json).map_err(unreadable)?;
     if json.get("schema").and_then(Value::as_u64) != Some(LIST_SCHEMA) {
         return Err(format!("its JSON doesn't have schema {LIST_SCHEMA}"));
     }
-    let items: Vec<Item> = serde_json::from_value(json["items"].take()).map_err(unreadable)?;
+    serde_json::from_value(json["items"].take()).map_err(unreadable)
+}
 
+fn parse_list(project: &str, json: &[u8]) -> Result<Listing, String> {
     let mut listing = Listing::default();
-    for Item { branch, worktree } in items {
+    for Item {
+        branch, worktree, ..
+    } in parse_items(json)?
+    {
         let Some(worktree) = worktree else {
             continue;
         };
         let path = worktree.path;
-        let branch = branch.filter(|_| !worktree.detached);
+        let (branch, held) = if worktree.detached {
+            (None, branch)
+        } else {
+            (branch, None)
+        };
         // Not `main` from the JSON: in a bare repo that is a linked worktree.
         if path == project {
             listing.branch = branch;
         } else if let Some(branch) = branch {
             listing.worktrees.push(Worktree { branch, path });
         } else {
+            listing.rebasing.extend(held);
             listing.unmanaged.push(Unmanaged { path });
         }
     }

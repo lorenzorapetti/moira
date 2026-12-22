@@ -133,29 +133,55 @@ fn is_branch_name(name: &str) -> bool {
         && git(Path::new("."), &["check-ref-format", &reference]).is_ok()
 }
 
+/// Fails if the branch is checked out in the main worktree, which is the
+/// Project itself and not one of its Worktrees.
+pub fn check_not_main(project: &str, branch: &str) -> Result<(), Error> {
+    if main_branch(project)?.as_deref() == Some(branch) {
+        let message = format!("{branch} is checked out in the Project's main worktree, {project}");
+        return Err(Error::new(Kind::Usage, message));
+    }
+    Ok(())
+}
+
 /// The branch checked out in the main worktree. None in a bare repo.
-pub fn main_branch(project: &str) -> Result<Option<String>, String> {
-    let list = git(
-        Path::new(project),
-        &["worktree", "list", "--porcelain", "-z"],
-    )?;
+fn main_branch(project: &str) -> Result<Option<String>, Error> {
+    let list = git_in_project(project, &["worktree", "list", "--porcelain", "-z"])?;
     let mut fields = list.split('\0').take_while(|field| !field.is_empty());
     let branch = fields.find_map(|field| field.strip_prefix("branch refs/heads/"));
     Ok(branch.map(str::to_owned))
 }
 
-/// Whether the branch exists, here or on a remote.
-pub fn has_branch(project: &str, branch: &str) -> Result<bool, String> {
+/// The branch checked out in the folder moira runs in. None if it is detached.
+pub fn current_branch() -> Result<Option<String>, Error> {
+    let branch = git_in_project(".", &["branch", "--show-current"])?;
+    let branch = branch.trim_end();
+    Ok((!branch.is_empty()).then(|| branch.to_owned()))
+}
+
+/// Where a branch exists.
+pub struct Found {
+    pub here: bool,
+    pub on_a_remote: bool,
+}
+
+pub fn find_branch(project: &str, branch: &str) -> Result<Found, Error> {
     let local = format!("refs/heads/{branch}");
     let remote = format!("refs/remotes/*/{branch}");
-    let found = git(
-        Path::new(project),
-        &["for-each-ref", "--format=%(refname)", &local, &remote],
-    )?;
-    // Without a wildcard, git also matches the branches below that name.
-    Ok(found
-        .lines()
-        .any(|name| name == local || name.starts_with("refs/remotes/")))
+    let args = ["for-each-ref", "--format=%(refname)", &local, &remote];
+    let found = git_in_project(project, &args)?;
+    Ok(Found {
+        // Without a wildcard, git also matches the branches below that name.
+        here: found.lines().any(|name| name == local),
+        on_a_remote: found.lines().any(|name| name.starts_with("refs/remotes/")),
+    })
+}
+
+/// Reads something about the branches of the Project at this path.
+fn git_in_project(project: &str, args: &[&str]) -> Result<String, Error> {
+    git(Path::new(project), args).map_err(|reason| {
+        let message = format!("can't read the branches of {project}: {reason}");
+        Error::new(Kind::NotAProject, message)
+    })
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {

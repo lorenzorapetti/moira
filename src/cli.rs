@@ -13,7 +13,8 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::list;
+use crate::links::{self, Linked, Target};
+use crate::list::{self, Issue, Worktree};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
 use crate::wt::{Hooks, Wt};
@@ -85,6 +86,19 @@ enum Command {
         #[arg(long = "no-start")]
         _no_start: bool,
     },
+    /// Store which Issue a Worktree is for
+    #[command(after_help = EXIT_CODES)]
+    Link {
+        /// The key of the Issue, such as ENG-12 or '#42'
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        key: String,
+
+        #[command(flatten)]
+        target: TargetArgs,
+    },
+    /// Clear the stored Issue Link of a Worktree
+    #[command(after_help = EXIT_CODES)]
+    Unlink(TargetArgs),
     /// Work with the Tabs of a Worktree
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
     Tab {
@@ -106,6 +120,26 @@ enum Command {
     /// Show the protocol, the wt version found and whether it is supported
     #[command(after_help = EXIT_CODES)]
     Version,
+}
+
+#[derive(Args)]
+struct TargetArgs {
+    /// The branch of the Worktree, instead of the one checked out here
+    #[arg(long, value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
+    branch: Option<String>,
+
+    /// The Project, given by name or path, instead of the one moira runs in
+    #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+    project: Option<String>,
+}
+
+impl TargetArgs {
+    fn target(&self) -> Target<'_> {
+        Target {
+            branch: self.branch.as_deref(),
+            project: self.project.as_deref(),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -261,6 +295,14 @@ fn execute(cli: &Cli) -> Result<(), Error> {
             // The plugin itself calls moira with `--json`, so that never hands off.
             open(&config, &request, cli.json, in_rex && !no_tab && !cli.json)
         }
+        Command::Link { key, target } => {
+            print_linked(&links::link(&config, &target.target(), key)?, cli.json);
+            Ok(())
+        }
+        Command::Unlink(target) => {
+            print_linked(&links::unlink(&config, &target.target())?, cli.json);
+            Ok(())
+        }
         Command::Tab {
             command:
                 TabCommand::Record {
@@ -328,20 +370,21 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
     }
     for project in projects {
         let mut line = vec![project.name.as_str()];
-        line.extend(project.listing.branch.as_deref());
+        line.extend(project.branch.as_deref());
         line.push(&project.path);
         if project.missing {
             line.push("missing");
         }
         let old = if project.old { "  old" } else { "" };
         print(&format_args!("{}{old}", line.join("  ")));
-        for worktree in &project.listing.worktrees {
+        for Worktree { worktree, issue } in &project.worktrees {
+            let issue = issue.as_ref().map(describe_issue).unwrap_or_default();
             print(&format_args!(
-                "  {}  {}{old}",
+                "  {}  {}{issue}{old}",
                 worktree.branch, worktree.path
             ));
         }
-        for worktree in &project.listing.unmanaged {
+        for worktree in &project.unmanaged {
             print(&format_args!(
                 "  (detached)  {}  unmanaged{old}",
                 worktree.path
@@ -352,6 +395,27 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
     }
     Ok(())
+}
+
+/// The Issue as the end of a Worktree's line.
+fn describe_issue(issue: &Issue) -> String {
+    let notes: Vec<&str> = [(issue.guess, "guess"), (issue.shared, "several Worktrees")]
+        .into_iter()
+        .filter_map(|(applies, note)| applies.then_some(note))
+        .collect();
+    if notes.is_empty() {
+        return format!("  {}", issue.key);
+    }
+    format!("  {} ({})", issue.key, notes.join(", "))
+}
+
+fn print_linked(linked: &Linked, json: bool) {
+    let branch = &linked.branch;
+    match &linked.key {
+        _ if json => print(&json!(linked)),
+        Some(key) => print(&format_args!("{branch} is for {key}")),
+        None => print(&format_args!("{branch} has no stored Issue Link")),
+    }
 }
 
 /// `hand_off` has the Rex plugin open the Tab.

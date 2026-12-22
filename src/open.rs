@@ -54,20 +54,10 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     project::check_branch_name(branch)?;
     let store = Store::open()?;
     let (project, folder) = find_project(config, &store, request.project)?;
-    let unreadable = |reason| {
-        let message = format!("can't read the branches of {project}: {reason}");
-        Error::new(Kind::NotAProject, message)
-    };
     // Before the switch, which would run hooks.
-    if project::main_branch(&project)
-        .map_err(unreadable)?
-        .as_deref()
-        == Some(branch)
-    {
-        let message = format!("{branch} is checked out in the Project's main worktree, {project}");
-        return Err(Error::new(Kind::Usage, message));
-    }
-    let exists = project::has_branch(&project, branch).map_err(unreadable)?;
+    project::check_not_main(&project, branch)?;
+    let found = project::find_branch(&project, branch)?;
+    let exists = found.here || found.on_a_remote;
     let mut warnings = Vec::new();
     if exists && request.base.is_some() {
         warnings.push(format!(

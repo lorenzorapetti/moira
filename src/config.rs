@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::error::{Error, Kind};
+use crate::issue_key::KeyFormat;
 use crate::keys::Keys;
 use crate::token::{self, Service, Token};
 use crate::xdg;
@@ -300,6 +301,18 @@ impl Config {
 
     pub fn binding(&self, path: &str) -> Option<&Binding> {
         self.projects.get(&AbsolutePath(path.to_owned()))
+    }
+
+    /// How the Issue keys of the Project at this path look. None without a Tracker.
+    pub fn key_format(&self, path: &str) -> Option<KeyFormat<'_>> {
+        let binding = self.binding(path)?;
+        let account = self.accounts.get(binding.account.as_ref()?)?;
+        match account.kind {
+            TrackerKind::Orbit | TrackerKind::Linear => {
+                Some(KeyFormat::Prefixed(binding.scope.as_deref()?))
+            }
+            TrackerKind::Github => Some(KeyFormat::Number),
+        }
     }
 
     /// The State category of a tracker's state, in the Project at this path.
