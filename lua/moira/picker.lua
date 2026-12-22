@@ -92,13 +92,13 @@ local function track_issues()
   local known = {}
   -- By URL, since Projects can share a Tracker, and by Project and key for
   -- those moira knows no more about.
-  local function name(project, issue) return project.path .. "\n" .. issue.key end
+  local function identify(project, issue) return project.path .. "\n" .. issue.key end
   local function add(project, issue)
-    known[name(project, issue)] = true
+    known[identify(project, issue)] = true
     if issue.url then known[issue.url] = true end
   end
   local function has(project, issue)
-    return known[issue.url] or known[name(project, issue)]
+    return known[issue.url] or known[identify(project, issue)]
   end
   return add, has
 end

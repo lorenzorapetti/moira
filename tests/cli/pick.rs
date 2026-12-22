@@ -25,6 +25,11 @@ fn cancelled() -> Vec<Value> {
     vec![json!({"none": "cancelled"})]
 }
 
+/// What the palette says while nothing is typed.
+fn placeholder(scenario: &Scenario) -> Value {
+    scenario.run().questions()[0]["placeholder"].clone()
+}
+
 /// The user goes to the session, and to this window in it.
 fn select(session: &str, window: Option<&str>) -> Value {
     let mut args = json!({"session_id": session});
@@ -261,10 +266,6 @@ fn sources_that_are_old_failing_or_never_fetched_are_noted() {
     sandbox.bind_to_orbit("home/moira", &orbit.server.url);
     scenario.moira(&["list"]);
     scenario.answers = cancelled();
-    let placeholder = |scenario: &Scenario| {
-        let outcome = scenario.run();
-        outcome.questions()[0]["placeholder"].clone()
-    };
 
     let noted = |note: &str| json!(format!("{PLACEHOLDER} ({note})"));
     assert_eq!(placeholder(&scenario), noted("lab: never fetched"));
@@ -293,10 +294,6 @@ fn a_failing_wt_is_noted() {
     scenario.sandbox.moira_in("home/api", &["list"]);
     scenario.moira(&["list"]);
     scenario.answers = cancelled();
-    let placeholder = |scenario: &Scenario| {
-        let outcome = scenario.run();
-        outcome.questions()[0]["placeholder"].clone()
-    };
 
     let works = r#"echo '{"schema": 2, "items": []}'"#;
     let script = format!("case $* in */api\\ *) exit 1;; *) {works};; esac");
