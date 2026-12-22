@@ -2,13 +2,12 @@
 
 use std::thread;
 
-use crate::cache::Role;
+use crate::cache::SourceKind;
 use crate::cache::forge::{ForgeFile, PrRefresh};
 use crate::clock;
-use crate::config::TrackerKind;
 use crate::error::Error;
 use crate::forge::github::Github;
-use crate::forge::{ForgeOf, Head};
+use crate::forge::{ForgeKind, ForgeOf, Head};
 use crate::refresh::{Context, Refreshed};
 
 /// Looks up the PRs of these Projects, which all have this Forge, one Project
@@ -47,9 +46,8 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Refreshed {
         });
     }
     Refreshed {
-        role: Role::Forge,
         name: source.host.to_owned(),
-        kind: TrackerKind::Github,
+        kind: SourceKind::Forge(ForgeKind::Github),
         error: Error::join(errors),
         warnings: Vec::new(),
     }

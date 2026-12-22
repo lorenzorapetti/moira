@@ -11,7 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::config::{Config, TrackerKind};
+use crate::cache::SourceKind;
+use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::links::{self, Linked, Target};
@@ -436,7 +437,6 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
     }
     for SourceRow {
-        role: _,
         name,
         kind,
         age,
@@ -464,8 +464,8 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
     Ok(())
 }
 
-/// A network source, by its account's name and kind.
-fn describe_source(name: &str, kind: TrackerKind) -> String {
+/// A network source, by the name of its account or its host, and its kind.
+fn describe_source(name: &str, kind: SourceKind) -> String {
     format!("{name} ({})", kind.name())
 }
 

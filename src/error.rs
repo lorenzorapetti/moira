@@ -76,6 +76,12 @@ impl Error {
         }
     }
 
+    /// The service doesn't have this, or doesn't show it.
+    pub fn not_found(service: &str, what: &str) -> Self {
+        let message = format!("{service} has no {what}, or the token has no access to it");
+        Self::new(Kind::NotFound, message)
+    }
+
     pub fn protocol_mismatch(caller: u32, own: u32) -> Self {
         let message =
             format!("the caller speaks protocol {caller}, but this moira speaks protocol {own}");

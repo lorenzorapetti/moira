@@ -6,11 +6,11 @@ use std::thread;
 use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
-use crate::cache::{Role, Source, SourceFile};
+use crate::cache::{SourceKind, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
-use crate::config::{Config, StateKind, Text, TrackerKind, TrackerOf};
+use crate::config::{Config, StateKind, Text, TrackerOf};
 use crate::error::Error;
-use crate::forge::{self, ForgeOf, PullRequest};
+use crate::forge::{self, ForgeKind, ForgeOf, PullRequest};
 use crate::links::{self, Link};
 use crate::project;
 use crate::reconcile::{self, Stale};
@@ -29,10 +29,10 @@ pub struct Listed {
 /// What the cache has of a network source.
 #[derive(Serialize)]
 pub struct SourceRow {
-    pub role: Role,
     /// The name of the account, or the host of the Forge.
     pub name: String,
-    pub kind: TrackerKind,
+    #[serde(flatten)]
+    pub kind: SourceKind,
     /// Seconds since it was fetched for the Project where that is the longest
     /// ago. None if it never was for any of them.
     pub age: Option<u64>,
@@ -135,7 +135,7 @@ pub struct Row {
 }
 
 /// The Trackers' part of the cache, by the name of the account.
-type Sources<'a> = BTreeMap<&'a Text, Source>;
+type TrackerSources<'a> = BTreeMap<&'a Text, TrackerSource>;
 
 /// The Projects' Forges, with their part of the cache by host.
 struct Forges<'a> {
@@ -187,9 +187,9 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let (state, _) = project::register_current(&store)?;
     let paths = project::select(config, &state, project)?;
     let trackers = tracker::of_projects(config, &paths);
-    let mut sources = Sources::new();
+    let mut sources = TrackerSources::new();
     for (_, tracker) in &trackers {
-        let load = || SourceFile::of(tracker).load();
+        let load = || TrackerFile::of(tracker).load();
         sources.entry(tracker.name).or_insert_with(load);
     }
     let forges = Forges::load(config, &paths);
@@ -224,7 +224,7 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
 fn tracker_rows<'a>(
     config: &'a Config,
     trackers: &'a [(&str, TrackerOf)],
-    sources: &'a Sources,
+    sources: &'a TrackerSources,
 ) -> impl Iterator<Item = SourceRow> + 'a {
     sources.iter().map(|(name, source)| {
         let trackers = trackers.iter().filter(|(_, tracker)| tracker.name == *name);
@@ -234,7 +234,7 @@ fn tracker_rows<'a>(
             (*path, fetched.unwrap_or_default())
         });
         let kind = config.accounts[*name].kind;
-        source_row(config, Role::Tracker, name.as_str(), kind, fetched)
+        source_row(config, name.as_str(), SourceKind::Tracker(kind), fetched)
     })
 }
 
@@ -247,7 +247,7 @@ fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item 
             let fetched = fetched.map(|fetched| (fetched.at, fetched.error.as_ref()));
             (*path, fetched.unwrap_or_default())
         });
-        source_row(config, Role::Forge, host, TrackerKind::Github, fetched)
+        source_row(config, host, SourceKind::Forge(ForgeKind::Github), fetched)
     })
 }
 
@@ -255,9 +255,8 @@ fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item 
 /// failed.
 fn source_row<'a>(
     config: &Config,
-    role: Role,
     name: &str,
-    kind: TrackerKind,
+    kind: SourceKind,
     fetched: impl Iterator<Item = (&'a str, (Option<Time>, Option<&'a Error>))>,
 ) -> SourceRow {
     let now = clock::now();
@@ -272,7 +271,6 @@ fn source_row<'a>(
         errors.extend(error.cloned());
     }
     SourceRow {
-        role,
         name: name.to_owned(),
         kind,
         age: oldest.map(|at| now.saturating_sub(at) / 1000),
@@ -284,7 +282,7 @@ fn source_row<'a>(
 fn row(
     config: &Config,
     wt: &Result<Wt, Error>,
-    sources: &Sources,
+    sources: &TrackerSources,
     forges: &Forges,
     path: &str,
     records: &state::Project,
@@ -336,7 +334,7 @@ fn row(
 /// Adds the Issue and the PR of each Worktree of the Project at this path.
 fn with_details(
     config: &Config,
-    source: Option<&Source>,
+    source: Option<&TrackerSource>,
     scope: &[Text],
     prs: Option<Option<&FetchedPrs>>,
     path: &str,

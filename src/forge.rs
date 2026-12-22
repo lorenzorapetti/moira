@@ -1,4 +1,4 @@
-//! The Forge of a Project, found from its git remote, and the PRs there.
+//! The Forge of a Project, found from its git remote or the config, and the PRs there.
 
 pub mod github;
 
@@ -8,6 +8,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, ForgeAccess};
+use crate::error::Error;
 use crate::project;
 
 /// A PR as its Forge has it.
@@ -21,13 +22,16 @@ pub struct PullRequest {
     /// The branch it is for merging into.
     pub base: String,
     /// The ID of its last commit.
-    pub head: String,
+    pub head_commit: String,
     /// None if its repository requires no review and nobody asked for changes.
     pub reviews: Option<Reviews>,
     pub mergeability: Mergeability,
     /// None if its last commit has no checks.
     pub checks: Option<Checks>,
 }
+
+/// What came of looking for the PR of a branch. None if it has no PR.
+pub type Found = Result<Option<PullRequest>, Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,21 +103,29 @@ impl Counts {
     }
 }
 
+/// Which software a Forge runs.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeKind {
+    Github,
+}
+
 /// The Forge of one Project.
 pub struct ForgeOf<'a> {
     pub host: &'a str,
     pub access: &'a ForgeAccess,
     /// Where its PRs are.
     pub repository: Repository,
-    /// Whose repository `origin` is, which can be a fork.
-    origin_owner: String,
+    /// Whose repository `origin` is, which can be a fork. Under an alias from the
+    /// ssh config it could also be on another host, so there can be two.
+    origin_owners: Vec<String>,
 }
 
 /// Where the commits of a PR come from.
 pub struct Head {
     pub branch: String,
-    /// Whose repository the branch is in. Others can have the same branch.
-    pub owner: String,
+    /// Whose repository the branch can be in. Others can have the same branch.
+    pub owners: Vec<String>,
 }
 
 impl<'a> ForgeOf<'a> {
@@ -127,31 +139,38 @@ impl<'a> ForgeOf<'a> {
             None => origin.clone()?,
         };
         let (host, access) = config.forge_access(host)?;
-        let origin_owner = origin
-            .filter(|(origin, _)| origin.eq_ignore_ascii_case(host))
-            .map_or_else(|| repository.owner.clone(), |(_, origin)| origin.owner);
+        let origin_owners = match origin {
+            Some((origin, own)) if origin.eq_ignore_ascii_case(host) => vec![own.owner],
+            Some((_, own)) => vec![repository.owner.clone(), own.owner],
+            None => vec![repository.owner.clone()],
+        };
         Some(Self {
             host,
             access,
             repository,
-            origin_owner,
+            origin_owners,
         })
     }
 
     /// Where the PRs of these branches of the Project come from: the repository
     /// each is pushed to, or else `origin`.
     pub fn heads(&self, path: &str, branches: Vec<String>) -> Vec<Head> {
-        let mut remotes = project::push_urls(path);
-        let mut owner = |branch: &str| {
-            let url = remotes.remove(branch)?;
-            let (host, repository) = parse(&url)?;
-            host.eq_ignore_ascii_case(self.host)
-                .then_some(repository.owner)
+        let remotes = project::push_remotes(path);
+        let owners = |branch: &str| {
+            let remote = remotes.get(branch);
+            let owner = remote.and_then(|remote| {
+                let (host, repository) = parse(&remote.url)?;
+                let is_here = host.eq_ignore_ascii_case(self.host);
+                is_here.then_some(repository.owner)
+            });
+            let is_certain = owner.is_some() && remote.is_some_and(|remote| remote.is_certain);
+            let origin = self.origin_owners.iter().filter(|_| !is_certain);
+            owner.into_iter().chain(origin.cloned()).collect()
         };
         branches
             .into_iter()
             .map(|branch| Head {
-                owner: owner(&branch).unwrap_or_else(|| self.origin_owner.clone()),
+                owners: owners(&branch),
                 branch,
             })
             .collect()

@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{self, Time};
-use crate::config::{BaseUrl, Text, TrackerOf};
+use crate::config::{BaseUrl, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::forge::ForgeKind;
 use crate::tracker::Issue;
 use crate::wt::Listing;
 use crate::xdg;
@@ -71,12 +72,22 @@ fn listing_file(project: &str) -> Option<PathBuf> {
     Some(xdg::cache_dir()?.join(VERSION).join("wt-list").join(name))
 }
 
-/// What moira uses a network source for.
+/// What a network source is, as `role` and `kind` in JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Tracker,
-    Forge,
+#[serde(tag = "role", content = "kind", rename_all = "snake_case")]
+pub enum SourceKind {
+    Tracker(TrackerKind),
+    Forge(ForgeKind),
+}
+
+impl SourceKind {
+    /// Its name for people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tracker(kind) => kind.name(),
+            Self::Forge(ForgeKind::Github) => "GitHub",
+        }
+    }
 }
 
 /// Which Tracker account or Forge a file is about.
@@ -98,7 +109,7 @@ struct Identified<T> {
 
 /// What the cache has of one Tracker account.
 #[derive(Default, Deserialize, Serialize)]
-pub struct Source {
+pub struct TrackerSource {
     /// What its adapter remembers.
     pub facts: Option<Value>,
     /// By the path of the Project's main worktree.
@@ -177,7 +188,7 @@ impl Found {
     }
 }
 
-impl Source {
+impl TrackerSource {
     /// What the cache has for a Project with this scope.
     pub fn project(&self, path: &str, scope: &[Text]) -> Option<&Fetched> {
         self.projects
@@ -265,11 +276,8 @@ struct NetworkFile {
 }
 
 impl NetworkFile {
-    fn new(role: Role, name: &str, base_url: &str) -> Self {
-        let role = match role {
-            Role::Tracker => "tracker",
-            Role::Forge => "forge",
-        };
+    /// `role` keeps an account and a host of the same name apart.
+    fn new(role: &str, name: &str, base_url: &str) -> Self {
         let file = format!("{role}-{:016x}", hash(name));
         Self {
             path: xdg::cache_dir().map(|dir| dir.join(VERSION).join("sources").join(file)),
@@ -335,23 +343,23 @@ impl NetworkFile {
 }
 
 /// The file of one Tracker account.
-pub struct SourceFile {
+pub struct TrackerFile {
     file: NetworkFile,
     /// Of the Project it was opened for.
     scope: Vec<Text>,
 }
 
-impl SourceFile {
+impl TrackerFile {
     pub fn of(tracker: &TrackerOf) -> Self {
         let url = tracker.account.base_url.as_ref();
         let url = url.map_or("", BaseUrl::as_str);
         Self {
-            file: NetworkFile::new(Role::Tracker, tracker.name.as_str(), url),
+            file: NetworkFile::new("tracker", tracker.name.as_str(), url),
             scope: tracker.scope.to_vec(),
         }
     }
 
-    pub fn load(&self) -> Source {
+    pub fn load(&self) -> TrackerSource {
         self.file.load()
     }
 
@@ -372,8 +380,8 @@ impl SourceFile {
         });
     }
 
-    fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut Source)) {
-        self.file.change(|source: &mut Source| {
+    fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut TrackerSource)) {
+        self.file.change(|source: &mut TrackerSource| {
             source.facts = facts.or(source.facts.take());
             change(source);
         });
@@ -423,14 +431,14 @@ mod tests {
         }
     }
 
-    fn state<'a>(source: &'a Source, key: &str) -> Option<&'a str> {
+    fn state<'a>(source: &'a TrackerSource, key: &str) -> Option<&'a str> {
         let issue = source.issue(&[], key)?.as_ref().unwrap();
         Some(&issue.state)
     }
 
     #[test]
     fn an_older_refresh_does_not_overwrite_a_newer_one() {
-        let mut source = Source::default();
+        let mut source = TrackerSource::default();
         source.add(refresh(PROJECT, 200, found(&[issue("A-1", "new")])), 300);
 
         source.add(refresh(PROJECT, 100, found(&[issue("A-1", "old")])), 300);
@@ -447,7 +455,7 @@ mod tests {
     /// its Project's.
     #[test]
     fn an_issue_updated_since_the_refresh_began_stays() {
-        let mut source = Source::default();
+        let mut source = TrackerSource::default();
         source.add(refresh("/other", 200, found(&[issue("A-1", "new")])), 300);
 
         let both = [issue("A-1", "old"), issue("A-2", "old")];
@@ -459,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_time_in_the_future_is_overwritten() {
-        let mut source = Source::default();
+        let mut source = TrackerSource::default();
         let wrong = found(&[issue("A-1", "wrong clock")]);
         source.add(refresh(PROJECT, 900, wrong), 900);
 
@@ -470,7 +478,7 @@ mod tests {
 
     #[test]
     fn issues_no_project_has_any_more_are_dropped() {
-        let mut source = Source::default();
+        let mut source = TrackerSource::default();
         source.add(refresh(PROJECT, 100, found(&[issue("A-1", "")])), 100);
         source.add(refresh("/other", 100, found(&[issue("A-2", "")])), 100);
 

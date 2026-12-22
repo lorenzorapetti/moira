@@ -8,9 +8,9 @@ use std::thread;
 
 use serde::Serialize;
 
-use crate::cache::{Found, Refresh, Role, SourceFile};
+use crate::cache::{Found, Refresh, SourceKind, TrackerFile};
 use crate::clock;
-use crate::config::{Config, Text, TrackerKind, TrackerOf};
+use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::{self, ForgeOf};
 use crate::links;
@@ -23,10 +23,10 @@ use crate::wt::Wt;
 /// How the refresh of one source went.
 #[derive(Serialize)]
 pub struct Refreshed {
-    pub role: Role,
     /// The name of the account, or the host of the Forge.
     pub name: String,
-    pub kind: TrackerKind,
+    #[serde(flatten)]
+    pub kind: SourceKind,
     /// What failed, for any of its Projects. The others can be fine.
     pub error: Option<Error>,
     /// The Issues that weren't found.
@@ -95,7 +95,7 @@ pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>,
     thread::scope(|scope| {
         let trackers = sources
             .values()
-            .map(|projects| scope.spawn(move || refresh_source(context, projects)));
+            .map(|projects| scope.spawn(move || refresh_tracker(context, projects)));
         let forges = forges
             .values()
             .map(|projects| scope.spawn(move || Ok(prs::refresh(context, projects))));
@@ -150,11 +150,11 @@ fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> V
     keys
 }
 
-/// Refreshes one source for these Projects, which all have it, one after the
+/// Refreshes one Tracker account for these Projects, which all have it, one after the
 /// other. Each is saved as it arrives.
-fn refresh_source(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<Refreshed, Error> {
+fn refresh_tracker(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<Refreshed, Error> {
     let source = projects[0].1;
-    let file = SourceFile::of(&source);
+    let file = TrackerFile::of(&source);
     let _lock = file.lock_refresh();
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
@@ -200,9 +200,8 @@ fn refresh_source(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<R
     warnings.sort_unstable();
     warnings.dedup();
     Ok(Refreshed {
-        role: Role::Tracker,
         name: source.name.as_str().to_owned(),
-        kind: source.account.kind,
+        kind: SourceKind::Tracker(source.account.kind),
         error: Error::join(errors),
         warnings,
     })

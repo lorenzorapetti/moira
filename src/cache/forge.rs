@@ -5,10 +5,10 @@ use std::fs::File;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{NetworkFile, Role, is_newer};
+use crate::cache::{NetworkFile, is_newer};
 use crate::clock::{self, Time};
 use crate::error::Error;
-use crate::forge::{ForgeOf, PullRequest};
+use crate::forge::{ForgeOf, Found, PullRequest};
 
 /// What was fetched from one Forge.
 #[derive(Default, Deserialize, Serialize)]
@@ -46,7 +46,7 @@ pub struct PrRefresh<'a> {
     /// When it began to ask the Forge.
     pub began: Time,
     /// By branch.
-    pub lookups: Vec<(String, Result<Option<PullRequest>, Error>)>,
+    pub lookups: Vec<(String, Found)>,
 }
 
 impl ForgeSource {
@@ -111,7 +111,7 @@ pub struct ForgeFile(NetworkFile);
 impl ForgeFile {
     pub fn of(forge: &ForgeOf) -> Self {
         let api = forge.access.api(forge.host);
-        Self(NetworkFile::new(Role::Forge, forge.host, &api))
+        Self(NetworkFile::new("forge", forge.host, &api))
     }
 
     pub fn load(&self) -> ForgeSource {

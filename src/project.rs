@@ -250,24 +250,41 @@ pub fn origin(project: &str) -> Option<String> {
     Some(url.trim_end().to_owned())
 }
 
-/// The URLs of the remotes the branches of the Project at this path are pushed to,
-/// by branch. One git has no setting for is missing.
-pub fn push_urls(project: &str) -> HashMap<String, String> {
+/// The remote a branch is pushed to, as far as git's settings tell.
+pub struct PushRemote {
+    pub url: String,
+    /// False if the branch only tracks another one there, such as the one it was
+    /// made from. It can be pushed elsewhere then.
+    pub is_certain: bool,
+}
+
+/// The remotes of the branches of the Project at this path. A branch git has no
+/// setting for is missing.
+pub fn push_remotes(project: &str) -> HashMap<String, PushRemote> {
     let read = |args: &[&str]| git(Path::new(project), args).unwrap_or_default();
     let remotes = read(&["remote", "--verbose"]);
     let remotes: HashMap<&str, &str> = remotes
         .lines()
         .filter_map(|line| line.strip_suffix(" (push)")?.split_once('\t'))
         .collect();
-    let format = "--format=%(refname:lstrip=2) %(push:remotename)";
+    let format = "--format=%(refname) %(push:remotename) %(upstream:remotename) \
+                  %(upstream:remoteref)";
     let branches = read(&["for-each-ref", format, "refs/heads"]);
-    let branches = branches.lines().filter_map(|line| line.split_once(' '));
-    branches
-        .filter(|(_, remote)| !remote.is_empty())
-        // Without a name, as for the PR of a fork, the setting is the URL itself.
-        .map(|(branch, remote)| (branch, *remotes.get(remote).unwrap_or(&remote)))
-        .map(|(branch, url)| (branch.to_owned(), url.to_owned()))
-        .collect()
+    let remote = |line: &str| {
+        let mut fields = line.split(' ');
+        let (branch, remote) = (fields.next()?, fields.next()?);
+        let tracks_another = fields.next() == Some(remote) && fields.next() != Some(branch);
+        if remote.is_empty() {
+            return None;
+        }
+        let remote = PushRemote {
+            // Without a name, as for the PR of a fork, the setting is the URL itself.
+            url: (*remotes.get(remote).unwrap_or(&remote)).to_owned(),
+            is_certain: !tracks_another,
+        };
+        Some((branch.strip_prefix("refs/heads/")?.to_owned(), remote))
+    };
+    branches.lines().filter_map(remote).collect()
 }
 
 /// Where a branch exists.

@@ -8,7 +8,6 @@ use crate::error::{Error, Kind};
 use crate::forge::Repository;
 use crate::http::{self, Client, GraphqlError, Reason, Refusal};
 use crate::token::Token;
-use crate::tracker;
 
 pub const HOST: &str = "github.com";
 /// The REST API of that host.
@@ -78,5 +77,5 @@ pub fn refusal(error: &GraphqlError, otherwise: Option<Reason>) -> Refusal {
 }
 
 pub fn not_found(what: &str) -> Error {
-    tracker::not_found("GitHub", what)
+    Error::not_found("GitHub", what)
 }

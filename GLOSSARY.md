@@ -24,7 +24,7 @@ Where a Project's Issues live: one tracker account (Orbit, Linear or GitHub) and
 _Avoid_: Issue source, provider
 
 **Forge**:
-Where a Project's PRs and their checks live, found from the Project's git remote. Today only GitHub. A Project's Forge is independent of its Tracker: an Orbit-tracked Project still has its PRs on GitHub.
+Where a Project's PRs and their checks live, found from the Project's git remote unless the config names it. Today only GitHub. A Project's Forge is independent of its Tracker: an Orbit-tracked Project still has its PRs on GitHub.
 _Avoid_: Host, remote
 
 **Source**:

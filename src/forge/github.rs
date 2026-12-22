@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use crate::config::ForgeAccess;
 use crate::error::{Error, Kind};
-use crate::forge::{Checks, Counts, Head, Mergeability, PrState, PullRequest, Repository, Reviews};
+use crate::forge::{
+    Checks, Counts, Found, Head, Mergeability, PrState, PullRequest, Repository, Reviews,
+};
 use crate::github;
 use crate::graphql::{Page, rest};
 use crate::http::{Client, Query};
@@ -59,9 +61,6 @@ pub struct Github {
     /// Why there is no use in asking for anything else.
     down: Option<Error>,
 }
-
-/// What came of looking for the PR of a branch. None if it has no PR.
-pub type Lookup = Result<Option<PullRequest>, Error>;
 
 #[derive(Deserialize)]
 struct Reply<T> {
@@ -143,6 +142,16 @@ struct Workflow {
     name: String,
 }
 
+/// The next PRs of several branches.
+#[derive(Deserialize)]
+struct Pages {
+    /// Whose repository it is now. GitHub finds one by its old name too.
+    owner: Owner,
+    /// By the branch's name in the query.
+    #[serde(flatten)]
+    branches: BTreeMap<String, Page<GithubPr>>,
+}
+
 /// The search for the PR of one branch.
 struct Search<'a> {
     head: &'a Head,
@@ -155,14 +164,24 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// Takes the next PRs of the branch, the newest first. An open one wins,
-    /// otherwise the most recent.
-    fn add(&mut self, page: Page<GithubPr>) {
+    /// otherwise the most recent. `renamed` is an owner's old and new name.
+    fn add(&mut self, page: Page<GithubPr>, renamed: (&str, &str)) {
         self.after = page.next().map(str::to_owned);
+        let (old, new) = renamed;
+        let is_own = |login: &str| {
+            let mut owners = self.head.owners.iter();
+            owners.any(|owner| {
+                let owner = if owner.eq_ignore_ascii_case(old) {
+                    new
+                } else {
+                    owner
+                };
+                owner.eq_ignore_ascii_case(login)
+            })
+        };
         for pr in page.nodes {
             let owner = pr.head_repository_owner.as_ref();
-            let is_own =
-                owner.is_some_and(|owner| owner.login.eq_ignore_ascii_case(&self.head.owner));
-            if !is_own {
+            if !owner.is_some_and(|owner| is_own(&owner.login)) {
                 continue;
             }
             if pr.state() == PrState::Open {
@@ -190,7 +209,7 @@ impl Github {
     /// Finds the PRs in this repository whose commits come from these branches.
     /// Once GitHub itself fails, it doesn't ask for the rest, which then have
     /// the same error.
-    pub fn pull_requests(&mut self, repository: &Repository, heads: &[Head]) -> Vec<Lookup> {
+    pub fn pull_requests(&mut self, repository: &Repository, heads: &[Head]) -> Vec<Found> {
         let mut lookups = Vec::new();
         for heads in heads.chunks(AT_ONCE) {
             let found = match &self.down {
@@ -210,7 +229,7 @@ impl Github {
         lookups
     }
 
-    fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<Lookup>, Error> {
+    fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<Found>, Error> {
         let mut searches: Vec<Search> = heads
             .iter()
             .map(|head| Search {
@@ -255,20 +274,22 @@ impl Github {
             text: &text,
             is_change: false,
         };
-        let mut pages: BTreeMap<String, Page<GithubPr>> =
-            self.read(repository, "its PRs and checks", &query, variables)?;
+        let mut pages: Pages = self.read(repository, "its PRs and checks", &query, variables)?;
         for (at, search) in searches.iter_mut().enumerate() {
-            let page = pages.remove(&format!("branch{at}")).ok_or_else(|| {
-                let message = "can't read the answer of GitHub: a branch is missing";
-                Error::new(Kind::Unavailable, message)
-            })?;
-            search.add(page);
+            let page = pages
+                .branches
+                .remove(&format!("branch{at}"))
+                .ok_or_else(|| {
+                    let message = "can't read the answer of GitHub: a branch is missing";
+                    Error::new(Kind::Unavailable, message)
+                })?;
+            search.add(page, (&repository.owner, &pages.owner.login));
         }
         Ok(())
     }
 
     /// Turns the end of a search into its result, with the rest of the checks.
-    fn conclude(&self, repository: &Repository, search: Search) -> Lookup {
+    fn conclude(&self, repository: &Repository, search: Search) -> Found {
         if !search.is_over {
             // An open one could still come.
             let message = format!(
@@ -346,7 +367,8 @@ fn search_query(count: usize) -> String {
     }
     format!(
         "query PullRequests($owner: String!, $name: String!, $first: Int!{variables}) {{
-  repository(owner: $owner, name: $name) {{{fields}
+  repository(owner: $owner, name: $name) {{
+    owner {{ login }}{fields}
   }}
 }}{PR_FIELDS}{CHECK_FIELDS}"
     )
@@ -369,7 +391,7 @@ impl GithubPr {
             url: self.url,
             draft: self.is_draft,
             base: self.base_ref_name,
-            head: self.head_ref_oid,
+            head_commit: self.head_ref_oid,
             reviews: match self.review_decision.as_deref() {
                 Some("APPROVED") => Some(Reviews::Approved),
                 Some("CHANGES_REQUESTED") => Some(Reviews::ChangesRequested),

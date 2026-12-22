@@ -80,7 +80,7 @@ fn list_shows_the_pr_of_each_worktree_with_its_checks() {
         "state": "open",
         "draft": false,
         "base": "main",
-        "head": "5151515151515151515151515151515151515151",
+        "head_commit": "5151515151515151515151515151515151515151",
         "reviews": "review_required",
         "mergeability": "mergeable",
         // One of them ran twice.
@@ -121,6 +121,12 @@ fn page(prs: &[Value], next: Option<&str>) -> Value {
 fn reply(pages: [Value; 3]) -> Value {
     let [login, rotate_keys, unpushed] = pages;
     let pages = json!({"branch0": login, "branch1": rotate_keys, "branch2": unpushed});
+    answer(pages)
+}
+
+/// The same for these branches, by the name they have in the query.
+fn answer(mut pages: Value) -> Value {
+    pages["owner"] = json!({"login": "acme"});
     json!({"data": {"repository": pages}})
 }
 
@@ -290,7 +296,7 @@ fn a_pr_behind_those_of_many_forks_is_found() {
         "branch0": page(&[pr_with(&json!({"number": 40}))], None),
         "branch1": page(std::slice::from_ref(&fork), None),
     });
-    once(&json!({"data": {"repository": second}}));
+    once(&answer(second));
     once(&reply([
         // An open one can still come.
         page(&[fork.clone(), closed.clone()], Some("cursor-a")),
@@ -397,6 +403,72 @@ fn prs_from_my_fork_are_found() {
     assert_refreshed(&refresh(&sandbox));
 
     assert_eq!(github.take_variables("PullRequests")[0]["owner"], "acme");
+    assert_eq!(pr(&sandbox, 1).0["number"], 51);
+}
+
+/// The PR of each branch comes from the repository of this owner.
+fn prs_from(owner: &str) -> [Value; 3] {
+    let pr = pr_with(&json!({"headRepositoryOwner": {"login": owner}}));
+    [0, 1, 2].map(|_| page(std::slice::from_ref(&pr), None))
+}
+
+/// A branch made from `upstream/main` tracks that, which says nothing about where
+/// it is pushed.
+#[test]
+fn a_branch_that_only_tracks_its_base_is_looked_for_at_origin_too() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    let git = |args: &[&str]| sandbox.run_in("home/moira", "git", args);
+    let url = "https://127.0.0.1/upstream/shop.git";
+    git(&["remote", "add", "upstream", url]);
+    for branch in ["login", "rotate-keys"] {
+        git(&["config", &format!("branch.{branch}.remote"), "upstream"]);
+    }
+    git(&["config", "branch.login.merge", "refs/heads/main"]);
+    // This one is pushed there.
+    git(&[
+        "config",
+        "branch.rotate-keys.merge",
+        "refs/heads/rotate-keys",
+    ]);
+    github.answers("PullRequests", &reply(prs_from("acme")));
+
+    assert_refreshed(&refresh(&sandbox));
+
+    assert_eq!(pr(&sandbox, 0).0["number"], 51);
+    assert_eq!(pr(&sandbox, 1), (Value::Null, done()));
+}
+
+/// GitHub still finds a repository by its old name.
+#[test]
+fn prs_are_found_after_the_owner_was_renamed() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    let mut renamed = reply(prs_from("acme-inc"));
+    renamed["data"]["repository"]["owner"]["login"] = json!("acme-inc");
+    github.answers("PullRequests", &renamed);
+
+    assert_refreshed(&refresh(&sandbox));
+
+    assert_eq!(pr(&sandbox, 0).0["number"], 51);
+}
+
+#[test]
+fn my_fork_behind_an_ssh_alias_is_known() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    set_origin(&sandbox, "git@github-work:me/shop.git");
+    let config = forge_config(&sandbox, &github.server.url);
+    let path = sandbox.path("home/moira");
+    let project = format!("[project.{path:?}]\nforge = \"127.0.0.1/acme/shop\"\n");
+    sandbox.config(&(config + &project));
+    let [mine, _, _] = prs_from("me");
+    let [_, own, _] = prs_from("acme");
+    github.answers("PullRequests", &reply([mine, own, none()]));
+
+    assert_refreshed(&refresh(&sandbox));
+
+    assert_eq!(pr(&sandbox, 0).0["number"], 51);
     assert_eq!(pr(&sandbox, 1).0["number"], 51);
 }
 

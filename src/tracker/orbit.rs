@@ -14,7 +14,7 @@ use crate::http::Client;
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::{self, Issue, State, Tracker};
+use crate::tracker::{Issue, State, Tracker};
 
 pub struct Orbit {
     client: Client,
@@ -386,5 +386,5 @@ impl Status {
 }
 
 fn not_found(what: &str) -> Error {
-    tracker::not_found("Orbit", what)
+    Error::not_found("Orbit", what)
 }

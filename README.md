@@ -159,7 +159,7 @@ start_on_open = false       # only `moira start` Starts an Issue
 - **Checks** are summed up as `gh pr checks` does.
 - **`PR unknown`** and `not up to date` mean that the last refresh couldn't tell. Without a PR there is nothing. In JSON, `pr_lookup` says which it is.
 
-For github.com nothing has to be set up. The token comes from `GH_TOKEN` or `GITHUB_TOKEN`, or else from `gh auth token`. To use another one, or a GitHub Enterprise Server:
+For github.com nothing has to be set up. The token has to be able to read checks too, or the lookup fails. It comes from `GH_TOKEN` or `GITHUB_TOKEN`, or else from `gh auth token`. To use another one, or a GitHub Enterprise Server:
 
 ```toml
 [forge."github.com"]
@@ -168,7 +168,7 @@ token_file = "/run/secrets/github_token" # or token_command
 [forge."github.example.com"] # its API is at https://github.example.com/api/v3, or else set the base_url
 ```
 
-moira finds the repository from the remote `origin`. If that is your fork, or has an alias from your ssh config as its host, name the repository the PRs are in:
+moira finds the repository from the remote `origin`. If that is your fork, or has an alias from your ssh config as its host, name the repository the PRs are in. For a Project with its Issues in GitHub, it is also the default `scope`:
 
 ```toml
 [project."/path/to/repo"]

@@ -119,11 +119,6 @@ fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Erro
     errors.next().filter(|_| all_failed)
 }
 
-pub fn not_found(service: &str, what: &str) -> Error {
-    let message = format!("{service} has no {what}, or the token has no access to it");
-    Error::new(Kind::NotFound, message)
-}
-
 /// The Projects at these paths that have a Tracker.
 pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, TrackerOf<'a>)> {
     paths

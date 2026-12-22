@@ -62,7 +62,7 @@ $ moira list --json
               "state": "pending"
             },
             "draft": false,
-            "head": "5151515151515151515151515151515151515151",
+            "head_commit": "5151515151515151515151515151515151515151",
             "mergeability": "mergeable",
             "number": 51,
             "reviews": "review_required",
@@ -93,7 +93,7 @@ $ moira list --json
               "state": "passed"
             },
             "draft": false,
-            "head": "4747474747474747474747474747474747474747",
+            "head_commit": "4747474747474747474747474747474747474747",
             "mergeability": "unknown",
             "number": 47,
             "reviews": "approved",

@@ -12,7 +12,7 @@ use crate::graphql::{Nodes, Page, pages};
 use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{self, Issue, State, Tracker};
+use crate::tracker::{Issue, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.
 const PAGE: usize = 250;
@@ -474,5 +474,5 @@ fn refusal(error: &GraphqlError, wrong_input: Option<Reason>) -> Refusal {
 }
 
 fn not_found(what: &str) -> Error {
-    tracker::not_found("Linear", what)
+    Error::not_found("Linear", what)
 }

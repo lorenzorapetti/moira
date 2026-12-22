@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
-use crate::cache::SourceFile;
+use crate::cache::TrackerFile;
 use crate::clock;
 use crate::config::{Config, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
@@ -483,7 +483,7 @@ pub fn run(config: &Config, project: &str, key: &str) -> Writes {
 }
 
 fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
-    let file = SourceFile::of(source);
+    let file = TrackerFile::of(source);
     let until = Instant::now() + TIME;
     let began = clock::now();
     let tracker = tracker::connect(source, file.load().facts, Some(until))?;

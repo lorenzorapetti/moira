@@ -1,6 +1,6 @@
 //! Which branch `moira open KEY` opens for an Issue.
 
-use crate::cache::SourceFile;
+use crate::cache::TrackerFile;
 use crate::clock;
 use crate::config::Config;
 use crate::error::{Error, Kind};
@@ -143,7 +143,7 @@ fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<Strin
 /// Fetches the Issue from its Tracker, and caches it.
 fn fetch(config: &Config, project: &str, key: &str) -> Result<(Box<dyn Tracker>, Issue), Error> {
     let source = config.tracker(project).expect("a key is of a Tracker");
-    let file = SourceFile::of(&source);
+    let file = TrackerFile::of(&source);
     let tracker = tracker::connect(&source, file.load().facts, None)?;
     let began = clock::now();
     let issue = tracker.get(key);
