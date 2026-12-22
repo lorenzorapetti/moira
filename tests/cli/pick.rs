@@ -408,7 +408,7 @@ fn with_nothing_to_list_or_a_session_elsewhere_it_fails() {
     // Nothing has run in the repo yet.
     assert_eq!(
         scenario.run().error(),
-        "moira: there is nothing to go to yet: run moira inside a git repo to add it"
+        "moira: there is nothing to go to yet: name a git repo in the config or run moira inside it"
     );
 
     scenario.ctx["server"] = "studio".into();

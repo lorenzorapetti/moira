@@ -165,7 +165,7 @@ function M.choose()
     })
   end
   if #items == 0 then
-    binary.fail("there is nothing to go to yet: run moira inside a git repo to add it")
+    binary.fail("there is nothing to go to yet: name a git repo in the config or run moira inside it")
   end
 
   local notes = describe_sources(listed)

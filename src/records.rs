@@ -69,7 +69,7 @@ pub struct NewTab {
 
 /// Records a Tab in the `store`, which held `state` just now, and drops the closed
 /// ones of its Worktree. Returns whether the window is a Tab now: it isn't if Rex
-/// doesn't have it or moira doesn't have the Project.
+/// doesn't have it, or if the Project is neither registered nor new.
 pub fn add_tab(store: &Store, state: &State, tab: &NewTab) -> Result<bool, Error> {
     let NewTab {
         project,

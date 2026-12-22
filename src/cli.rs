@@ -466,7 +466,7 @@ fn print_listed(listed: &Listed) {
         folders,
     } = listed;
     if projects.is_empty() {
-        print(&"No Projects yet. Run moira inside a git repo to add it.");
+        print(&"No Projects yet. Name a git repo in the config or run moira inside it.");
     }
     for project in projects {
         let mut line = vec![project.name.as_str()];
@@ -757,7 +757,8 @@ fn session(config: &Config, command: &SessionCommand, json: bool) -> Result<(), 
         _ if json => print(&report),
         Some(session) => print(&format_args!("{project} uses {session}")),
         None => print(&format_args!(
-            "{project} has no session: not exactly one free session has all its panes in it"
+            "{project} has no session, and it isn't clear which one to link: \
+             choose one with `moira session use`"
         )),
     }
     Ok(())

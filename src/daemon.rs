@@ -286,11 +286,9 @@ impl Watch {
         windows.retain(|window| !state.has_tab(&window.id));
         // Read each time, because the user can change it. A broken one names no
         // Projects, and every other command says what is wrong with it.
-        let known = match Config::load_quietly() {
-            Ok(config) => project::load_quietly(&config, &self.store)?,
-            Err(_) => state.clone(),
-        };
-        let new = parallel::map(&windows, |window| new_tab(&state, &known, window));
+        let config = Config::load_quietly().ok();
+        let named = config.map_or_else(Vec::new, |config| project::only_in_config(&config, &state));
+        let new = parallel::map(&windows, |window| new_tab(&state, &named, window));
         self.waiting.extend(new.into_iter().flatten());
         Ok(())
     }
@@ -321,9 +319,9 @@ impl Watch {
     }
 }
 
-/// The window as a Tab of the Worktree it has a pane in, if that is of a `known` Project:
-/// one in the `state` or the config. If there are several, the first one counts.
-fn new_tab(state: &State, known: &State, window: &Window) -> Option<NewTab> {
+/// The window as a Tab of the Worktree it has a pane in, if that is of a Project in the
+/// `state` or of one `named` only in the config. If there are several, the first counts.
+fn new_tab(state: &State, named: &[String], window: &Window) -> Option<NewTab> {
     // A deleted folder is in no Worktree any more.
     let folders = window.folders.iter().filter(|folder| folder.is_dir());
     let mut worktrees = folders.filter_map(|folder| {
@@ -333,9 +331,11 @@ fn new_tab(state: &State, known: &State, window: &Window) -> Option<NewTab> {
             None
         })
     });
-    let (project, branch) = worktrees.find(|(project, _)| known.projects.contains_key(project))?;
+    let is_registered = |project: &String| state.projects.contains_key(project);
+    let (project, branch) =
+        worktrees.find(|(project, _)| is_registered(project) || named.contains(project))?;
     Some(NewTab {
-        is_new_project: !state.projects.contains_key(&project),
+        is_new_project: !is_registered(&project),
         project,
         branch,
         window: window.id.clone(),

@@ -164,6 +164,9 @@ fn assert_linked(sandbox: &Sandbox, session: Option<&str>, likely: &[&str]) {
 #[test]
 fn the_only_session_with_all_its_panes_in_the_project_is_linked() {
     let sandbox = sandbox();
+    // As a Worktree is during a rebase.
+    let detach = ["worktree", "add", "--quiet", "--detach", "../detached"];
+    sandbox.run_in("home/moira", "git", &detach);
     rex_has(
         &sandbox,
         &[
@@ -171,6 +174,7 @@ fn the_only_session_with_all_its_panes_in_the_project_is_linked() {
             ("session:a", &["home/moira"]),
             ("session:other", &["home/other"]),
             ("session:a", &["home/moira.feature", "home/moira/.git"]),
+            ("session:a", &["home/detached"]),
             ("session:none", &["home"]),
         ],
     );
@@ -299,6 +303,11 @@ fn a_living_session_stays_and_a_gone_one_is_replaced() {
 
     sandbox.rex_finds(&[("session:chosen", None)]);
     assert_linked(&sandbox, Some("session:a"), &[]);
+
+    // The one moira linked stays as well.
+    sandbox.rex_finds(&[("session:a", Some("session:a"))]);
+    rex_has(&sandbox, &[("session:b", &["home/moira"])]);
+    assert_linked(&sandbox, Some("session:a"), &[]);
 }
 
 #[test]
@@ -309,6 +318,16 @@ fn a_session_of_another_project_is_not_shared_without_asking() {
     rex_has(&sandbox, &[("session:a", &["home/moira"])]);
 
     assert_linked(&sandbox, None, &["session:a"]);
+
+    // Nor does it leave the other match as the only one.
+    rex_has(
+        &sandbox,
+        &[
+            ("session:a", &["home/moira"]),
+            ("session:b", &["home/moira"]),
+        ],
+    );
+    assert_linked(&sandbox, None, &["session:a", "session:b"]);
     assert_eq!(sandbox.state_of("home/moira"), json!({}));
 }
 
@@ -329,7 +348,8 @@ fn says_in_words_what_was_linked() {
     let sandbox = sandbox();
     let args = ["session", "link", "--project=moira"];
     rex_has(&sandbox, &[]);
-    let unclear = "moira has no session: not exactly one free session has all its panes in it\n";
+    let unclear = "moira has no session, and it isn't clear which one to link: \
+                   choose one with `moira session use`\n";
     assert_eq!(sandbox.moira(&args).stdout, unclear);
 
     rex_has(&sandbox, &[("session:a", &["home/moira"])]);

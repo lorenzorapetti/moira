@@ -16,9 +16,9 @@ use crate::state::{State, Store};
 pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>), Error> {
     let state = store.read()?;
     let current = current();
-    let found = unregistered(config, &state);
-    warn_of_paths(&found);
-    let mut new: Vec<String> = found.into_iter().filter_map(|(_, main)| main).collect();
+    let named = unregistered(config, &state);
+    warn_of_paths(&named);
+    let mut new: Vec<String> = named.into_iter().filter_map(|named| named.main).collect();
     new.extend(current.clone());
     new.retain(|path| !state.projects.contains_key(path));
     if new.is_empty() {
@@ -36,28 +36,46 @@ pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>
 /// write it. Warns about their paths as `register` does.
 pub fn load(config: &Config, store: &Store) -> Result<State, Error> {
     let state = store.read()?;
-    let found = unregistered(config, &state);
-    warn_of_paths(&found);
-    Ok(with_projects(state, found))
+    let named = unregistered(config, &state);
+    warn_of_paths(&named);
+    Ok(with_projects(state, named))
 }
 
 /// The same without the warnings, for whoever reads it again and again.
 pub fn load_quietly(config: &Config, store: &Store) -> Result<State, Error> {
     let state = store.read()?;
-    let found = unregistered(config, &state);
-    Ok(with_projects(state, found))
+    let named = unregistered(config, &state);
+    Ok(with_projects(state, named))
 }
 
-fn with_projects(mut state: State, found: Vec<(&str, Option<String>)>) -> State {
-    for main in found.into_iter().filter_map(|(_, main)| main) {
+/// The paths of the Projects that only the config names, not this state.
+pub fn only_in_config(config: &Config, state: &State) -> Vec<String> {
+    let named = unregistered(config, state).into_iter();
+    named
+        .filter_map(|named| named.main)
+        // The config can spell the path of a registered one differently.
+        .filter(|main| !state.projects.contains_key(main))
+        .collect()
+}
+
+/// A repo the config names, which isn't a Project in the state under that path.
+struct Named<'a> {
+    /// The path in the config.
+    path: &'a str,
+    /// The path that would identify the Project there. None if there is no main worktree.
+    main: Option<String>,
+}
+
+fn with_projects(mut state: State, named: Vec<Named>) -> State {
+    for main in named.into_iter().filter_map(|named| named.main) {
         state.project_mut(&main);
     }
     state
 }
 
-/// Warns about the paths that `unregistered` found, if they don't identify a Project.
-fn warn_of_paths(found: &[(&str, Option<String>)]) {
-    for (path, main) in found {
+/// Warns about the paths in the config that don't identify a Project.
+fn warn_of_paths(named: &[Named]) {
+    for Named { path, main } in named {
         match main {
             Some(main) if main != path => {
                 eprintln!("warning: the config names {path}, which git calls {main}: use that");
@@ -72,9 +90,8 @@ fn warn_of_paths(found: &[(&str, Option<String>)]) {
     }
 }
 
-/// The paths in the config that aren't Projects in the state, each with the one that
-/// would identify the Project there. None if there is no main worktree.
-fn unregistered<'a>(config: &'a Config, state: &State) -> Vec<(&'a str, Option<String>)> {
+/// The repos in the config whose paths there aren't Projects in the state.
+fn unregistered<'a>(config: &'a Config, state: &State) -> Vec<Named<'a>> {
     let paths = config.project_paths();
     let paths: Vec<&str> = paths
         .filter(|path| !state.projects.contains_key(*path))
@@ -83,7 +100,8 @@ fn unregistered<'a>(config: &'a Config, state: &State) -> Vec<(&'a str, Option<S
         let folder = Path::new(path);
         exists(folder).then(|| as_main_worktree(folder)).flatten()
     });
-    paths.into_iter().zip(mains).collect()
+    let named = paths.into_iter().zip(mains);
+    named.map(|(path, main)| Named { path, main }).collect()
 }
 
 /// The path of the repo moira runs in, which doesn't have to be a Project yet.

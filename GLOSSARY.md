@@ -5,7 +5,7 @@ moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its P
 ## Language
 
 **Project**:
-A git repository moira manages, known by the location of its main worktree. The config can name it, or the user adds it by running moira in it or picking its folder. It has a name, by default its folder's name, which need not be unique. It also has one Rex session, where its new Tabs open: the only one with all its panes in the Project, or else the one the user chooses. Two Projects may share a session, but only if the user chooses that.
+A git repository moira manages, known by the location of its main worktree. The config can name it, or the user adds it by running moira in it or picking its folder. It has a name, by default its folder's name, which need not be unique. It also has one Rex session, where its new Tabs open: the one the user chooses, or one moira links to it because no other has all its panes in the Project. Two Projects may share a session, but only if the user chooses that.
 _Avoid_: Repo, workspace
 
 **Worktree**:
