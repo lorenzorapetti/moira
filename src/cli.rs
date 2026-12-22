@@ -21,6 +21,7 @@ use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
+use crate::session_link::{self, SessionLinked};
 use crate::start;
 use crate::wt::{self, Hooks, Wt};
 
@@ -215,6 +216,13 @@ enum SessionCommand {
     /// Record the Project's session unless it has a living one, for the Rex plugin
     #[command(after_help = EXIT_CODES)]
     Record(SessionArgs),
+    /// Give a Project without a living session the only one with all its panes in it, for the Rex plugin
+    #[command(after_help = EXIT_CODES)]
+    Link {
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -376,6 +384,11 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
                 }
                 SessionCommand::Record(args) => {
                     records::record_session(&config, args.project.as_deref(), &args.session)
+                }
+                SessionCommand::Link { project } => {
+                    let linked = session_link::link(&config, project.as_deref())?;
+                    print_session_linked(&linked, cli.json);
+                    return Ok(ExitCode::SUCCESS);
                 }
             }?;
             print_session(&recorded, cli.json);
@@ -749,6 +762,17 @@ fn print_session(recorded: &SessionRecorded, json: bool) {
             "{} uses {}",
             recorded.project, recorded.session_id
         ));
+    }
+}
+
+fn print_session_linked(linked: &SessionLinked, json: bool) {
+    match &linked.session_id {
+        _ if json => print(&json!(linked)),
+        Some(session) => print(&format_args!("{} uses {session}", linked.project)),
+        None => print(&format_args!(
+            "{} has no session: not exactly one free session has all its panes in it",
+            linked.project
+        )),
     }
 }
 

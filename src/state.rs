@@ -74,6 +74,14 @@ impl Project {
             .map_or(&[], |records| &records.tabs)
     }
 
+    /// Makes this its session if it has none, or still the one that is `gone`. Another
+    /// process can have recorded one since moira looked, and the first wins.
+    pub fn record_session(&mut self, session: &str, gone: Option<&str>) {
+        if self.session_id.is_none() || self.session_id.as_deref() == gone {
+            self.session_id = Some(session.to_owned());
+        }
+    }
+
     /// The key of the Issue in the stored Issue Link of a branch.
     pub fn issue_key(&self, branch: &str) -> Option<&str> {
         self.worktrees.get(branch)?.issue.as_deref()

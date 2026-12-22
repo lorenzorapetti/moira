@@ -10,7 +10,7 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use crate::http::Orbit;
-use crate::sandbox::{Run, Sandbox, lookup};
+use crate::sandbox::{Run, Sandbox, lookup, read_windows};
 
 const APP: &str = "client:app";
 
@@ -79,6 +79,7 @@ impl Scenario {
         for session in ["session:a", "session:b", "session:made"] {
             sandbox.rex_finds(&[(session, Some(session))]);
         }
+        sandbox.rex_windows(&json!({}), &[]);
         let pwd = format!("file://host{}", sandbox.path("home/moira"));
         Self {
             sandbox,
@@ -396,6 +397,56 @@ fn without_a_session_the_palette_asks_and_the_answer_is_recorded() {
         scenario.sandbox.state_of("home/moira")["session_id"],
         "session:a"
     );
+}
+
+#[test]
+fn the_only_session_in_the_project_is_used_without_asking() {
+    let scenario = Scenario::new();
+    let sandbox = &scenario.sandbox;
+    let windows: [(&str, &str, &[&str]); 1] = [("window:1", "session:b", &["home/moira"])];
+    sandbox.rex_windows(&json!({}), &windows);
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert!(outcome.questions().is_empty());
+    assert_eq!(outcome.result["session_id"], "session:b");
+    let state = scenario.sandbox.state_of("home/moira");
+    assert_eq!(state["session_id"], "session:b");
+}
+
+#[test]
+fn the_likely_sessions_come_first_in_the_question() {
+    let mut scenario = Scenario::new();
+    let windows: [(&str, &str, &[&str]); 2] = [
+        ("window:1", "session:a", &["home/rex"]),
+        ("window:2", "session:b", &["home/rex", "home/moira"]),
+    ];
+    scenario.sandbox.rex_windows(&json!({}), &windows);
+    scenario.replies["session.list"] = sessions();
+    scenario.answers = vec!["session:b".into()];
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    let items = outcome.questions()[0]["items"].as_array().unwrap();
+    let ids: Vec<_> = items.iter().map(|item| &item["id"]).collect();
+    assert_eq!(ids, ["session:b", "new", "session:a"]);
+}
+
+/// Such as when a script in Rex fails.
+#[test]
+fn the_palette_still_asks_when_the_sessions_cannot_be_compared() {
+    let mut scenario = Scenario::new();
+    let sandbox = &scenario.sandbox;
+    sandbox.reply(&read_windows(&json!({})), "echo broken >&2; exit 1");
+    scenario.replies["session.list"] = sessions();
+    scenario.answers = vec!["session:a".into()];
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result["session_id"], "session:a");
 }
 
 #[test]

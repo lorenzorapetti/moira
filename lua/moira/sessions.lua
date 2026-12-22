@@ -20,11 +20,18 @@ local function is_living(session_id)
 end
 
 -- Records a session for a Project, given as { name, path }, that has none.
--- `options.choice` is its ID or `new`, and without it the palette asks. A new one
--- gets `options.windows`, if any. Returns the Project's session, or nil if the
+-- `options.choice` is its ID or `new`. Without it, moira takes the only session with
+-- all its panes in the Project, or else the palette asks. A new one gets `options.windows`, if any. Returns the Project's session, or nil if the
 -- user cancelled.
 function M.settle(project, options)
-  local choice = options.choice or palette.session(project, list_living())
+  local choice = options.choice
+  if choice == nil then
+    local linked, err = binary.try{ "session", "link", "--project=" .. project.path }
+    -- The user can still choose.
+    if err then rex.log("warn", "moira: can't compare the sessions: " .. err.message) end
+    if linked and linked.session_id then return linked.session_id end
+    choice = palette.session(project, list_living(), linked and linked.likely or {})
+  end
   if choice == nil then return nil end
   local session_id = choice
   if choice == "new" then

@@ -172,7 +172,7 @@ pub struct ForgeAccess {
     token: OnceLock<Result<Token, String>>,
 }
 
-/// What the config says about one Project. It doesn't make it a Project.
+/// What the config says about one Project. Naming it here is enough to make it one.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -410,6 +410,11 @@ impl Config {
         let configured = configured.map(|(name, access)| (name.as_str(), access));
         let default = || (github::HOST, &self.default_forge);
         configured.or_else(|| host.eq_ignore_ascii_case(github::HOST).then(default))
+    }
+
+    /// The paths of the Projects it names. They don't have to exist.
+    pub fn project_paths(&self) -> impl Iterator<Item = &str> {
+        self.projects.keys().map(|AbsolutePath(path)| path.as_str())
     }
 
     /// The name chosen for the Project at this path.

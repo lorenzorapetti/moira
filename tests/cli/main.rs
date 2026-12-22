@@ -21,6 +21,7 @@ mod records;
 mod refresh;
 mod rex;
 mod sandbox;
+mod session_link;
 mod start;
 mod state;
 mod version;

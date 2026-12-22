@@ -231,12 +231,12 @@ impl<'a> Cached<'a> {
     }
 }
 
-/// Registers the Project moira runs in, if it is new. Then lists the Project
-/// asked for, by name or path, or all of them with the folders that could become
+/// Registers the Projects of the config and the one moira runs in. Then lists the
+/// Project asked for, by name or path, or all of them with the folders that could become
 /// one, and forgets the Projects' stale records.
 pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let store = Store::open()?;
-    let (state, _) = project::register_current(&store)?;
+    let (state, _) = project::register(config, &store)?;
     let paths = project::select(config, &state, project)?;
     let trackers = tracker::of_projects(config, &paths);
     let mut sources = TrackerSources::new();

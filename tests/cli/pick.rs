@@ -206,6 +206,7 @@ fn a_project_whose_session_is_gone_is_asked_for_another() {
     let mut scenario = scenario(&["1", "session:b"]).with_session("session:a");
     let sandbox = &scenario.sandbox;
     let b = Some("session:b");
+    sandbox.rex_finds(&[("session:a", None)]);
     sandbox.rex_finds(&[("session:b", b), ("session:a", None)]);
     scenario.replies["session.list"] =
         json!({"ok": {"sessions": [{"session_id": "session:b", "label": "shared"}]}});

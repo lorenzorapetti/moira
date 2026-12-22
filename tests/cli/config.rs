@@ -277,15 +277,10 @@ fn a_malformed_config_stops_every_command_but_check() {
 #[test]
 fn a_binding_for_a_missing_path_only_warns() {
     let sandbox = Sandbox::new();
-    std::fs::create_dir(sandbox.dir("home/other")).unwrap();
-    sandbox.config(&format!(
-        "[project.\"/gone/moira\"]\n[project.\"{}\"]\n",
-        sandbox.path("home/other")
-    ));
+    sandbox.config("[project.\"/gone/moira\"]\n");
 
     let run = sandbox.moira(&["list", "--json"]);
 
-    // Neither binding registers a Project.
     assert_eq!(
         run.json(),
         json!({"projects": [], "sources": [], "folders": []})

@@ -22,6 +22,7 @@ mod reconcile;
 mod records;
 mod refresh;
 mod rex;
+mod session_link;
 mod start;
 mod state;
 mod token;

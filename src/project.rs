@@ -7,21 +7,70 @@ use std::path::{self, Path};
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
+use crate::parallel;
 use crate::process;
 use crate::state::{State, Store};
 
-/// Registers the Project moira runs in, if it is new. Returns the state and
-/// that Project's path, or None outside a repo.
-pub fn register_current(store: &Store) -> Result<(State, Option<String>), Error> {
+/// Registers the Projects of the config and the one moira runs in, as far as they are
+/// new. Returns the state and the path of the current one, or None outside a repo.
+pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>), Error> {
     let state = store.read()?;
     let current = current();
-    let state = match &current {
-        Some(path) if !state.projects.contains_key(path) => store.update(|state| {
+    let mut new: Vec<String> = Vec::new();
+    for (path, main) in unregistered(config, &state) {
+        match main {
+            Some(main) => {
+                if main != path {
+                    eprintln!("warning: the config names {path}, which git calls {main}: use that");
+                }
+                new.push(main);
+            }
+            // The config already warned of a missing path.
+            None if Path::new(path).exists() => eprintln!(
+                "warning: the config names {path}, which isn't the main worktree of a git repo, \
+                 so it isn't a Project"
+            ),
+            None => {}
+        }
+    }
+    new.extend(current.clone());
+    new.retain(|path| !state.projects.contains_key(path));
+    if new.is_empty() {
+        return Ok((state, current));
+    }
+    let state = store.update(|state| {
+        for path in &new {
             state.project_mut(path);
-        })?,
-        _ => state,
-    };
+        }
+    })?;
     Ok((state, current))
+}
+
+/// The state with the Projects of the config, for a command that doesn't write it.
+pub fn read(config: &Config, store: &Store) -> Result<State, Error> {
+    let mut state = store.read()?;
+    let new: Vec<String> = unregistered(config, &state)
+        .into_iter()
+        .filter_map(|(_, main)| main)
+        .collect();
+    for path in &new {
+        state.project_mut(path);
+    }
+    Ok(state)
+}
+
+/// The paths in the config that aren't Projects in the state, each with the one that
+/// would identify the Project there. None if there is no main worktree.
+fn unregistered<'a>(config: &'a Config, state: &State) -> Vec<(&'a str, Option<String>)> {
+    let paths = config.project_paths();
+    let paths: Vec<&str> = paths
+        .filter(|path| !state.projects.contains_key(*path))
+        .collect();
+    let mains = parallel::map(&paths, |path| {
+        let folder = Path::new(path);
+        exists(folder).then(|| as_main_worktree(folder)).flatten()
+    });
+    paths.into_iter().zip(mains).collect()
 }
 
 /// The path of the repo moira runs in, which doesn't have to be a Project yet.
@@ -66,7 +115,7 @@ fn choose_or(
     argument: Option<&str>,
     fallback: impl FnOnce(&State) -> Result<Option<String>, Error>,
 ) -> Result<(State, String, bool), Error> {
-    let (state, current) = register_current(store)?;
+    let (state, current) = register(config, store)?;
     let path = pick(config, &state, argument, current.as_deref(), fallback)?;
     let is_current = current.as_ref() == Some(&path);
     Ok((state, path, is_current))

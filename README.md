@@ -136,13 +136,13 @@ require("moira").setup{
 
 - **Worktrees**, with their Issue, and how many Tabs they have if there are several. Picking one goes to its Tab, as described [below](#opening-a-worktree).
 - **Your Issues without a Worktree.** Picking one makes the Worktree and its Tab, and [Starts](#start) the Issue.
-- **Projects.** Picking one shows its session. If it has none, moira asks for one, and a new session gets a shell in the Project's folder.
-- **Folders from zoxide** that are the main worktree of a git repo. Picking one makes it a Project and asks for its session.
+- **Projects.** Picking one shows its [session](#sessions). If moira has to ask for one, a new session gets a shell in the Project's folder.
+- **Folders from zoxide** that are the main worktree of a git repo. Picking one makes it a Project and shows its session in the same way.
 
 To use it for the first time:
 
-1. Add a Project: run `moira list` anywhere in its repo, or pick its folder if zoxide knows it.
-2. For its Issues to show up, set its `account` and `scope` in the [config](#issues) and run `moira refresh`.
+1. Add your Projects: name each in the [config](#issues) with a `[project."/path/to/repo"]` table, which can be empty. The path is the one of the main worktree. Or run `moira list` anywhere in a repo, or pick its folder if zoxide knows it.
+2. For their Issues to show up, set the `account` and `scope` in those tables and run `moira refresh`.
 3. Press `ctrl+b>p`, or the key you bound, and type to filter.
 
 It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was, and for which Projects `wt` failed.
@@ -153,13 +153,22 @@ It shows what was last fetched and never waits for the network. The text field s
 - **From a key or the palette** (`moira_open`, "Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
 - **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
-All go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest. The first time, moira asks which session the Project's Tabs open in. `moira session use <id>` changes it later.
+All go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest.
 
 Rex stops an action after 30 s, which includes worktrunk's `pre-start` hooks when you open from a key. Put slow work in `post-start`.
 
+### Sessions
+
+Each Project has a session where its new Tabs open. The first time it needs one, moira takes the only session that has all its panes in the repo or its Worktrees. If there is none, or several, it asks, with the likely ones first. It also asks if:
+
+- another Project already uses that session
+- moira can't tell where one of its panes is, such as one on another machine or one whose program has ended.
+
+moira keeps the session for as long as it exists. `moira session use <id>` changes it.
+
 ## Issue Links
 
-Tell moira in `~/.config/moira/config.toml` where a Project's Issues live:
+Tell moira in `~/.config/moira/config.toml` where a Project's Issues live. A repo named there is a Project from then on:
 
 ```toml
 [tracker.work]

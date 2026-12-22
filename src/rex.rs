@@ -120,6 +120,9 @@ pub struct Window {
     /// without a running program has none, and neither has one on another machine.
     #[serde(default)]
     pub folders: Vec<PathBuf>,
+    /// Whether it has such a pane without a folder.
+    #[serde(default)]
+    pub has_unknown: bool,
 }
 
 /// Reads every tab of Rex, or only what was just created and is still there.

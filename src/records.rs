@@ -127,11 +127,7 @@ pub fn record_session(
     }
     let gone = old.filter(|_| found[1].is_none());
     let state = store.update(|state| {
-        let recorded = &mut state.project_mut(&project).session_id;
-        // Another process can have recorded one since the check. The first wins.
-        if recorded.is_none() || recorded.as_deref() == gone {
-            *recorded = Some(session.to_owned());
-        }
+        state.project_mut(&project).record_session(session, gone);
     })?;
     let recorded = state.projects[&project].session_id.as_deref();
     Ok(SessionRecorded {

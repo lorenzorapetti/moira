@@ -49,8 +49,9 @@ function M.hooks(hooks)
 end
 
 -- Asks for the session of a Project, given as { name, path }, which can be one of
--- these living ones. Returns its ID, `new` or nil.
-function M.session(project, living)
+-- these living ones. The `likely` ones, given by ID, come first. Returns its ID, `new`
+-- or nil.
+function M.session(project, living, likely)
   local users = {}
   for _, other in ipairs(binary.run({ "list" }).projects) do
     if other.session_id and other.path ~= project.path then
@@ -58,8 +59,12 @@ function M.session(project, living)
       users[other.session_id] = others and others .. ", " .. other.name or other.name
     end
   end
-  local items = { { id = "new", title = "New session", icon = "plus" } }
-  for _, session in ipairs(living) do
+  local items, by_id = {}, {}
+  for _, session in ipairs(living) do by_id[session.session_id] = session end
+  local function add(session)
+    -- Gone, or there already.
+    if session == nil then return end
+    by_id[session.session_id] = nil
     local used_by = users[session.session_id]
     items[#items + 1] = {
       id = session.session_id,
@@ -68,6 +73,9 @@ function M.session(project, living)
       detail = used_by and "used by " .. used_by,
     }
   end
+  for _, id in ipairs(likely) do add(by_id[id]) end
+  items[#items + 1] = { id = "new", title = "New session", icon = "plus" }
+  for _, session in ipairs(living) do add(by_id[session.session_id]) end
   return M.pick{
     title = "Session for " .. project.name,
     placeholder = "Where its new Tabs open",

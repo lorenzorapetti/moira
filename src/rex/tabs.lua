@@ -1,6 +1,7 @@
 -- Returns the tabs of every session, or only of `session_id` and there only
--- `window_id`, each with the folders its panes' programs are in. An empty table
--- would become an object in JSON, so empty lists are left out.
+-- `window_id`, each with the folders its panes' programs are in, and whether there are
+-- panes without a known one. An empty table would become an object in JSON, so empty
+-- lists are left out.
 
 -- Returns nil for what isn't there any more, or has no such method. After any
 -- other error Rex can't tell the tabs, and the script fails.
@@ -22,7 +23,7 @@ for _, session in ipairs(sessions or {}) do
   local attached = call("session.attach", { session_id = id })
   for _, window in ipairs(attached and attached.view.windows or {}) do
     if only.window_id == nil or only.window_id == window.window_id then
-      local folders = {}
+      local folders, has_unknown = {}, false
       for _, layer in ipairs(window.layers or {}) do
         for _, block in ipairs(layer.blocks or {}) do
           -- A pane can run on another machine, where a path means something else.
@@ -33,13 +34,18 @@ for _, session in ipairs(sessions or {}) do
             method = "process",
           })
           local program = process and process.child
-          if program and program.cwd then table.insert(folders, program.cwd) end
+          if program and program.cwd then
+            table.insert(folders, program.cwd)
+          else
+            has_unknown = true
+          end
         end
       end
       table.insert(tabs, {
         window_id = window.window_id,
         session_id = id,
         folders = folders[1] and folders,
+        has_unknown = has_unknown,
       })
     end
   end
