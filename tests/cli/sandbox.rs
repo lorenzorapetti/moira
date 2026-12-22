@@ -207,6 +207,11 @@ scope = [\"ENG\", \"OPS\"]
         self.bind(folder, "linear", url, &["ENG", "OPS"]);
     }
 
+    /// Binds the Project at this folder to `acme/shop` of the GitHub at this URL.
+    pub fn bind_to_github_at(&self, folder: &str, url: &str) {
+        self.bind(folder, "github", url, &["acme/shop"]);
+    }
+
     fn bind(&self, folder: &str, kind: &str, url: &str, scope: &[&str]) {
         let path = self.path(folder);
         let token = self.path("home/token");

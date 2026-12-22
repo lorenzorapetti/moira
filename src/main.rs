@@ -3,6 +3,7 @@ mod cli;
 mod clock;
 mod config;
 mod error;
+mod forge;
 mod http;
 mod issue_branch;
 mod issue_key;

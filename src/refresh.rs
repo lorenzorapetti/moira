@@ -31,7 +31,7 @@ pub struct Refreshed {
 /// What to fetch for one Project.
 struct Wanted<'a> {
     path: &'a str,
-    scope: &'a [Text],
+    tracker: TrackerOf<'a>,
     /// The Issues of its Worktrees.
     keys: Vec<String>,
 }
@@ -76,11 +76,11 @@ fn read_wanted<'a>(
     Ok(thread::scope(|scope| {
         let threads: Vec<_> = projects
             .iter()
-            .filter_map(|(path, tracker)| Some((*path, tracker.scope, state.projects.get(*path)?)))
-            .map(|(path, project_scope, records)| {
+            .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
+            .map(|(path, tracker, records)| {
                 scope.spawn(move || Wanted {
                     path,
-                    scope: project_scope,
+                    tracker,
                     keys: worktree_issues(config, wt, path, records),
                 })
             })
@@ -134,9 +134,12 @@ fn refresh_source(
     let wanted = read_wanted(config, store, wt, projects)?;
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
-    let mut tracker = tracker::connect(source.account, file.load().facts, None);
+    // Why there is no use in asking for the next Project.
+    let mut down: Option<Error> = None;
     for wanted in &wanted {
         let began = clock::now();
+        let connect = || tracker::connect(&wanted.tracker, file.load().facts, None);
+        let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
                 let result = fetch(config, tracker.as_ref(), wanted);
@@ -154,15 +157,14 @@ fn refresh_source(
             }
             Err(error) => {
                 errors.push(error.clone());
-                // Asking again for the next Project wouldn't help.
                 if error.is_of_source() {
-                    tracker = Err(error.clone());
+                    down = Some(error.clone());
                 }
             }
         }
         let refresh = Refresh {
             project: wanted.path,
-            scope: wanted.scope,
+            scope: wanted.tracker.scope,
             began,
             result,
         };
@@ -181,7 +183,7 @@ fn refresh_source(
 /// Fetches my Issues that aren't done or cancelled and those of the Worktrees.
 /// It fails only without mine.
 fn fetch(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Found, Error> {
-    let mut mine = tracker.list_mine(wanted.scope)?;
+    let mut mine = tracker.list_mine()?;
     mine.retain(|issue| {
         wanted.keys.contains(&issue.key) || !config.is_done_or_cancelled(wanted.path, issue)
     });

@@ -1,0 +1,22 @@
+{
+  "errors": [
+    {
+      "path": [
+        "fragment IssueFields",
+        "status"
+      ],
+      "extensions": {
+        "code": "undefinedField",
+        "typeName": "Issue",
+        "fieldName": "status"
+      },
+      "locations": [
+        {
+          "line": 9,
+          "column": 3
+        }
+      ],
+      "message": "Field 'status' doesn't exist on type 'Issue'"
+    }
+  ]
+}

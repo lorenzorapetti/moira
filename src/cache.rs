@@ -80,7 +80,7 @@ pub struct Source {
     pub facts: Option<Value>,
     /// By the path of the Project's main worktree.
     projects: BTreeMap<String, Fetched>,
-    /// By key. Projects can share an Issue.
+    /// By the ID of `issue_id`. Projects can share an Issue.
     issues: BTreeMap<String, Dated>,
 }
 
@@ -122,6 +122,15 @@ pub struct Found {
     pub others: Vec<(String, Result<Issue, Error>)>,
 }
 
+/// What tells an Issue apart from all others of its account. A key such as `#42`
+/// needs its repository for that.
+fn issue_id(scope: &[Text], key: &str) -> String {
+    match scope {
+        [repository] if key.starts_with('#') => format!("{}{key}", repository.as_str()),
+        _ => key.to_owned(),
+    }
+}
+
 impl Found {
     /// Why some of the other Issues couldn't be read. One the Tracker doesn't
     /// have is no failure, since a guess can be wrong.
@@ -153,8 +162,10 @@ impl Source {
             .filter(|fetched| fetched.scope == scope)
     }
 
-    pub fn issue(&self, key: &str) -> Option<&Result<Issue, Error>> {
-        self.issues.get(key).map(|dated| &dated.issue)
+    /// The Issue with this key in a Project with this scope.
+    pub fn issue(&self, scope: &[Text], key: &str) -> Option<&Result<Issue, Error>> {
+        let dated = self.issues.get(&issue_id(scope, key));
+        dated.map(|dated| &dated.issue)
     }
 
     /// Adds what a refresh got for a Project. Whatever is newer than its
@@ -192,24 +203,27 @@ impl Source {
         project.others = others.iter().map(|(key, _)| key.clone()).collect();
         let mine = mine.into_iter().map(|issue| (issue.key.clone(), Ok(issue)));
         for (key, issue) in mine.chain(others) {
-            self.put(key, began, issue, now);
+            self.put(issue_id(scope, &key), began, issue, now);
         }
         // The rest belongs to no Project any more.
         let projects = self.projects.values();
-        let used: BTreeSet<&String> = projects
-            .flat_map(|project| project.mine.iter().chain(&project.others))
+        let used: BTreeSet<String> = projects
+            .flat_map(|project| {
+                let keys = project.mine.iter().chain(&project.others);
+                keys.map(|key| issue_id(&project.scope, key))
+            })
             .collect();
         self.issues
-            .retain(|key, issue| used.contains(key) || is_newer(issue.at));
+            .retain(|id, issue| used.contains(id) || is_newer(issue.at));
     }
 
     /// Replaces an Issue with what moira began to ask for at this time, unless
     /// it couldn't read it or has a newer one.
-    fn put(&mut self, key: String, began: Time, issue: Result<Issue, Error>, now: Time) {
+    fn put(&mut self, id: String, began: Time, issue: Result<Issue, Error>, now: Time) {
         let unread = matches!(&issue, Err(error) if error.kind != Kind::NotFound);
-        let old = self.issues.get(&key);
+        let old = self.issues.get(&id);
         if !unread && !old.is_some_and(|old| is_newer(old.at, began, now)) {
-            self.issues.insert(key, Dated { at: began, issue });
+            self.issues.insert(id, Dated { at: began, issue });
         }
     }
 }
@@ -225,6 +239,8 @@ pub struct SourceFile {
     /// Without its extension. None if there is no place for a cache.
     path: Option<PathBuf>,
     identity: Identity,
+    /// Of the Project it was opened for.
+    scope: Vec<Text>,
 }
 
 impl SourceFile {
@@ -238,6 +254,7 @@ impl SourceFile {
                 account: name.to_owned(),
                 base_url: url.map_or("", BaseUrl::as_str).to_owned(),
             },
+            scope: tracker.scope.to_vec(),
         }
     }
 
@@ -270,7 +287,7 @@ impl SourceFile {
     /// at this time.
     pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
         self.change(Some(facts), |source| {
-            source.put(key.to_owned(), began, issue, clock::now());
+            source.put(issue_id(&self.scope, key), began, issue, clock::now());
         });
     }
 
@@ -352,7 +369,7 @@ mod tests {
     }
 
     fn state<'a>(source: &'a Source, key: &str) -> Option<&'a str> {
-        let issue = source.issue(key)?.as_ref().unwrap();
+        let issue = source.issue(&[], key)?.as_ref().unwrap();
         Some(&issue.state)
     }
 

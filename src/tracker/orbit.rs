@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{self, Time};
-use crate::config::{Account, BaseUrl, StateKind, Text};
+use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::Client;
 use crate::start::{self, Rules, Skip, Started};
@@ -21,6 +21,8 @@ const FACTS_LAST: Time = 24 * 60 * 60 * 1000;
 
 pub struct Orbit {
     client: Client,
+    /// The keys of its projects.
+    scope: Vec<Text>,
     /// Locked also while Orbit is asked for a fact, so that it is asked once.
     facts: Mutex<Facts>,
 }
@@ -118,18 +120,23 @@ impl<T> Dated<T> {
 
 impl Orbit {
     pub fn new(
-        account: &Account,
+        tracker: &TrackerOf,
         token: &Token,
         facts: Option<Value>,
         until: Option<Instant>,
     ) -> Self {
-        let origin = account.base_url.as_ref().map_or("", BaseUrl::as_str);
+        let origin = tracker
+            .account
+            .base_url
+            .as_ref()
+            .map_or("", BaseUrl::as_str);
         let base_url = format!("{}/api/public/v1", origin.trim_end_matches('/'));
         let authorization = format!("Bearer {}", token.secret());
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Self {
             client: Client::new("Orbit", base_url, authorization, until),
+            scope: tracker.scope.to_vec(),
             facts: Mutex::new(facts.unwrap_or_default()),
         }
     }
@@ -269,12 +276,12 @@ impl Orbit {
         }
     }
 
-    /// The Issues of these projects, of one assignee or of everybody.
-    fn list(&self, scope: &[Text], only_mine: bool) -> Result<Vec<Issue>, Error> {
+    /// The Issues of the projects, of one assignee or of everybody.
+    fn list(&self, only_mine: bool) -> Result<Vec<Issue>, Error> {
         let me = self.me()?;
         let path = format!("/workspaces/{}/tasks", me.workspace_id);
         let mut issues = Vec::new();
-        for key in scope {
+        for key in &self.scope {
             let project = self.project(&me, key.as_str())?;
             let mut query = vec![("project_id", project.as_str())];
             if only_mine {
@@ -364,12 +371,12 @@ impl Tracker for Orbit {
         self.issue(&me, task)
     }
 
-    fn list_mine(&self, scope: &[Text]) -> Result<Vec<Issue>, Error> {
-        self.list(scope, true)
+    fn list_mine(&self) -> Result<Vec<Issue>, Error> {
+        self.list(true)
     }
 
-    fn list_all(&self, scope: &[Text]) -> Result<Vec<Issue>, Error> {
-        self.list(scope, false)
+    fn list_all(&self) -> Result<Vec<Issue>, Error> {
+        self.list(false)
     }
 
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {

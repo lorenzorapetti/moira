@@ -209,10 +209,11 @@ fn row(
     let fetched = tracker.and_then(|tracker| source?.project(path, tracker.scope));
     // Without it, the source has other Projects' Issues only.
     let source = source.filter(|_| fetched.is_some());
+    let scope = tracker.map_or(&[][..], |tracker| tracker.scope);
     let mine = fetched.map_or(&[][..], |fetched| &fetched.mine);
     let issues = mine
         .iter()
-        .filter_map(|key| source?.issue(key)?.as_ref().ok())
+        .filter_map(|key| source?.issue(scope, key)?.as_ref().ok())
         .filter(|issue| !config.is_done_or_cancelled(path, issue))
         .map(|issue| MyIssue {
             key: issue.key.clone(),
@@ -227,7 +228,7 @@ fn row(
         error: failure,
         session_id: records.session_id.clone(),
         branch: listing.branch,
-        worktrees: with_issues(config, source, path, records, listing.worktrees),
+        worktrees: with_issues(config, source, scope, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
         issues,
     };
@@ -238,6 +239,7 @@ fn row(
 fn with_issues(
     config: &Config,
     source: Option<&Source>,
+    scope: &[Text],
     path: &str,
     records: &state::Project,
     worktrees: Vec<wt::Worktree>,
@@ -247,7 +249,7 @@ fn with_issues(
         .map(|worktree| {
             let link = links::of(config, path, records, &worktree.branch);
             let issue = link.map(|Link { key, guess }| {
-                let found = source.and_then(|source| source.issue(&key));
+                let found = source.and_then(|source| source.issue(scope, &key));
                 let issue = found.and_then(|found| found.as_ref().ok());
                 Issue {
                     guess,

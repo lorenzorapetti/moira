@@ -35,7 +35,7 @@ A user-defined, ordered stage of an Issue (such as backlog, in progress, review,
 _Avoid_: Status (that is the tracker's own name)
 
 **Start**:
-Moving an Issue forward to a started State category and assigning it to me, done when work on it begins. An Issue already further along is never moved back. Where the Tracker has room for only one assignee, as in Linear, an Issue assigned to someone else stays theirs.
+Moving an Issue forward to a started State category and assigning it to me, done when work on it begins. An Issue already further along is never moved back. Where the Tracker has room for only one assignee, as in Linear, an Issue assigned to someone else stays theirs. Where the Tracker has no states between open and closed, as in a GitHub repository without planning statuses, the Issue is only assigned.
 
 **State kind**:
 What a State category means to moira: open, started, done or cancelled. Each State category has exactly one; moira's behaviour depends only on the kind, never on a category's name.

@@ -243,6 +243,12 @@ pub fn current_branch() -> Result<Option<String>, Error> {
     Ok((!branch.is_empty()).then(|| branch.to_owned()))
 }
 
+/// The URL of the remote `origin` of the Project at this path, if it has one.
+pub fn origin(project: &str) -> Option<String> {
+    let url = git(Path::new(project), &["remote", "get-url", "origin"]).ok()?;
+    Some(url.trim_end().to_owned())
+}
+
 /// Where a branch exists.
 pub struct Found {
     pub here: bool,

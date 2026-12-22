@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit or Linear, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
+It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, Linear or GitHub, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -65,7 +65,7 @@ kind = "linear" # or "orbit", which also needs a base_url, or "github"
 
 [project."/path/to/repo"]
 account = "work"
-scope = ["ENG"] # the prefixes of its keys; not needed for GitHub
+scope = ["ENG"] # the prefixes of its keys; for GitHub see below
 ```
 
 - **`moira link ENG-12`** stores that the current Worktree is for that Issue, and **`moira unlink`** clears it. `--branch` chooses another Worktree. In a shell, a GitHub key needs quotes: `moira link '#42'`.
@@ -75,7 +75,7 @@ A stored link lasts as long as the branch, even without a Worktree. Renaming the
 
 ## Issues
 
-For now, moira works with Issues in Orbit and Linear.
+moira works with Issues in Orbit, Linear and GitHub.
 
 ### Orbit
 
@@ -108,9 +108,26 @@ Create a personal API key in Linear under Settings → Security & access, with a
 
 New branches get the name Linear suggests, as in its "Copy git branch name".
 
+### GitHub
+
+```toml
+[tracker.github]
+kind = "github"
+
+[project."/path/to/third/repo"]
+account = "github"
+# scope = ["owner/name"] # the default is the repository of the remote `origin`
+```
+
+The token comes from `token_file` or `token_command`, or else from `GH_TOKEN` or `GITHUB_TOKEN`, or else from `gh auth token`. The one of `gh` can do everything moira needs. For a GitHub Enterprise Server, add `base_url = "https://github.example.com/api/v3"`.
+
+The default `scope` needs a remote with the host itself in its URL. With an alias from your ssh config, set the `scope`.
+
+An Issue's state is its [planning status](https://docs.github.com/graphql/reference/objects#planningstatus), such as "In progress". That is a public preview of GitHub's. An Issue without one is Open, Closed, Not planned or Duplicate. Where a repository has no planning statuses, a Start only assigns the Issue to you.
+
 ### Commands
 
-- **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is.
+- **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled and those of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
 

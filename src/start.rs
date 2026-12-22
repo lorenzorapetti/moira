@@ -48,6 +48,8 @@ pub enum Skip {
     AlreadyMine,
     /// It is this user's, and the Tracker has room for only one.
     AssignedTo(String),
+    /// The Tracker has no states between open and closed here.
+    NoStates,
 }
 
 /// One part of a Start, before the Tracker is asked for it.
@@ -122,19 +124,42 @@ impl<'a> Rules<'a> {
         stays_assigned: Option<Skip>,
         find_target: impl FnOnce() -> Result<Option<State>, Error>,
     ) -> Result<Plan, Error> {
+        self.plan_moving(state, stays_assigned, || {
+            Ok(match find_target()? {
+                None => Step::Settled(Outcome::Failed(self.no_target())),
+                Some(target) => match self.reached(state, &target) {
+                    Some(skip) => Step::Settled(Outcome::Skipped(skip)),
+                    None => Step::Needed(target),
+                },
+            })
+        })
+    }
+
+    /// The same for an Issue that can't be moved, for this reason.
+    pub fn plan_assigning_only(
+        &self,
+        state: &State,
+        stays_assigned: Option<Skip>,
+        stays_there: Skip,
+    ) -> Result<Plan, Error> {
+        self.plan_moving(state, stays_assigned, || {
+            Ok(Step::Settled(Outcome::Skipped(stays_there)))
+        })
+    }
+
+    fn plan_moving(
+        &self,
+        state: &State,
+        stays_assigned: Option<Skip>,
+        moving: impl FnOnce() -> Result<Step<State>, Error>,
+    ) -> Result<Plan, Error> {
         if let Some(over) = self.over(state) {
             return Ok(Plan {
                 moving: Step::Settled(Outcome::Skipped(over.clone())),
                 assigning: Step::Settled(Outcome::Skipped(over)),
             });
         }
-        let moving = match find_target()? {
-            None => Step::Settled(Outcome::Failed(self.no_target())),
-            Some(target) => match self.reached(state, &target) {
-                Some(skip) => Step::Settled(Outcome::Skipped(skip)),
-                None => Step::Needed(target),
-            },
-        };
+        let moving = moving()?;
         let assigning = match stays_assigned {
             Some(skip) => Step::Settled(Outcome::Skipped(skip)),
             None => Step::Needed(()),
@@ -224,6 +249,38 @@ impl Plan {
             assigning: self.assigning.outcome(&answer),
         }
     }
+
+    /// The same for a Tracker that needs a request for each part, so that one can
+    /// fail alone. Each returns the Issue as it is then, if the Tracker can say.
+    pub fn follow_apart(
+        self,
+        mut issue: Issue,
+        move_to: impl FnOnce(&State) -> Result<Option<Issue>, Error>,
+        assign: impl FnOnce() -> Result<Option<Issue>, Error>,
+    ) -> Started {
+        let moved: Result<(), Error> = self.moving.needed().map_or(Ok(()), |target| {
+            match move_to(target)? {
+                Some(moved) => issue = moved,
+                None => issue.set_state(target.clone()),
+            }
+            Ok(())
+        });
+        let assigned = match &moved {
+            // The next request would only be too many again.
+            Err(error) if error.kind == Kind::RateLimited => Err(error.clone()),
+            _ => self.assigning.needed().map_or(Ok(()), |()| {
+                if let Some(assigned) = assign()? {
+                    issue = assigned;
+                }
+                Ok(())
+            }),
+        };
+        Started {
+            issue,
+            moving: self.moving.outcome(&moved),
+            assigning: self.assigning.outcome(&assigned),
+        }
+    }
 }
 
 /// Starts an Issue, and once more if it changed in the meantime or the Tracker
@@ -247,15 +304,26 @@ pub fn retry_if(
     else {
         return Ok(started);
     };
-    attempt().or_else(|error| {
-        // What was skipped the first time stays that.
-        for part in started.parts() {
-            if part.error().is_some_and(|old| old.kind == kind) {
-                *part = Outcome::Failed(error.clone());
+    match attempt() {
+        Ok(mut again) => {
+            // By now it only looks as if there had been nothing to do.
+            for (part, old) in again.parts().into_iter().zip(started.parts()) {
+                if matches!(old, Outcome::Done) {
+                    *part = Outcome::Done;
+                }
             }
+            Ok(again)
         }
-        Ok(started)
-    })
+        Err(error) => {
+            // What was done or skipped the first time stays that.
+            for part in started.parts() {
+                if part.error().is_some_and(|old| old.kind == kind) {
+                    *part = Outcome::Failed(error.clone());
+                }
+            }
+            Ok(started)
+        }
+    }
 }
 
 impl Started {
@@ -305,6 +373,7 @@ impl Skip {
             Self::AlreadyFurther => "already further".into(),
             Self::AlreadyMine => "already mine".into(),
             Self::AssignedTo(name) => format!("assigned to {name}").into(),
+            Self::NoStates => "no planning statuses".into(),
         }
     }
 }
@@ -320,6 +389,9 @@ impl Writes {
                 (_, Outcome::Failed(_)) => return None,
                 (_, outcome) if outcome.is_over() => return None,
                 (Part::Move, Outcome::Done) => format!("Moved {key} to {state}"),
+                (Part::Move, Outcome::Skipped(Skip::NoStates)) => {
+                    format!("{key} stays {state}, since there are no planning statuses")
+                }
                 (Part::Move, Outcome::Skipped(_)) => format!("{key} is already {state}"),
                 (Part::Assign, Outcome::Done) => format!("Assigned {key} to you"),
                 (Part::Assign, Outcome::Skipped(Skip::AssignedTo(name))) => {
@@ -413,7 +485,7 @@ fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
     let file = SourceFile::of(source);
     let until = Instant::now() + TIME;
     let began = clock::now();
-    let tracker = tracker::connect(source.account, file.load().facts, Some(until))?;
+    let tracker = tracker::connect(source, file.load().facts, Some(until))?;
     let started = tracker.start(key, rules);
     let has_changed = started.as_ref().is_ok_and(|started| {
         let parts = [&started.moving, &started.assigning];

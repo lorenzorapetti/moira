@@ -1,7 +1,7 @@
 //! `config.toml`: what the user chose. moira only reads it.
 #![expect(
     dead_code,
-    reason = "everything is checked here, but the Trackers, the Forge, refresh and the dashboard aren't all there yet to use it"
+    reason = "everything is checked here, but the Forge, automatic refresh and the dashboard aren't all there yet to use it"
 )]
 
 use std::collections::{BTreeMap, HashSet};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Kind};
+use crate::forge;
 use crate::issue_key::KeyFormat;
 use crate::keys::Keys;
 use crate::token::{self, Service, Token};
@@ -125,7 +126,7 @@ pub struct TrackerOf<'a> {
     /// The name of the account.
     pub name: &'a Text,
     pub account: &'a Account,
-    /// Empty if the config leaves it out, which only GitHub allows.
+    /// For GitHub it is one repository, or empty if there is none to be found.
     pub scope: &'a [Text],
 }
 
@@ -150,6 +151,9 @@ pub struct Binding {
     pub start_on_open: Option<bool>,
     #[serde(default)]
     state_map: StateMap,
+    /// The repository of the Forge as a scope, for GitHub without its own.
+    #[serde(skip)]
+    default_scope: OnceLock<Vec<Text>>,
 }
 
 /// Text that isn't empty.
@@ -293,9 +297,20 @@ impl Config {
                     .accounts
                     .get(name)
                     .ok_or_else(|| format!("there is no [tracker.{}]", name.0))?;
-                // A GitHub scope defaults to the Forge's repo.
-                if !scoped && account.kind != TrackerKind::Github {
-                    return Err("scope is missing".to_owned());
+                match (account.kind, binding.scope.as_deref()) {
+                    // A key such as `#42` doesn't say which repository it is of.
+                    (TrackerKind::Github, Some(scope)) if scoped => match scope {
+                        [Text(repository)] if forge::is_repository(repository) => {}
+                        _ => {
+                            let problem =
+                                "a GitHub scope is one repository, such as [\"owner/name\"]";
+                            return Err(problem.to_owned());
+                        }
+                    },
+                    // It defaults to the Forge's repository.
+                    (TrackerKind::Github, _) => {}
+                    _ if !scoped => return Err("scope is missing".to_owned()),
+                    _ => {}
                 }
             }
             None if scoped => return Err("scope needs an account".to_owned()),
@@ -316,34 +331,50 @@ impl Config {
 
     /// How the Issue keys of the Project at this path look. None without a Tracker.
     pub fn key_format(&self, path: &str) -> Option<KeyFormat<'_>> {
-        let tracker = self.tracker(path)?;
-        Some(match tracker.account.kind {
-            TrackerKind::Orbit | TrackerKind::Linear => KeyFormat::Prefixed(tracker.scope),
+        let (_, account, binding) = self.bound(path)?;
+        Some(match account.kind {
+            TrackerKind::Orbit | TrackerKind::Linear => {
+                KeyFormat::Prefixed(binding.scope.as_deref().unwrap_or_default())
+            }
             TrackerKind::Github => KeyFormat::Number,
         })
     }
 
-    /// The Tracker of the Project at this path, if it has one.
-    pub fn tracker(&self, path: &str) -> Option<TrackerOf<'_>> {
+    /// The account of the Project at this path with its name, and the binding.
+    fn bound(&self, path: &str) -> Option<(&Text, &Account, &Binding)> {
         let binding = self.binding(path)?;
         let (name, account) = self.accounts.get_key_value(binding.account.as_ref()?)?;
+        Some((name, account, binding))
+    }
+
+    /// The Tracker of the Project at this path, if it has one. The first time,
+    /// this can ask git for the default scope.
+    pub fn tracker(&self, path: &str) -> Option<TrackerOf<'_>> {
+        let (name, account, binding) = self.bound(path)?;
+        let mut scope = binding.scope.as_deref().unwrap_or_default();
+        if scope.is_empty() && account.kind == TrackerKind::Github {
+            scope = binding.default_scope.get_or_init(|| {
+                let repository = forge::repository(path, account.github_host());
+                repository.into_iter().map(Text).collect()
+            });
+        }
         Some(TrackerOf {
             name,
             account,
-            scope: binding.scope.as_deref().unwrap_or_default(),
+            scope,
         })
     }
 
     /// The state a Start moves the Issues of this Project to, if it was chosen.
     pub fn start_state(&self, project: &str) -> Option<&Text> {
         let own = self.binding(project)?.start_state.as_ref();
-        own.or_else(|| self.tracker(project)?.account.start_state.as_ref())
+        own.or_else(|| self.bound(project)?.1.start_state.as_ref())
     }
 
     /// Whether making an Issue's Worktree in this Project Starts the Issue.
     pub fn starts_on_open(&self, project: &str) -> bool {
         let own = self.binding(project).and_then(|own| own.start_on_open);
-        let account = || self.tracker(project)?.account.start_on_open;
+        let account = || self.bound(project)?.1.start_on_open;
         own.or_else(account).unwrap_or(true)
     }
 
@@ -426,10 +457,15 @@ impl Account {
             TrackerKind::Orbit => Service::Orbit,
             TrackerKind::Linear => Service::Linear,
             TrackerKind::Github => Service::Github {
-                host: self.base_url.as_ref().map_or("github.com", BaseUrl::host),
+                host: self.github_host(),
             },
         };
         read_once(&self.token, &self.token_file, &self.token_command, service)
+    }
+
+    /// The host of its repositories, if it is one of GitHub.
+    pub fn github_host(&self) -> &str {
+        self.base_url.as_ref().map_or("github.com", BaseUrl::host)
     }
 }
 

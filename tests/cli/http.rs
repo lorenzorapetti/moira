@@ -336,3 +336,50 @@ impl Linear {
             .collect()
     }
 }
+
+/// GitHub's GraphQL API with the repository `acme/shop`. My Issues there are
+/// #42 (Todo), #12 (In progress), #9 (open, without a planning status), #3
+/// (Done), #4 (Not planned) and #6 (Duplicate). Its replies were recorded, and
+/// then the names, titles and numbers replaced.
+pub struct Github {
+    pub server: Server,
+}
+
+impl Github {
+    pub fn start() -> Self {
+        let github = Self {
+            server: Server::start(),
+        };
+        github.replies("Viewer", "viewer");
+        github.replies("Issues", "mine");
+        github
+    }
+
+    /// A request for this operation.
+    pub fn operation(name: &str) -> String {
+        format!("POST /graphql {name}")
+    }
+
+    /// GitHub answers this operation with this fixture.
+    pub fn replies(&self, operation: &str, reply: &str) {
+        self.answers(operation, &Self::fixture(reply));
+    }
+
+    pub fn answers(&self, operation: &str, reply: &Value) {
+        let reply = reply.to_string();
+        self.server.reply(&Self::operation(operation), 200, &reply);
+    }
+
+    pub fn fixture(name: &str) -> Value {
+        serde_json::from_str(&read_fixture("github", name)).expect("the fixture is JSON")
+    }
+
+    /// The variables of the requests for this operation since they were last taken.
+    pub fn take_variables(&self, operation: &str) -> Vec<Value> {
+        let requests = self.server.take_requests().into_iter();
+        requests
+            .filter(|request| request.path == Self::operation(operation))
+            .map(|request| request.body["variables"].clone())
+            .collect()
+    }
+}

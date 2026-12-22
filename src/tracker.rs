@@ -1,5 +1,6 @@
 //! What moira asks of any Tracker. Each kind of Tracker has an adapter.
 
+mod github;
 mod linear;
 mod orbit;
 
@@ -9,7 +10,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{Account, Config, StateKind, Text, TrackerKind, TrackerOf};
+use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::start::{Rules, Started};
 
@@ -46,8 +47,8 @@ pub struct State {
     pub position: i64,
 }
 
-/// The intents of moira. Errors have one of the kinds `auth`, `not_found`,
-/// `conflict`, `rate_limited` and `unavailable`.
+/// The intents of moira, for the Tracker of one Project. Errors have one of the
+/// kinds `auth`, `not_found`, `conflict`, `rate_limited` and `unavailable`.
 pub trait Tracker: Send + Sync {
     fn get(&self, key: &str) -> Result<Issue, Error>;
 
@@ -80,12 +81,12 @@ pub trait Tracker: Send + Sync {
         found
     }
 
-    /// The Issues assigned to me in this scope, done and cancelled ones included.
-    fn list_mine(&self, scope: &[Text]) -> Result<Vec<Issue>, Error>;
+    /// The Issues assigned to me in its scope, done and cancelled ones included.
+    fn list_mine(&self) -> Result<Vec<Issue>, Error>;
 
-    /// Every Issue in this scope.
+    /// Every Issue in its scope.
     #[expect(dead_code, reason = "for the dashboard's toggle")]
-    fn list_all(&self, scope: &[Text]) -> Result<Vec<Issue>, Error>;
+    fn list_all(&self) -> Result<Vec<Issue>, Error>;
 
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.
     #[expect(dead_code, reason = "guesses come from the branch's name alone")]
@@ -122,39 +123,28 @@ fn not_found(service: &str, what: &str) -> Error {
     Error::new(Kind::NotFound, message)
 }
 
-/// The Projects at these paths that have a Tracker moira can read.
+/// The Projects at these paths that have a Tracker.
 pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, TrackerOf<'a>)> {
     paths
         .iter()
         .filter_map(|path| Some((*path, config.tracker(path)?)))
-        .filter(|(_, tracker)| is_supported(tracker.account.kind))
         .collect()
 }
 
-/// Whether `connect` has an adapter for this kind of Tracker.
-fn is_supported(kind: TrackerKind) -> bool {
-    match kind {
-        TrackerKind::Orbit | TrackerKind::Linear => true,
-        TrackerKind::Github => false,
-    }
-}
-
-/// The adapter for an account, with the facts of the run before. All it asks
+/// The adapter for a Project's Tracker, with the facts of the run before. All it asks
 /// for has to be over by `until`.
 pub fn connect(
-    account: &Account,
+    tracker: &TrackerOf,
     facts: Option<Value>,
     until: Option<Instant>,
 ) -> Result<Box<dyn Tracker>, Error> {
-    let token = account
+    let token = tracker
+        .account
         .token()
         .map_err(|reason| Error::new(Kind::Auth, reason))?;
-    match account.kind {
-        TrackerKind::Orbit => Ok(Box::new(orbit::Orbit::new(account, token, facts, until))),
-        TrackerKind::Linear => Ok(Box::new(linear::Linear::new(account, token, until))),
-        TrackerKind::Github => Err(Error::new(
-            Kind::Unavailable,
-            format!("moira can't read {} yet", account.kind.name()),
-        )),
-    }
+    Ok(match tracker.account.kind {
+        TrackerKind::Orbit => Box::new(orbit::Orbit::new(tracker, token, facts, until)),
+        TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, until)),
+        TrackerKind::Github => Box::new(github::Github::new(tracker, token, until)?),
+    })
 }

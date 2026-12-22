@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{Account, BaseUrl, StateKind, Text};
+use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
@@ -127,6 +127,8 @@ const TYPES: [&str; 7] = [
 
 pub struct Linear {
     client: Client,
+    /// The keys of its teams.
+    scope: Vec<Text>,
 }
 
 #[derive(Deserialize)]
@@ -267,14 +269,15 @@ struct PageInfo {
 }
 
 impl Linear {
-    pub fn new(account: &Account, token: &Token, until: Option<Instant>) -> Self {
-        let origin = account.base_url.as_ref();
+    pub fn new(tracker: &TrackerOf, token: &Token, until: Option<Instant>) -> Self {
+        let origin = tracker.account.base_url.as_ref();
         let origin = origin.map_or("https://api.linear.app", BaseUrl::as_str);
         let url = format!("{}/graphql", origin.trim_end_matches('/'));
         // Only an OAuth token would go with `Bearer`.
         let authorization = token.secret().to_owned();
         Self {
             client: Client::new("Linear", url, authorization, until),
+            scope: tracker.scope.to_vec(),
         }
     }
 
@@ -339,9 +342,9 @@ impl Linear {
         }))
     }
 
-    /// The Issues of these teams, of one assignee or of everybody.
-    fn list(&self, scope: &[Text], only_mine: bool) -> Result<Vec<Issue>, Error> {
-        let teams = scope.iter().map(|key| key.as_str().to_uppercase());
+    /// The Issues of the teams, of one assignee or of everybody.
+    fn list(&self, only_mine: bool) -> Result<Vec<Issue>, Error> {
+        let teams = self.scope.iter().map(|key| key.as_str().to_uppercase());
         let teams: Vec<String> = teams.collect();
         let mut filter = json!({"team": {"key": {"in": teams}}});
         if only_mine {
@@ -398,12 +401,12 @@ impl Tracker for Linear {
         found
     }
 
-    fn list_mine(&self, scope: &[Text]) -> Result<Vec<Issue>, Error> {
-        self.list(scope, true)
+    fn list_mine(&self) -> Result<Vec<Issue>, Error> {
+        self.list(true)
     }
 
-    fn list_all(&self, scope: &[Text]) -> Result<Vec<Issue>, Error> {
-        self.list(scope, false)
+    fn list_all(&self) -> Result<Vec<Issue>, Error> {
+        self.list(false)
     }
 
     fn find_by_branch(&self, branch: &str) -> Result<Option<Issue>, Error> {

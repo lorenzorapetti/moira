@@ -167,6 +167,18 @@ fn check_names_the_problem() {
             "[project.\"/moira\"]: scope needs an account",
         ),
         (
+            "[tracker.hub]\nkind = \"github\"\n[project.\"/moira\"]\naccount = \"hub\"\n\
+             scope = [\"acme/shop\", \"acme/api\"]"
+                .to_owned(),
+            "[project.\"/moira\"]: a GitHub scope is one repository, such as [\"owner/name\"]",
+        ),
+        (
+            "[tracker.hub]\nkind = \"github\"\n[project.\"/moira\"]\naccount = \"hub\"\n\
+             scope = [\"shop\"]"
+                .to_owned(),
+            "[project.\"/moira\"]: a GitHub scope is one repository, such as [\"owner/name\"]",
+        ),
+        (
             "[tracker.lab]\nkind = \"orbit\"".to_owned(),
             "[tracker.lab]: base_url is missing",
         ),

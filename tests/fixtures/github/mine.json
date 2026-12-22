@@ -1,0 +1,102 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "nodes": [
+          {
+            "number": 42,
+            "title": "Fix the login",
+            "url": "https://github.com/acme/shop/issues/42",
+            "state": "OPEN",
+            "stateReason": null,
+            "status": {
+              "id": "IS_kgAD",
+              "name": "Todo",
+              "category": {
+                "key": "planned",
+                "state": "OPEN",
+                "stateReason": null
+              }
+            }
+          },
+          {
+            "number": 12,
+            "title": "Rotate the keys",
+            "url": "https://github.com/acme/shop/issues/12",
+            "state": "OPEN",
+            "stateReason": null,
+            "status": {
+              "id": "IS_kgAE",
+              "name": "In progress",
+              "category": {
+                "key": "started",
+                "state": "OPEN",
+                "stateReason": null
+              }
+            }
+          },
+          {
+            "number": 9,
+            "title": "Older than planning statuses",
+            "url": "https://github.com/acme/shop/issues/9",
+            "state": "OPEN",
+            "stateReason": null,
+            "status": null
+          },
+          {
+            "number": 3,
+            "title": "An old Issue",
+            "url": "https://github.com/acme/shop/issues/3",
+            "state": "CLOSED",
+            "stateReason": "COMPLETED",
+            "status": {
+              "id": "IS_kgAF",
+              "name": "Done",
+              "category": {
+                "key": "completed",
+                "state": "CLOSED",
+                "stateReason": "COMPLETED"
+              }
+            }
+          },
+          {
+            "number": 4,
+            "title": "Not worth it",
+            "url": "https://github.com/acme/shop/issues/4",
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+            "status": {
+              "id": "IS_kgAG",
+              "name": "Not planned",
+              "category": {
+                "key": "not_planned",
+                "state": "CLOSED",
+                "stateReason": "NOT_PLANNED"
+              }
+            }
+          },
+          {
+            "number": 6,
+            "title": "The same Issue",
+            "url": "https://github.com/acme/shop/issues/6",
+            "state": "CLOSED",
+            "stateReason": "DUPLICATE",
+            "status": {
+              "id": "IS_kgAH",
+              "name": "Duplicate",
+              "category": {
+                "key": "duplicate",
+                "state": "CLOSED",
+                "stateReason": "DUPLICATE"
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "cursor-1"
+        }
+      }
+    }
+  }
+}

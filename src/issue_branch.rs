@@ -144,7 +144,7 @@ fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<Strin
 fn fetch(config: &Config, project: &str, key: &str) -> Result<(Box<dyn Tracker>, Issue), Error> {
     let source = config.tracker(project).expect("a key is of a Tracker");
     let file = SourceFile::of(&source);
-    let tracker = tracker::connect(source.account, file.load().facts, None)?;
+    let tracker = tracker::connect(&source, file.load().facts, None)?;
     let began = clock::now();
     let issue = tracker.get(key);
     file.save_issue(key, began, issue.clone(), tracker.facts());

@@ -1,0 +1,105 @@
+{
+  "data": {
+    "viewer": {
+      "id": "U_me"
+    },
+    "repository": {
+      "planningStatuses": {
+        "nodes": [
+          {
+            "id": "IS_kgAA",
+            "name": "Draft",
+            "category": {
+              "key": "backlog",
+              "state": "OPEN",
+              "stateReason": null
+            }
+          },
+          {
+            "id": "IS_kgAC",
+            "name": "Backlog",
+            "category": {
+              "key": "backlog",
+              "state": "OPEN",
+              "stateReason": null
+            }
+          },
+          {
+            "id": "IS_kgAD",
+            "name": "Todo",
+            "category": {
+              "key": "planned",
+              "state": "OPEN",
+              "stateReason": null
+            }
+          },
+          {
+            "id": "IS_kgAE",
+            "name": "In progress",
+            "category": {
+              "key": "started",
+              "state": "OPEN",
+              "stateReason": null
+            }
+          },
+          {
+            "id": "IS_kgAI",
+            "name": "In review",
+            "category": {
+              "key": "started",
+              "state": "OPEN",
+              "stateReason": null
+            }
+          },
+          {
+            "id": "IS_kgAF",
+            "name": "Done",
+            "category": {
+              "key": "completed",
+              "state": "CLOSED",
+              "stateReason": "COMPLETED"
+            }
+          },
+          {
+            "id": "IS_kgAG",
+            "name": "Not planned",
+            "category": {
+              "key": "not_planned",
+              "state": "CLOSED",
+              "stateReason": "NOT_PLANNED"
+            }
+          },
+          {
+            "id": "IS_kgAH",
+            "name": "Duplicate",
+            "category": {
+              "key": "duplicate",
+              "state": "CLOSED",
+              "stateReason": "DUPLICATE"
+            }
+          }
+        ]
+      },
+      "issue": {
+        "id": "I_42",
+        "assignees": {
+          "nodes": []
+        },
+        "number": 42,
+        "title": "Fix the login",
+        "url": "https://github.com/acme/shop/issues/42",
+        "state": "OPEN",
+        "stateReason": null,
+        "status": {
+          "id": "IS_kgAD",
+          "name": "Todo",
+          "category": {
+            "key": "planned",
+            "state": "OPEN",
+            "stateReason": null
+          }
+        }
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@ use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, RequestBuilder};
 
+use crate::clock;
 use crate::error::{Error, Kind};
 
 /// How long one request may take.
@@ -48,15 +49,19 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn of_status(status: u16, is_change: bool) -> Self {
-        match status {
+    fn of_answer(answer: &Answer, detail: &str, is_change: bool) -> Self {
+        match answer.status {
             401 => Self::BadToken,
+            // GitHub's answer to too many requests.
+            403 if answer.retry_after.is_some() || detail.contains("rate limit") => {
+                Self::TooManyRequests
+            }
             403 => Self::NoAccess,
             404 => Self::Missing,
             409 => Self::Conflict,
             429 => Self::TooManyRequests,
             422 if is_change => Self::BadChange,
-            _ => Self::Status(status),
+            status => Self::Status(status),
         }
     }
 }
@@ -64,14 +69,16 @@ impl Reason {
 /// What a service sent back, whatever it says.
 struct Answer {
     status: u16,
-    /// The seconds in `Retry-After`.
+    /// How many seconds to wait before the next request, if it says so.
     retry_after: Option<u64>,
     body: Vec<u8>,
 }
 
-/// The part of an RFC 9457 error moira shows.
+/// The part of an error moira shows.
 #[derive(Deserialize)]
 struct Problem {
+    /// As in RFC 9457, or else as GitHub calls it.
+    #[serde(alias = "message")]
     detail: String,
 }
 
@@ -105,6 +112,12 @@ struct GraphqlReply {
 #[derive(Deserialize)]
 pub struct GraphqlError {
     pub message: String,
+    /// Only GitHub has it here.
+    #[serde(default, rename = "type")]
+    pub error_type: Option<String>,
+    /// The fields that lead to what failed.
+    #[serde(default)]
+    pub path: Vec<Value>,
     /// What the service adds, in its own format.
     #[serde(default)]
     pub extensions: Value,
@@ -201,7 +214,7 @@ impl Client {
                 let Refusal { reason, detail } = explain(error);
                 let reason = reason.unwrap_or_else(|| match answer.status {
                     200 => Reason::Unknown,
-                    status => Reason::of_status(status, is_change),
+                    _ => Reason::of_answer(answer, &detail, is_change),
                 });
                 return Err(self.refused(reason, &detail, answer.retry_after));
             }
@@ -281,8 +294,17 @@ impl Client {
             return Err(Error::new(Kind::Unavailable, message));
         }
         let mut response = send(time).map_err(unreachable)?;
-        let retry_after = response.headers().get("Retry-After");
-        let retry_after = retry_after.and_then(|wait| wait.to_str().ok()?.parse().ok());
+        let number = |name: &str| -> Option<u64> {
+            let value = response.headers().get(name)?;
+            value.to_str().ok()?.parse().ok()
+        };
+        // GitHub says when its count of requests starts again, in seconds since 1970.
+        let until_reset = || {
+            let is_used_up = number("X-RateLimit-Remaining")? == 0;
+            let reset = number("X-RateLimit-Reset").filter(|_| is_used_up)?;
+            Some(reset.saturating_sub(clock::now() / 1000))
+        };
+        let retry_after = number("Retry-After").or_else(until_reset);
         Ok(Answer {
             status: response.status().as_u16(),
             retry_after,
@@ -300,7 +322,7 @@ impl Client {
             |_| format!("is its base_url right? ({})", self.base_url),
             |problem: Problem| problem.detail,
         );
-        let reason = Reason::of_status(answer.status, is_change);
+        let reason = Reason::of_answer(answer, &detail, is_change);
         Err(self.refused(reason, &detail, answer.retry_after))
     }
 

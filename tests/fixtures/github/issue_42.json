@@ -1,0 +1,22 @@
+{
+  "data": {
+    "repository": {
+      "issue": {
+        "number": 42,
+        "title": "Fix the login",
+        "url": "https://github.com/acme/shop/issues/42",
+        "state": "OPEN",
+        "stateReason": null,
+        "status": {
+          "id": "IS_kgAD",
+          "name": "Todo",
+          "category": {
+            "key": "planned",
+            "state": "OPEN",
+            "stateReason": null
+          }
+        }
+      }
+    }
+  }
+}
