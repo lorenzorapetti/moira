@@ -17,7 +17,7 @@ Commands:
   unlink   Clear the stored Issue Link of a Worktree
   tab      Work with the Tabs of a Worktree
   session  Work with a Project's Rex session
-  daemon   Follow Rex in the background for as long as it runs, as the only copy
+  daemon   Follow Rex for as long as it runs and refresh what is old, as the only copy
   config   Work with the config file
   version  Show the protocol, the wt version found and whether it is supported
 
@@ -263,7 +263,7 @@ Exit codes:
 
 $ moira daemon
 
-Follow Rex in the background for as long as it runs, as the only copy
+Follow Rex for as long as it runs and refresh what is old, as the only copy
 
 Usage: moira daemon [OPTIONS]
 

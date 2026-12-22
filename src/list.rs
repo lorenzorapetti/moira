@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
 use crate::cache::standing::Standing;
-use crate::cache::{LastRefresh, SourceKind, TrackerFile, TrackerSource};
+use crate::cache::{LastRefresh, SourceId, SourceKind, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerOf};
 use crate::error::Error;
@@ -30,10 +30,8 @@ pub struct Listed {
 /// What the cache has of a network source.
 #[derive(Serialize)]
 pub struct SourceRow {
-    /// The name of the account, or the host of the Forge.
-    pub name: String,
     #[serde(flatten)]
-    pub kind: SourceKind,
+    pub source: SourceId,
     /// Seconds since it was fetched for the Project where that is the longest
     /// ago. None if it never was for any of them.
     pub age: Option<u64>,
@@ -262,9 +260,11 @@ fn tracker_rows<'a>(
             let fetched = source.project(path, tracker.scope);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        let kind = config.accounts[*name].kind;
-        let kind = SourceKind::Tracker(kind);
-        source_row(config, name.as_str(), kind, &source.standing, fetched)
+        let id = SourceId {
+            name: name.as_str().to_owned(),
+            kind: SourceKind::Tracker(config.accounts[*name].kind),
+        };
+        source_row(config, id, &source.standing, fetched)
     })
 }
 
@@ -276,16 +276,18 @@ fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item 
             let fetched = source.project(path, forge);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        let kind = SourceKind::Forge(*kind);
-        source_row(config, host, kind, &source.standing, fetched)
+        let id = SourceId {
+            name: (*host).to_owned(),
+            kind: SourceKind::Forge(*kind),
+        };
+        source_row(config, id, &source.standing, fetched)
     })
 }
 
 /// Sums up a source from the last refresh of each of its Projects.
 fn source_row<'a>(
     config: &Config,
-    name: &str,
-    kind: SourceKind,
+    source: SourceId,
     standing: &Standing,
     projects: impl Iterator<Item = (&'a str, Option<&'a LastRefresh>)>,
 ) -> SourceRow {
@@ -296,7 +298,7 @@ fn source_row<'a>(
     let mut never_fetched = Vec::new();
     let mut errors = Vec::new();
     for (path, last) in projects {
-        is_due |= max_age.is_some_and(|max_age| standing.is_due(last, max_age, now));
+        is_due |= max_age.is_some_and(|max_age| standing.is_due(last, max_age, None, now));
         match last.and_then(|last| last.at) {
             Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
             None => never_fetched.push(project::name(config, path).to_owned()),
@@ -304,8 +306,7 @@ fn source_row<'a>(
         errors.extend(last.and_then(|last| last.error.clone()));
     }
     SourceRow {
-        name: name.to_owned(),
-        kind,
+        source,
         age: oldest.map(|at| now.saturating_sub(at) / 1000),
         never_fetched,
         error: Error::join(errors),

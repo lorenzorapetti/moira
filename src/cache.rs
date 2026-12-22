@@ -5,6 +5,7 @@ pub mod forge;
 pub mod standing;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -111,6 +112,21 @@ fn listing_file(project: &str) -> Option<PathBuf> {
     Some(xdg::cache_dir()?.join(VERSION).join("wt-list").join(name))
 }
 
+/// Which network source it is. For people it is `lab (Orbit)`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SourceId {
+    /// The name of the account, or the host of the Forge.
+    pub name: String,
+    #[serde(flatten)]
+    pub kind: SourceKind,
+}
+
+impl Display for SourceId {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{} ({})", self.name, self.kind.name())
+    }
+}
+
 /// What a network source is, as `role` and `kind` in JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "role", content = "kind", rename_all = "snake_case")]
@@ -126,11 +142,6 @@ impl SourceKind {
             Self::Tracker(kind) => kind.name(),
             Self::Forge(ForgeKind::Github) => "GitHub",
         }
-    }
-
-    /// The source with this name, for people.
-    pub fn describe(self, name: &str) -> String {
-        format!("{name} ({})", self.name())
     }
 }
 

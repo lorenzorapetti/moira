@@ -194,7 +194,9 @@ fn a_missing_token_is_logged_once_and_leaves_the_cache_as_it_was() {
         sandbox.refresh_every("60s");
         assert_eq!(refresh(&sandbox).code, Some(0));
         sandbox.time_passes(10 * MINUTE);
-        fs::remove_file(sandbox.dir(token)).unwrap();
+        let token = sandbox.dir(token);
+        let secret = fs::read(&token).unwrap();
+        fs::remove_file(&token).unwrap();
         let cache = || fs::read(&sandbox.source_files(".json")[0]).unwrap();
         let before = cache();
         orbit.server.take_requests();
@@ -202,18 +204,22 @@ fn a_missing_token_is_logged_once_and_leaves_the_cache_as_it_was() {
 
         let mut events = sandbox.rex_events();
         let daemon = Daemon::start(&sandbox);
+        // It looks for the token each time.
         for app in ["client:1", "client:2", "client:3"] {
             join(&mut events, app, "app");
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(A_WHILE);
         }
-        let log = end_after_a_while(daemon, events).stderr;
-
-        let warning = format!("warning: {source}: can't read token_file ");
-        assert_eq!(log.matches(&warning).count(), 1, "{log}");
-        assert_eq!(log.lines().count(), 2, "{log}");
         assert_eq!(cache(), before);
         assert!(orbit.server.take_requests().is_empty());
         assert!(github.server.take_requests().is_empty());
+
+        fs::write(&token, secret).unwrap();
+        join(&mut events, "client:4", "app");
+        wait_until("the cache is refreshed", || cache() != before);
+        let log = end_after_a_while(daemon, events).stderr;
+        let warning = format!("warning: {source}: can't read token_file ");
+        assert_eq!(log.matches(&warning).count(), 1, "{log}");
+        assert_eq!(log.lines().count(), 2, "{log}");
     }
 }
 
@@ -234,26 +240,14 @@ fn a_rejected_token_is_saved_and_tried_again_only_by_the_next_daemon() {
     let log = end_after_a_while(daemon, events).stderr;
     assert_eq!(log.matches("warning: lab (Orbit): ").count(), 1, "{log}");
 
-    // The next one is at it at once, but only once.
-    sandbox.rex_apps(&[]);
+    // The next one is at it at once, but only once, also when it would work again.
     let mut events = sandbox.rex_events();
     let daemon = Daemon::start(&sandbox);
     join(&mut events, "client:app", "app");
     wait_for_refresh(&sandbox, &orbit);
-    daemon.kill();
-    drop(events);
-
-    // This one starts with a token that works, which is rejected later.
     orbit.server.reply(&Orbit::mine(), 200, &fixture("mine_1"));
-    assert_eq!(refresh(&sandbox).code, Some(0));
-    let mut events = sandbox.rex_events();
-    let daemon = Daemon::start(&sandbox);
-    join(&mut events, "client:app", "app");
-    orbit.fails(&Orbit::mine(), 401, "unauthorized");
-    refresh(&sandbox);
-    orbit.server.reply(&Orbit::mine(), 200, &fixture("mine_1"));
-    orbit.server.take_requests();
     sandbox.time_passes(100 * MINUTE);
+    join(&mut events, "client:new", "app");
     assert_nothing_is_fetched(&orbit, NEXT_CHECK);
     daemon.kill();
     drop(events);

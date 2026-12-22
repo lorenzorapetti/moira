@@ -135,26 +135,25 @@ impl Standing {
     }
 
     /// Whether an automatic refresh should fetch a Project whose last refresh was
-    /// this one, if any. `max_age` is how old what it fetched may be.
-    pub fn is_due(&self, last: Option<&LastRefresh>, max_age: Time, now: Time) -> bool {
-        self.is_due_since(0, last, max_age, now)
-    }
-
-    /// The same for a process that runs since `started` and gives a token that was
-    /// rejected before that one more try.
-    pub fn is_due_since(
+    /// this one, if any. `max_age` is how old what it fetched may be. A token that
+    /// was rejected before `daemon_started` gets one more try.
+    pub fn is_due(
         &self,
-        started: Time,
         last: Option<&LastRefresh>,
         max_age: Time,
+        daemon_started: Option<Time>,
         now: Time,
     ) -> bool {
-        let was_rejected = self.token_rejected_at.is_some();
-        if self.token_rejected_at.is_some_and(|at| at >= started)
-            || self.low_budget_left(now).is_some()
-        {
+        if self.low_budget_left(now).is_some() {
             return false;
         }
+        // Since when a try counts as the one more, if the token needs it.
+        let retry_token_at = match (self.token_rejected_at, daemon_started) {
+            (None, _) => None,
+            // One after now is from a clock that was wrong.
+            (Some(at), Some(started)) if at < started || now < at => Some(started),
+            (Some(_), _) => return false,
+        };
         let retry_at = match self.trouble {
             Some(Trouble::RateLimited { wait } | Trouble::Unreachable { wait, .. }) => {
                 if wait.left(now).is_some() {
@@ -171,7 +170,7 @@ impl Standing {
         let is_old = now.checked_sub(tried).is_none_or(|age| age >= max_age);
         is_old
             || retry_at.is_some_and(|retry_at| tried < retry_at)
-            || (was_rejected && tried < started)
+            || retry_token_at.is_some_and(|started| tried < started)
     }
 }
 
@@ -208,13 +207,13 @@ mod tests {
     }
 
     fn is_due(standing: &Standing, last: Time, now: Time) -> bool {
-        standing.is_due(Some(&tried(last)), MINUTE, now)
+        standing.is_due(Some(&tried(last)), MINUTE, None, now)
     }
 
     #[test]
     fn what_is_old_or_was_never_fetched_is_due() {
         let standing = Standing::default();
-        assert!(standing.is_due(None, MINUTE, NOW));
+        assert!(standing.is_due(None, MINUTE, None, NOW));
         assert!(!is_due(&standing, NOW - MINUTE + 1, NOW));
         assert!(is_due(&standing, NOW - MINUTE, NOW));
         // From a clock that was wrong.
@@ -230,7 +229,7 @@ mod tests {
             let retry = now + minutes * MINUTE;
             assert!(!is_due(&standing, now, retry - 1), "{minutes}");
             // Also with an interval that is longer than the wait.
-            assert!(standing.is_due(Some(&tried(now)), 60 * MINUTE, retry));
+            assert!(standing.is_due(Some(&tried(now)), 60 * MINUTE, None, retry));
             // Another Project was tried since then.
             assert!(!is_due(&standing, retry, retry));
             now = retry;
@@ -259,9 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_token_gets_one_more_try_by_what_started_since() {
+    fn a_rejected_token_gets_one_more_try_by_a_daemon_that_started_since() {
         let is_due_since = |standing: &Standing, started, last, now| {
-            standing.is_due_since(started, Some(&tried(last)), 5 * MINUTE, now)
+            standing.is_due(Some(&tried(last)), 5 * MINUTE, Some(started), now)
         };
         let rejected = Standing::default().after(&failed(Kind::Auth), NOW);
         assert!(!is_due_since(&rejected, NOW, NOW, NOW + 100 * MINUTE));
@@ -271,6 +270,10 @@ mod tests {
 
         let again = rejected.after(&failed(Kind::Auth), started + 1);
         assert!(!is_due_since(&again, started, started, NOW + 100 * MINUTE));
+
+        // From a clock that was wrong.
+        let ahead = Standing::default().after(&failed(Kind::Auth), NOW + 60 * MINUTE);
+        assert!(is_due_since(&ahead, NOW, NOW + 60 * MINUTE, NOW));
 
         // Nobody looked at the token, so the try is still to come.
         let unreachable = rejected.after(&failed(Kind::Unavailable), started);

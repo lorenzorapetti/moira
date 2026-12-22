@@ -1,8 +1,8 @@
 //! Fetching the PRs of Worktrees from a Forge.
 
-use crate::cache::SourceKind;
 use crate::cache::forge::{ForgeFile, PrRefresh};
 use crate::cache::standing::Outcome;
+use crate::cache::{SourceId, SourceKind};
 use crate::clock;
 use crate::error::Error;
 use crate::forge::github::Github;
@@ -15,19 +15,18 @@ use crate::refresh::{Context, Refreshed};
 /// after the other. Each is saved as it arrives. None if there is nothing to do.
 pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refreshed> {
     let source = &projects[0].1;
-    let kind = SourceKind::Forge(source.kind);
-    let report = |error| Refreshed {
+    let id = SourceId {
         name: source.host.to_owned(),
-        kind,
+        kind: SourceKind::Forge(source.kind),
+    };
+    let report = |error| Refreshed {
+        source: id.clone(),
         error,
         warnings: Vec::new(),
         lacks_token: false,
     };
-    if context.trigger.leaves_out(source.host, kind) {
-        return None;
-    }
     let file = ForgeFile::of(source);
-    let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
+    let turn = match Turn::take(context.trigger, file.source_file(), &id) {
         Ok(turn) => turn?,
         Err(error) => return Some(report(Some(error))),
     };
@@ -41,6 +40,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
+    let token = || source.access.token(source.host);
     let mut github = None;
     let mut has_answered = false;
     let mut lacks_token = false;
@@ -71,16 +71,14 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         } else if let Some(error) = &turn.refusal {
             errors.push(error.clone());
             continue;
+        } else if let Some(error) = context.trigger.missing_token(token) {
+            lacks_token = true;
+            errors.push(error);
+            continue;
         } else {
             let connect = || Github::connect(source.host, source.access, turn.limit);
             match github.get_or_insert_with(connect) {
                 Ok(github) => github.pull_requests(&forge.repository, &heads),
-                // Without a token it doesn't connect.
-                Err(error) if !context.trigger.saves_missing_token() => {
-                    lacks_token = true;
-                    errors.push(error.clone());
-                    continue;
-                }
                 Err(error) => heads.iter().map(|_| Err(error.clone())).collect(),
             }
         };

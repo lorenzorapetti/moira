@@ -3,10 +3,11 @@
 use std::time::{Duration, Instant};
 
 use crate::cache::standing::{Outcome, Standing};
-use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceKind};
+use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceId};
 use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
 use crate::http::Limit;
+use crate::token::Token;
 
 /// How long one refresh may ask a source.
 const TIME: Duration = Duration::from_secs(60);
@@ -21,30 +22,39 @@ pub enum Trigger<'a> {
     Typed { at: Time },
     /// Only what is at least this old, in milliseconds, and only from sources
     /// that nobody else asks and that can take it.
-    Automatic { max_age: Time },
-    /// The same for the daemon, which does it again and again.
-    Daemon {
+    Automatic {
         max_age: Time,
-        /// When it started. A token rejected before that gets one more try.
-        started: Time,
-        /// The sources to leave alone for now, by name.
-        resting: &'a [(String, SourceKind)],
+        /// Only for the refreshes of the daemon.
+        daemon: Option<ByDaemon<'a>>,
     },
 }
 
-impl Trigger<'_> {
-    /// Whether this refresh leaves out a source, whatever the cache says.
-    pub fn leaves_out(self, name: &str, kind: SourceKind) -> bool {
-        let Self::Daemon { resting, .. } = self else {
-            return false;
-        };
-        resting.iter().any(|rest| rest.0 == name && rest.1 == kind)
+/// What is different when the daemon refreshes, which it does again and again.
+#[derive(Clone, Copy)]
+pub struct ByDaemon<'a> {
+    /// When it started. A token rejected before that gets one more try.
+    pub started: Time,
+    /// The sources to leave alone for now, whatever the cache says.
+    pub resting: &'a [SourceId],
+}
+
+impl<'a> Trigger<'a> {
+    fn daemon(self) -> Option<ByDaemon<'a>> {
+        match self {
+            Self::Typed { .. } => None,
+            Self::Automatic { daemon, .. } => daemon,
+        }
     }
 
-    /// Whether the cache should say that there is no token. The daemon can lack one
-    /// that the user's shell has.
-    pub fn saves_missing_token(self) -> bool {
-        !matches!(self, Self::Daemon { .. })
+    /// Why the daemon has to leave out a source without saving anything. It can lack
+    /// a token that the user's shell has. Others save that there is none, and read
+    /// the token only when they need it.
+    pub fn missing_token<'t>(
+        self,
+        token: impl FnOnce() -> Result<&'t Token, &'t str>,
+    ) -> Option<Error> {
+        self.daemon()?;
+        token().err().map(|reason| Error::new(Kind::Auth, reason))
     }
 }
 
@@ -63,19 +73,24 @@ pub struct Turn<'a> {
 
 impl<'a> Turn<'a> {
     /// Waits for the turn if the user asked for the refresh. Otherwise it is None
-    /// if another process has it. `service` is the source for people.
+    /// if another process has it, or if the daemon leaves the source alone.
     pub fn take(
         trigger: Trigger<'a>,
         file: &'a NetworkFile,
-        service: &str,
+        source: &SourceId,
     ) -> Result<Option<Self>, Error> {
+        let daemon = trigger.daemon();
+        if daemon.is_some_and(|daemon| daemon.resting.contains(source)) {
+            return Ok(None);
+        }
+        let service = source.kind.name();
         let patience = match trigger {
             Trigger::Typed { .. } => PATIENCE,
-            Trigger::Automatic { .. } | Trigger::Daemon { .. } => Duration::ZERO,
+            Trigger::Automatic { .. } => Duration::ZERO,
         };
         let lock = match (file.lock_refresh(patience), trigger) {
             (Some(lock), _) => lock,
-            (None, Trigger::Automatic { .. } | Trigger::Daemon { .. }) => return Ok(None),
+            (None, Trigger::Automatic { .. }) => return Ok(None),
             (None, Trigger::Typed { .. }) => {
                 let time = patience.as_secs();
                 let message = format!("another moira kept asking {service} for {time} s");
@@ -112,12 +127,10 @@ impl<'a> Turn<'a> {
     fn is_for(&self, last: Option<&LastRefresh>) -> bool {
         match self.trigger {
             Trigger::Typed { .. } => true,
-            Trigger::Automatic { max_age } => self.standing.is_due(last, max_age, self.began),
-            Trigger::Daemon {
-                max_age, started, ..
-            } => self
-                .standing
-                .is_due_since(started, last, max_age, self.began),
+            Trigger::Automatic { max_age, daemon } => {
+                let started = daemon.map(|daemon| daemon.started);
+                self.standing.is_due(last, max_age, started, self.began)
+            }
         }
     }
 

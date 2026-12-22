@@ -11,7 +11,7 @@ use std::thread;
 use serde::Serialize;
 
 use crate::cache::standing::Outcome;
-use crate::cache::{Found, Refresh, SourceKind, TrackerFile};
+use crate::cache::{Found, Refresh, SourceId, SourceKind, TrackerFile};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -19,8 +19,8 @@ use crate::forge::{self, ForgeOf};
 use crate::links;
 use crate::parallel;
 use crate::project;
-pub use crate::refresh::turn::Trigger;
 use crate::refresh::turn::Turn;
+pub use crate::refresh::turn::{ByDaemon, Trigger};
 use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
 use crate::worktrees::{self, Worktrees};
@@ -29,10 +29,8 @@ use crate::wt::Wt;
 /// How the refresh of one source went.
 #[derive(Serialize)]
 pub struct Refreshed {
-    /// The name of the account, or the host of the Forge.
-    pub name: String,
     #[serde(flatten)]
-    pub kind: SourceKind,
+    pub source: SourceId,
     /// What failed, for any of its Projects. The others can be fine.
     pub error: Option<Error>,
     /// The Issues that weren't found.
@@ -167,19 +165,18 @@ fn refresh_tracker(
     projects: &[(&str, TrackerOf)],
 ) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
-    let kind = SourceKind::Tracker(source.account.kind);
-    let report = |error, warnings| Refreshed {
+    let id = SourceId {
         name: source.name.as_str().to_owned(),
-        kind,
+        kind: SourceKind::Tracker(source.account.kind),
+    };
+    let report = |error, warnings| Refreshed {
+        source: id.clone(),
         error,
         warnings,
         lacks_token: false,
     };
-    if context.trigger.leaves_out(source.name.as_str(), kind) {
-        return Ok(None);
-    }
     let file = TrackerFile::of(&source);
-    let turn = match Turn::take(context.trigger, file.source_file(), kind.name()) {
+    let turn = match Turn::take(context.trigger, file.source_file(), &id) {
         Ok(Some(turn)) => turn,
         Ok(None) => return Ok(None),
         Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
@@ -191,12 +188,10 @@ fn refresh_tracker(
     if projects.is_empty() {
         return Ok(None);
     }
-    if !context.trigger.saves_missing_token()
-        && let Err(reason) = source.account.token()
-    {
+    if let Some(error) = context.trigger.missing_token(|| source.account.token()) {
         return Ok(Some(Refreshed {
             lacks_token: true,
-            ..report(Some(Error::new(Kind::Auth, reason)), Vec::new())
+            ..report(Some(error), Vec::new())
         }));
     }
     // Only now, so that a refresh that waited for another one knows and fetches

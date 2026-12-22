@@ -6,16 +6,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::cache::SourceKind;
+use crate::cache::SourceId;
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::refresh::{self, Refreshed, Trigger};
+use crate::refresh::{self, ByDaemon, Trigger};
 
 /// How often to look for old sources.
 const CHECK: Duration = Duration::from_secs(10);
-/// How long to leave a source alone after a refresh at least. Normally the cache knows
-/// longer waits, but it can be impossible to write.
+/// How long to leave a source alone after a refresh at least, unless an app connects.
+/// Normally the cache knows longer waits, but it can be impossible to write.
 const REST: Duration = Duration::from_secs(60);
 
 /// Refreshes old sources while an app is connected, until it is dropped.
@@ -24,12 +24,12 @@ pub struct Refresher(Sender<bool>);
 impl Refresher {
     pub fn start() -> Self {
         let (sender, is_app_connected) = mpsc::channel();
-        let sources = Sources {
+        let memory = Memory {
             started: clock::now(),
             rests: Vec::new(),
             logged: BTreeMap::new(),
         };
-        thread::spawn(move || run(&is_app_connected, sources));
+        thread::spawn(move || run(&is_app_connected, memory));
         Self(sender)
     }
 
@@ -40,7 +40,7 @@ impl Refresher {
     }
 }
 
-fn run(is_app_connected: &Receiver<bool>, mut sources: Sources) {
+fn run(is_app_connected: &Receiver<bool>, mut memory: Memory) {
     let mut is_connected = false;
     loop {
         let change = if is_connected {
@@ -50,19 +50,23 @@ fn run(is_app_connected: &Receiver<bool>, mut sources: Sources) {
             change.map_err(|_| RecvTimeoutError::Disconnected)
         };
         match change {
-            // There can be more after a slow refresh, and only the last one counts.
-            Ok(change) => is_connected = is_app_connected.try_iter().last().unwrap_or(change),
+            Ok(change) => {
+                // There can be more after a slow refresh, and only the last one counts.
+                is_connected = is_app_connected.try_iter().last().unwrap_or(change);
+                // A token can be there by now.
+                memory.rests.clear();
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         if is_connected {
-            sources.refresh_old();
+            memory.refresh_old();
         }
     }
 }
 
 /// What the daemon remembers of its refreshes.
-struct Sources {
+struct Memory {
     started: Time,
     rests: Vec<Rest>,
     /// The last failure in the log by source, or by nothing for one of them all.
@@ -71,11 +75,11 @@ struct Sources {
 
 /// A source to leave alone for a while.
 struct Rest {
-    source: (String, SourceKind),
+    source: SourceId,
     until: Instant,
 }
 
-impl Sources {
+impl Memory {
     fn refresh_old(&mut self) {
         let failure = self.try_refresh_old().err();
         // That one ends the daemon, which then says so itself.
@@ -91,33 +95,30 @@ impl Sources {
         };
         self.rests.retain(|rest| Instant::now() < rest.until);
         let resting: Vec<_> = self.rests.iter().map(|rest| rest.source.clone()).collect();
-        let trigger = Trigger::Daemon {
-            max_age,
+        let daemon = ByDaemon {
             started: self.started,
             resting: &resting,
         };
-        for source in refresh::refresh(&config, None, trigger)? {
-            let Refreshed {
-                name,
-                kind,
-                error,
-                lacks_token,
-                ..
-            } = source;
-            let label = kind.describe(&name);
-            let failure = error.map(|error| format!("{label}: {}", error.message));
-            self.log(label, failure);
+        let trigger = Trigger::Automatic {
+            max_age,
+            daemon: Some(daemon),
+        };
+        for refreshed in refresh::refresh(&config, None, trigger)? {
+            let source = refreshed.source;
+            let failure = refreshed.error;
+            let failure = failure.map(|error| format!("{source}: {}", error.message));
+            self.log(source.to_string(), failure);
             // The cache doesn't say that there is no token.
-            let rest = if lacks_token {
+            let rest = if refreshed.lacks_token {
                 Duration::from_millis(max_age)
             } else {
                 REST
             };
-            self.rests
-                .extend(Instant::now().checked_add(rest).map(|until| Rest {
-                    source: (name, kind),
-                    until,
-                }));
+            self.rests.extend(
+                Instant::now()
+                    .checked_add(rest)
+                    .map(|until| Rest { source, until }),
+            );
         }
         Ok(())
     }

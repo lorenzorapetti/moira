@@ -150,7 +150,7 @@ enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
-    /// Follow Rex in the background for as long as it runs, as the only copy
+    /// Follow Rex for as long as it runs and refresh what is old, as the only copy
     #[command(after_help = DAEMON_EXIT_CODES)]
     Daemon,
     /// Work with the config file
@@ -499,8 +499,7 @@ fn print_listed(Listed { projects, sources }: &Listed) {
         }
     }
     for SourceRow {
-        name,
-        kind,
+        source,
         age,
         never_fetched,
         error,
@@ -508,7 +507,6 @@ fn print_listed(Listed { projects, sources }: &Listed) {
         low_budget_left,
     } in sources
     {
-        let name = kind.describe(name);
         match age {
             Some(age) => {
                 let age = describe_age(*age);
@@ -517,22 +515,22 @@ fn print_listed(Listed { projects, sources }: &Listed) {
                 } else {
                     format!(", never for {}", never_fetched.join(", "))
                 };
-                print(&format_args!("{name}  fetched {age}{never}"));
+                print(&format_args!("{source}  fetched {age}{never}"));
             }
             None if *is_due => print(&format_args!(
-                "{name}  never fetched, moira is fetching it now"
+                "{source}  never fetched, moira is fetching it now"
             )),
-            None => print(&format_args!("{name}  never fetched, use moira refresh")),
+            None => print(&format_args!("{source}  never fetched, use moira refresh")),
         }
         if let Some(seconds) = low_budget_left {
             let minutes = seconds.div_ceil(60);
             eprintln!(
-                "warning: {name}: little is left of its hourly budget, so for {minutes} min \
+                "warning: {source}: little is left of its hourly budget, so for {minutes} min \
                  only moira refresh fetches from it"
             );
         }
         if let Some(error) = error {
-            eprintln!("warning: {name}: {}", error.message);
+            eprintln!("warning: {source}: {}", error.message);
         }
     }
 }
@@ -554,7 +552,10 @@ fn refresh(
 ) -> Result<ExitCode, Error> {
     let trigger = if if_old {
         let max_age = config.refresh.max_age();
-        max_age.map(|max_age| Trigger::Automatic { max_age })
+        max_age.map(|max_age| Trigger::Automatic {
+            max_age,
+            daemon: None,
+        })
     } else {
         Some(Trigger::Typed { at: clock::now() })
     };
@@ -569,14 +570,14 @@ fn refresh(
     if sources.is_empty() && !if_old {
         print(&"No Project has a Tracker or a Forge moira can read.");
     }
-    for source in &sources {
-        let name = source.kind.describe(&source.name);
-        match &source.error {
-            Some(error) => eprintln!("error: {name}: {}", error.message),
-            None => print(&format_args!("{name}  refreshed")),
+    for refreshed in &sources {
+        let source = &refreshed.source;
+        match &refreshed.error {
+            Some(error) => eprintln!("error: {source}: {}", error.message),
+            None => print(&format_args!("{source}  refreshed")),
         }
-        for warning in &source.warnings {
-            eprintln!("warning: {name}: {warning}");
+        for warning in &refreshed.warnings {
+            eprintln!("warning: {source}: {warning}");
         }
     }
     Ok(code)
