@@ -20,7 +20,7 @@ pub enum Kind {
     NotAProject,
     /// Several Projects have the name.
     AmbiguousProject,
-    /// Several Worktrees are for the Issue.
+    /// Several Worktrees or linked branches are for the Issue.
     AmbiguousWorktree,
     /// Opening would run project hooks nobody approved. They are in `hooks`.
     HooksNeedApproval,

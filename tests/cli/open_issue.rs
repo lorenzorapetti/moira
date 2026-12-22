@@ -334,3 +334,30 @@ fn a_branch_named_like_a_key_keeps_its_link_to_another_issue() {
     // Only a branch now, so its Tracker isn't asked.
     assert!(orbit.server.take_requests().is_empty());
 }
+
+#[test]
+fn a_linked_branch_without_a_worktree_gets_one_again() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    for branch in ["feature", "gone", "other"] {
+        sandbox.run_in("home/moira", "git", &["branch", branch]);
+        let args = ["link", "MOIRA-9", "--branch", branch];
+        assert_eq!(sandbox.moira_in("home/moira", &args).code, Some(0));
+    }
+    // The link of a branch that is gone means nothing.
+    sandbox.run_in("home/moira", "git", &["branch", "--quiet", "-D", "gone"]);
+
+    let run = open(&sandbox, "MOIRA-9");
+    assert_error(
+        &run,
+        "ambiguous_worktree",
+        "several branches are linked to MOIRA-9, open one by its name: feature, other",
+    );
+    assert_eq!(run.code, Some(1));
+
+    sandbox.moira_in("home/moira", &["unlink", "--branch", "other"]);
+    let run = open(&sandbox, "MOIRA-9");
+    assert_eq!(run.json(), opened(&sandbox, "feature", true, &[]));
+    assert_eq!(run.code, Some(0));
+}
