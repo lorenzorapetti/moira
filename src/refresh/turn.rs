@@ -131,11 +131,8 @@ impl<'a> Turn<'a> {
             trigger,
             began,
             refusal,
-            limit: Limit {
-                until: Instant::now() + TIME,
-                // It would keep the turn from others.
-                waits: false,
-            },
+            // Waiting would keep the turn from others.
+            limit: Limit::within(TIME),
         }))
     }
 

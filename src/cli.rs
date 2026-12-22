@@ -366,10 +366,13 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             // The plugin itself calls moira with `--json`, so that never hands off.
             open(&config, &request, cli.json, in_rex && !no_tab && !cli.json)
         }
+        Command::Link {
+            guess: true,
+            target,
+            ..
+        } => return guess(&config, target.project.as_deref(), cli.json),
         Command::Link { key, target, .. } => {
-            let Some(key) = key else {
-                return guess(&config, target.project.as_deref(), cli.json);
-            };
+            let key = key.as_deref().expect("clap requires it without --guess");
             print_linked(&links::link(&config, &target.target(), key)?, cli.json);
             Ok(())
         }

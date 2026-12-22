@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
@@ -487,8 +487,8 @@ pub fn run(config: &Config, project: &str, key: &str) -> Writes {
 fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
     let file = TrackerFile::of(source);
     let limit = Limit {
-        until: Instant::now() + TIME,
         waits: true,
+        ..Limit::within(TIME)
     };
     let cached = file.load();
     let service = source.account.kind().name();

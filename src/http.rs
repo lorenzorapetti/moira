@@ -41,6 +41,17 @@ pub struct Limit {
     pub waits: bool,
 }
 
+impl Limit {
+    /// This much time from now, without waiting for a service that wants fewer
+    /// requests.
+    pub fn within(time: Duration) -> Self {
+        Self {
+            until: Instant::now() + time,
+            waits: false,
+        }
+    }
+}
+
 /// The headers about one budget of requests per hour.
 pub struct BudgetHeaders {
     /// How much there is in an hour.

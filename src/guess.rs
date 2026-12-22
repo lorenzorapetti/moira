@@ -2,12 +2,12 @@
 //! Link. It stores no link itself and only reads from the Tracker and the Forge.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::cache::TrackerFile;
 use crate::cache::forge::ForgeFile;
+use crate::cache::{SourceKind, TrackerFile};
 use crate::clock;
 use crate::config::{Config, TrackerOf};
 use crate::error::{Error, Kind};
@@ -326,7 +326,7 @@ impl<'a> Issues<'a> {
     /// Connects the first time. None if there is no use in asking.
     fn connect(&mut self) -> Option<&dyn Tracker> {
         if self.tracker.is_none() {
-            let tracker = tracker::connect_if_allowed(&self.source, Some(limit()));
+            let tracker = tracker::connect_if_allowed(&self.source, Some(Limit::within(TIME)));
             self.errors.extend(tracker.as_ref().err().cloned());
             self.tracker = Some(tracker);
         }
@@ -400,13 +400,6 @@ impl<'a> Issues<'a> {
     }
 }
 
-fn limit() -> Limit {
-    Limit {
-        until: Instant::now() + TIME,
-        waits: false,
-    }
-}
-
 /// The PR of a branch.
 struct BranchPr {
     branch: String,
@@ -418,8 +411,9 @@ struct BranchPr {
 /// The PRs of these branches, and what went wrong.
 fn read_prs(forge: &ForgeOf, path: &str, branches: &[String]) -> (Vec<BranchPr>, Vec<Error>) {
     let file = ForgeFile::of(forge);
-    let refusal = file.load().standing.refusal("GitHub", clock::now());
-    let connect = || Github::connect(forge.host, forge.access, limit());
+    let service = SourceKind::Forge(forge.kind).name();
+    let refusal = file.load().standing.refusal(service, clock::now());
+    let connect = || Github::connect(forge.host, forge.access, Limit::within(TIME));
     let mut github = match refusal.map_or_else(connect, Err) {
         Ok(github) => github,
         Err(error) => return (Vec::new(), vec![error]),
