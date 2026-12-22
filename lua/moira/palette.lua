@@ -1,0 +1,129 @@
+-- The questions moira asks in Rex's palette. Rex can only ask inside an
+-- action, and not through pcall.
+local binary = require("moira.binary")
+
+local M = {}
+
+-- The most items Rex takes.
+local MAX_ITEMS = 2000
+
+local REASONS = {
+  timeout = "nobody answered",
+  no_client = "no Rex app is connected",
+  unsupported = "no connected Rex app can show questions",
+  busy = "the palette already shows another question",
+}
+
+-- Returns the answer, or nil if the user cancelled.
+local function pick(options)
+  local answer, why, detail = rex.ui.pick(options)
+  if answer == nil and why ~= "cancelled" then
+    local reason = REASONS[why] or detail or tostring(why)
+    binary.fail('can\'t ask "' .. options.title .. '": ' .. reason)
+  end
+  return answer
+end
+
+-- Asks about hooks nobody approved. Returns `run`, `skip` or nil.
+function M.hooks(hooks)
+  local commands = {}
+  for i, hook in ipairs(hooks) do
+    local name = hook.name and " " .. hook.name or ""
+    commands[i] = hook.type .. name .. ": " .. hook.command
+  end
+  return pick{
+    title = "Run this Project's hooks?",
+    placeholder = "Nobody approved them yet",
+    items = {
+      {
+        id = "run",
+        title = "Run them this time",
+        subtitle = table.concat(commands, "\n"),
+        icon = "terminal",
+      },
+      { id = "skip", title = "Skip every hook" },
+    },
+  }
+end
+
+-- Asks for a Project's session. Returns its ID, `new` or nil.
+function M.session(opened)
+  local list, err = rex.call("session.list")
+  if err then binary.fail("can't list Rex's sessions: " .. err) end
+  local users = {}
+  for _, project in ipairs(binary.run({ "list" }).projects) do
+    if project.session_id and project.path ~= opened.project_path then
+      local others = users[project.session_id]
+      users[project.session_id] = others and others .. ", " .. project.name or project.name
+    end
+  end
+  local items = { { id = "new", title = "New session", icon = "plus" } }
+  for _, session in ipairs(list.sessions or {}) do
+    if #items == MAX_ITEMS then break end
+    local used_by = users[session.session_id]
+    items[#items + 1] = {
+      id = session.session_id,
+      title = session.label,
+      icon = "terminal",
+      detail = used_by and "used by " .. used_by,
+    }
+  end
+  return pick{
+    title = "Session for " .. opened.project,
+    placeholder = "Where its new Tabs open",
+    items = items,
+  }
+end
+
+-- The branches a Worktree can have: first those that have one, then the local
+-- ones and then the remote ones, each with the newest commit first.
+local function branches(project)
+  local items, seen = {}, {}
+  local function add(branch, icon, detail)
+    if seen[branch] or #items == MAX_ITEMS then return end
+    seen[branch] = true
+    items[#items + 1] = { id = branch, title = branch, icon = icon, detail = detail }
+  end
+  -- The main worktree has this one.
+  if project.branch then seen[project.branch] = true end
+  for _, worktree in ipairs(project.worktrees) do add(worktree.branch, "folder", "Worktree") end
+
+  local run, reason = rex.exec{
+    "git", "-C", project.path, "for-each-ref", "--sort=-committerdate",
+    "--format=%(refname)", "refs/heads", "refs/remotes",
+  }
+  if run and not run.ok then reason = run.stderr end
+  if reason then binary.fail("can't list the branches of " .. project.name .. ": " .. reason) end
+  local remote = {}
+  for reference in run.stdout:gmatch("[^\n]+") do
+    local branch = reference:match("^refs/heads/(.+)$")
+    if branch then
+      add(branch, "branch")
+    else
+      remote[#remote + 1] = reference
+    end
+  end
+  for _, reference in ipairs(remote) do
+    local name, branch = reference:match("^refs/remotes/([^/]+)/(.+)$")
+    if branch and branch ~= "HEAD" then add(branch, "branch", name) end
+  end
+  return items
+end
+
+-- Asks for a branch of a Project, which can be a new one.
+-- Returns it and the Project's path, or nil.
+function M.target(project_argument, folder)
+  local listed = binary.run({ "list", "--project=" .. (project_argument or ".") }, folder)
+  local project = listed.projects[1]
+  local answer = pick{
+    title = "Open Worktree in " .. project.name,
+    placeholder = "Branch, or a name for a new one",
+    items = branches(project),
+    allow_other = true,
+  }
+  if type(answer) == "table" then answer = answer.text:match("^%s*(.-)%s*$") end
+  if answer == nil or answer == "" then return nil end
+  return answer, project.path
+end
+
+return M

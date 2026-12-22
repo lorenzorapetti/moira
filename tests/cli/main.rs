@@ -2,8 +2,10 @@
 
 mod config;
 mod contract;
+mod hand_off;
 mod list;
 mod open;
+mod plugin;
 mod records;
 mod rex;
 mod sandbox;

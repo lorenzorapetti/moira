@@ -17,13 +17,15 @@ Commands:
   version  Show the protocol, the wt version found and whether it is supported
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira list
 
@@ -34,12 +36,14 @@ Usage: moira list [OPTIONS]
 Options:
       --project <PROJECT>  List only this Project, given by name or path
       --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira open
 
@@ -56,13 +60,16 @@ Options:
       --approve-hooks      Run the project's worktrunk hooks, even those nobody approved
       --no-hooks           Skip every worktrunk hook
       --no-tab             Don't open a Tab for the Worktree
+      --no-start           Don't Start the Issue, which opening a branch never does
       --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira tab
 
@@ -74,13 +81,15 @@ Commands:
   record  Record a Rex window as a Tab of a Worktree, for the Rex plugin
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira tab record
 
@@ -95,12 +104,14 @@ Options:
       --window <ID>        The full ID of the window
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira session
 
@@ -113,13 +124,15 @@ Commands:
   record  Record the Project's session unless it has a living one, for the Rex plugin
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira session use
 
@@ -133,12 +146,14 @@ Arguments:
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira session record
 
@@ -152,12 +167,14 @@ Arguments:
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira config
 
@@ -169,13 +186,15 @@ Commands:
   check  Check a config file's syntax, names and duplicate keys, not whether its paths or tokens exist
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira config check
 
@@ -187,13 +206,15 @@ Arguments:
   <FILE>  The file to check, which doesn't have to be moira's own
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch
 
 $ moira version
 
@@ -202,10 +223,12 @@ Show the protocol, the wt version found and whether it is supported
 Usage: moira version [OPTIONS]
 
 Options:
-      --json  Print JSON on stdout, errors included
-  -h, --help  Print help
+      --json          Print JSON on stdout, errors included
+      --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help          Print help
 
 Exit codes:
   0  ok
   1  error
   2  usage
+  6  protocol mismatch

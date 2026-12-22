@@ -7,11 +7,11 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::{Error, Kind};
 use crate::process::output_within;
@@ -30,10 +30,19 @@ pub enum Unavailable {
     CantTell(String),
 }
 
+impl Unavailable {
+    pub fn reason(self) -> String {
+        match self {
+            Self::NotRunning => "Rex isn't running".to_owned(),
+            Self::CantTell(reason) => reason,
+        }
+    }
+}
+
 impl From<Unavailable> for Error {
     fn from(unavailable: Unavailable) -> Self {
         let message = match unavailable {
-            Unavailable::NotRunning => "Rex isn't running".to_owned(),
+            Unavailable::NotRunning => unavailable.reason(),
             Unavailable::CantTell(reason) => format!("can't reach Rex: {reason}"),
         };
         Self::new(Kind::RexUnavailable, message)
@@ -85,12 +94,23 @@ pub fn find(ids: &[&str]) -> Result<Vec<Option<String>>, Unavailable> {
     lookup.results.into_iter().map(session).collect()
 }
 
+/// Runs an action of the user's Rex config and returns its result as JSON. It
+/// has no time limit, because the action can wait for an answer in the palette.
+pub fn run_action(name: &str, args: &Value) -> Result<Vec<u8>, Unavailable> {
+    run(&["do", name, "--json", "--args", &args.to_string()], None)
+}
+
+/// Runs a `rex` command that answers at once.
+fn call(args: &[&str]) -> Result<Vec<u8>, Unavailable> {
+    run(args, Some(REX_TIMEOUT))
+}
+
 /// Runs `rex` and returns its stdout. Every call of `rex` goes through here.
 ///
 /// With socket activation, any connection starts Rex, whatever `--autostart`
 /// says. So this first asks systemd about the service behind the socket, every
 /// time. If Rex stops between that and the call, the call starts it again.
-fn call(args: &[&str]) -> Result<Vec<u8>, Unavailable> {
+fn run(args: &[&str], timeout: Option<Duration>) -> Result<Vec<u8>, Unavailable> {
     let runtime_dir = runtime_dir().map_err(|error| {
         Unavailable::CantTell(format!("can't find the runtime folder: {error}"))
     })?;
@@ -115,9 +135,15 @@ fn call(args: &[&str]) -> Result<Vec<u8>, Unavailable> {
 
     let mut command = Command::new("rex");
     command.arg("--autostart=false").args(args);
-    let output = output_within(REX_TIMEOUT, command)
-        .map_err(|error| failed("rex", &error.to_string()))?
-        .ok_or_else(|| timed_out("rex", REX_TIMEOUT))?;
+    let output = match timeout {
+        Some(timeout) => output_within(timeout, command)
+            .map_err(|error| failed("rex", &error.to_string()))?
+            .ok_or_else(|| timed_out("rex", timeout))?,
+        None => command
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| failed("rex", &error.to_string()))?,
+    };
     if output.status.code() == Some(NO_SERVER) {
         return Err(Unavailable::NotRunning);
     }

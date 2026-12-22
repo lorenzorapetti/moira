@@ -28,6 +28,8 @@ in {
   packages = [
     pkgs.git
     newestWt
+    # The Lua version Rex runs, for the tests of the plugin.
+    (pkgs.lua5_1.withPackages (lua: [lua.dkjson]))
   ];
 
   scripts.test-oldest-wt = {

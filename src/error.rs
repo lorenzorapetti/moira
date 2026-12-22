@@ -10,6 +10,8 @@ use crate::wt::Hook;
 pub enum Kind {
     /// Unknown commands, flags or values.
     Usage,
+    /// The caller, such as the Rex plugin, speaks another protocol.
+    ProtocolMismatch,
     /// `config.toml` can't be read, or something in it is wrong.
     Config,
     /// `wt` is missing, failed, or answered something moira can't read.
@@ -31,13 +33,15 @@ pub enum Kind {
 }
 
 /// Serializes to the `{"kind", "message"}` of the JSON contract, with `hooks`
-/// too when they need approval.
+/// too when they need approval, and moira's `protocol` when the caller speaks another.
 #[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub kind: Kind,
     pub message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<Hook>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
 }
 
 impl Error {
@@ -46,6 +50,16 @@ impl Error {
             kind,
             message: message.into(),
             hooks: Vec::new(),
+            protocol: None,
+        }
+    }
+
+    pub fn protocol_mismatch(caller: u32, own: u32) -> Self {
+        let message =
+            format!("the caller speaks protocol {caller}, but this moira speaks protocol {own}");
+        Self {
+            protocol: Some(own),
+            ..Self::new(Kind::ProtocolMismatch, message)
         }
     }
 
@@ -61,6 +75,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             Kind::Usage => 2,
+            Kind::ProtocolMismatch => 6,
             _ => 1,
         }
     }

@@ -1,5 +1,6 @@
 //! The commands, and the contract they all share.
 
+use std::env;
 use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,8 @@ const EXIT_CODES: &str = "\
 Exit codes:
   0  ok
   1  error
-  2  usage";
+  2  usage
+  6  protocol mismatch";
 
 /// Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cleanup
 #[derive(Parser)]
@@ -36,6 +38,11 @@ struct Cli {
     /// Print JSON on stdout, errors included
     #[arg(long, global = true)]
     json: bool,
+
+    /// Fail unless moira speaks this protocol, for the Rex plugin
+    // Read by `asked_protocol`. It is here for the help and to be accepted.
+    #[arg(long = "protocol", value_name = "N", global = true)]
+    _protocol: Option<u32>,
 }
 
 #[derive(Subcommand)]
@@ -73,6 +80,10 @@ enum Command {
         /// Don't open a Tab for the Worktree
         #[arg(long)]
         no_tab: bool,
+
+        /// Don't Start the Issue, which opening a branch never does
+        #[arg(long = "no-start")]
+        _no_start: bool,
     },
     /// Work with the Tabs of a Worktree
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
@@ -164,23 +175,55 @@ enum ConfigCommand {
 }
 
 pub fn run() -> ExitCode {
+    // Before parsing: another protocol can have other commands and flags.
+    if let Some(protocol) = asked_protocol()
+        && protocol != PROTOCOL
+    {
+        return fail(
+            &Error::protocol_mismatch(protocol, PROTOCOL),
+            asked_for_json(),
+        );
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => return reject(&error),
     };
     match execute(&cli) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            if cli.json {
-                print_json_error(&error);
-            } else {
-                eprintln!("error: {}", error.message);
-                for hook in &error.hooks {
-                    eprintln!("  {hook}");
-                }
-            }
-            ExitCode::from(error.exit_code())
+        Err(error) => fail(&error, cli.json),
+    }
+}
+
+fn fail(error: &Error, json: bool) -> ExitCode {
+    if json {
+        print(&json!({ "error": error }));
+    } else {
+        eprintln!("error: {}", error.message);
+        for hook in &error.hooks {
+            eprintln!("  {hook}");
         }
+    }
+    ExitCode::from(error.exit_code())
+}
+
+/// The options among the raw arguments, for when clap didn't parse them.
+fn raw_options() -> impl Iterator<Item = String> {
+    env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .take_while(|argument| argument != "--")
+}
+
+fn asked_for_json() -> bool {
+    raw_options().any(|argument| argument == "--json")
+}
+
+/// The number after `--protocol`. Clap reports a missing or wrong one.
+fn asked_protocol() -> Option<u32> {
+    let mut options = raw_options().skip_while(|option| !option.starts_with("--protocol"));
+    match options.next()?.strip_prefix("--protocol=") {
+        Some(number) => number.parse().ok(),
+        None => options.next()?.parse().ok(),
     }
 }
 
@@ -200,6 +243,7 @@ fn execute(cli: &Cli) -> Result<(), Error> {
             approve_hooks,
             no_hooks,
             no_tab,
+            _no_start: _,
         } => {
             let request = Request {
                 branch,
@@ -213,7 +257,9 @@ fn execute(cli: &Cli) -> Result<(), Error> {
                 // Without JSON, nothing would come of it.
                 ask_rex: cli.json && !no_tab,
             };
-            open(&config, &request, cli.json)
+            let in_rex = env::var_os("REX_BLOCK").is_some_and(|block| !block.is_empty());
+            // The plugin itself calls moira with `--json`, so that never hands off.
+            open(&config, &request, cli.json, in_rex && !no_tab && !cli.json)
         }
         Command::Tab {
             command:
@@ -242,21 +288,13 @@ fn execute(cli: &Cli) -> Result<(), Error> {
 
 /// Handles arguments clap didn't turn into a command: `--help`, or wrong usage.
 fn reject(error: &clap::Error) -> ExitCode {
-    // Parsing failed, so whether `--json` was given has to come from the raw arguments.
-    let json = std::env::args_os().any(|arg| arg == "--json");
-    if !(json && error.use_stderr()) {
+    if !(asked_for_json() && error.use_stderr()) {
         error.exit();
     }
     let rendered = error.render().to_string();
     let message = rendered.split("\n\n").next().unwrap_or_default();
     let message = message.strip_prefix("error: ").unwrap_or(message);
-    let error = Error::new(Kind::Usage, message);
-    print_json_error(&error);
-    ExitCode::from(error.exit_code())
-}
-
-fn print_json_error(error: &Error) {
-    print(&json!({ "error": error }));
+    fail(&Error::new(Kind::Usage, message), true)
 }
 
 /// Prints a line on stdout. Where `println!` would panic, such as on a full
@@ -316,7 +354,8 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
     Ok(())
 }
 
-fn open(config: &Config, request: &Request, json: bool) -> Result<(), Error> {
+/// `hand_off` has the Rex plugin open the Tab.
+fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Result<(), Error> {
     let opened = open::open(config, request)?;
     if json {
         print(&json!(opened));
@@ -327,8 +366,14 @@ fn open(config: &Config, request: &Request, json: bool) -> Result<(), Error> {
         "{said} Worktree {} at {}",
         opened.branch, opened.path
     ));
-    for warning in &opened.warnings {
-        eprintln!("warning: {warning}");
+    let warn = |warnings: &[String]| {
+        for warning in warnings {
+            eprintln!("warning: {warning}");
+        }
+    };
+    warn(&opened.warnings);
+    if hand_off {
+        warn(&open::hand_off(&opened)?);
     }
     Ok(())
 }

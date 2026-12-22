@@ -22,6 +22,8 @@ pub struct Row {
     pub old: bool,
     /// Why `wt` failed.
     pub error: Option<Error>,
+    /// The Project's session as recorded. It can be gone by now.
+    pub session_id: Option<String>,
     #[serde(flatten)]
     pub listing: Listing,
 }
@@ -39,7 +41,10 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Vec<Row>, Error> {
     let mut rows: Vec<Row> = thread::scope(|scope| {
         let threads: Vec<_> = paths
             .iter()
-            .map(|path| scope.spawn(|| row(config, &wt, path)))
+            .map(|path| {
+                let session = state.projects[*path].session_id.clone();
+                scope.spawn(|| row(config, &wt, path, session))
+            })
             .collect();
         threads
             .into_iter()
@@ -50,13 +55,14 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Vec<Row>, Error> {
     Ok(rows)
 }
 
-fn row(config: &Config, wt: &Result<Wt, Error>, path: &str) -> Row {
+fn row(config: &Config, wt: &Result<Wt, Error>, path: &str, session: Option<String>) -> Row {
     let mut row = Row {
         name: project::name(config, path).to_owned(),
         path: path.to_owned(),
         missing: !project::exists(Path::new(path)),
         old: false,
         error: None,
+        session_id: session,
         listing: Listing::default(),
     };
     if !row.missing {

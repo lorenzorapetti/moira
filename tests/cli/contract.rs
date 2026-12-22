@@ -116,6 +116,46 @@ fn a_missing_command_exits_2() {
     assert_eq!(run.code, Some(2));
 }
 
+#[test]
+fn another_protocol_exits_6_before_anything_else() {
+    let sandbox = Sandbox::without_wt();
+    let message = "the caller speaks protocol 2, but this moira speaks protocol 1";
+    // A newer plugin can also use commands and flags this moira doesn't know.
+    for args in [
+        &["--protocol", "2", "--json", "version"][..],
+        &["--protocol=2", "--json", "frobnicate", "--new"],
+    ] {
+        let run = sandbox.moira(args);
+        assert_eq!(
+            run.json(),
+            json!({"error": {"kind": "protocol_mismatch", "message": message, "protocol": 1}})
+        );
+        assert_eq!(run.stderr, "");
+        assert_eq!(run.code, Some(6));
+    }
+
+    let run = sandbox.moira(&["--protocol", "2", "version"]);
+    assert_eq!(run.stdout, "");
+    assert_eq!(run.stderr, format!("error: {message}\n"));
+    assert_eq!(run.code, Some(6));
+}
+
+#[test]
+fn the_same_protocol_changes_nothing() {
+    let sandbox = Sandbox::with_stub_wt("0.84.0");
+    let run = sandbox.moira(&["--protocol", "1", "--json", "version"]);
+    assert_eq!(run.json()["protocol"], 1);
+    assert_eq!(run.code, Some(0));
+
+    let run = sandbox.moira(&["--protocol", "one", "--json", "version"]);
+    assert_eq!(run.json()["error"]["kind"], "usage");
+    assert_eq!(run.code, Some(2));
+
+    // After `--` it is an argument like any other.
+    let run = sandbox.moira(&["--json", "open", "--", "--protocol", "2"]);
+    assert_eq!(run.code, Some(2));
+}
+
 /// The golden file of commands, flags and exit codes. Update it on purpose, by
 /// running the test with `INSTA_UPDATE=always` and reviewing the diff.
 #[test]

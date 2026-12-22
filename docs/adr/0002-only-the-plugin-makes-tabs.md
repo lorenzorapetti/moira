@@ -10,5 +10,6 @@ A Worktree's Tab is laid out by the `layout(wt)` callback in the Rex Lua plugin'
 ## Consequences
 
 - Opening a Tab from the dashboard needs a running Rex server with the plugin loaded. Without it, `⏎` reports an error and the Worktree is still created.
+- `moira open` typed in Rex makes the Worktree itself and only then hands off. So `--base` and the hook flags stay in the binary, slow hooks don't run into Rex's 30 s limit for actions, and the Worktree is there even if the plugin isn't. The hand-off passes `no_hooks`, because the plugin's own call of `moira open --json` would run the switch hooks a second time.
 - Opening a Tab takes one extra process hop (`rex do`), and the plugin has to find the app client (`client.list` with `kinds = ["app"]`) to switch to the Tab, because a `rex do` client has no screen. The app accepts this only with Remote Control turned on, which is off by default. If it refuses, or no app is connected, the Tab is still made and recorded and moira says it couldn't switch. When several apps are connected, the plugin picks the most recently connected one, since Rex can't tell which one the user is looking at.
 - The `wt` table passed to `layout(wt)` is a public API: fields can be added later, but changing or removing one means bumping the protocol.

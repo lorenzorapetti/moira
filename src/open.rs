@@ -3,7 +3,8 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
@@ -109,6 +110,32 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         warnings,
         project_path: project,
     })
+}
+
+/// Has the Rex plugin go to the Worktree's Tab or make one (ADR 0002). Returns
+/// what the plugin couldn't do.
+pub fn hand_off(opened: &Opened) -> Result<Vec<String>, Error> {
+    let args = json!({
+        "target": opened.branch,
+        "project": opened.project_path,
+        // They ran when the Worktree was made or found.
+        "no_hooks": true,
+    });
+    let failed =
+        |reason: String| Error::new(Kind::RexUnavailable, format!("can't open a Tab: {reason}"));
+    let stdout =
+        rex::run_action("moira_open", &args).map_err(|unavailable| failed(unavailable.reason()))?;
+    // Null if the user cancelled a question of the plugin.
+    let result: Option<HandedOff> = serde_json::from_slice(&stdout)
+        .map_err(|error| failed(format!("can't read the plugin's answer: {error}")))?;
+    Ok(result.map(|result| result.warnings).unwrap_or_default())
+}
+
+/// What the plugin's `moira_open` returns, as far as moira needs it.
+#[derive(Deserialize)]
+struct HandedOff {
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 /// The Worktree's oldest living Tab and the Project's session, if it is living.

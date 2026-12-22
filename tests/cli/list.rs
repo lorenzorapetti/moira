@@ -15,6 +15,7 @@ fn project(sandbox: &Sandbox, name: &str, folder: &str) -> Value {
         "missing": false,
         "old": false,
         "error": null,
+        "session_id": null,
         "worktrees": [],
         "unmanaged": [],
     })
@@ -42,6 +43,21 @@ fn the_first_run_in_a_repo_registers_it_as_a_project() {
         serde_json::from_str::<Value>(&state).unwrap(),
         json!({"version": 1, "projects": {sandbox.path("home/code/moira"): {}}})
     );
+}
+
+#[test]
+fn a_row_has_the_projects_session_without_asking_rex_about_it() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("session:a", Some("session:a"))]);
+    sandbox.moira_in("home/moira", &["session", "use", "session:a"]);
+    let calls = sandbox.calls();
+
+    let run = sandbox.moira(&["list", "--json"]);
+
+    assert_eq!(run.json()["projects"][0]["session_id"], "session:a");
+    assert_eq!(sandbox.calls(), calls);
 }
 
 #[test]
