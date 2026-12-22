@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
+use crate::cache::standing::Standing;
 use crate::cache::{LastRefresh, SourceKind, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerOf};
@@ -40,6 +41,13 @@ pub struct SourceRow {
     pub never_fetched: Vec<String>,
     /// What failed in the last refresh, for any of them.
     pub error: Option<Error>,
+    /// Whether an automatic refresh should fetch from it now.
+    #[serde(skip)]
+    pub is_due: bool,
+    /// For how many seconds automatic refreshes leave it alone, because little
+    /// is left of its hourly budget.
+    #[serde(skip)]
+    pub low_budget: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -255,7 +263,8 @@ fn tracker_rows<'a>(
             (*path, fetched.map(|fetched| &fetched.last))
         });
         let kind = config.accounts[*name].kind;
-        source_row(config, name.as_str(), SourceKind::Tracker(kind), fetched)
+        let kind = SourceKind::Tracker(kind);
+        source_row(config, name.as_str(), kind, &source.standing, fetched)
     })
 }
 
@@ -267,7 +276,8 @@ fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item 
             let fetched = source.project(path, forge);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        source_row(config, host, SourceKind::Forge(*kind), fetched)
+        let kind = SourceKind::Forge(*kind);
+        source_row(config, host, kind, &source.standing, fetched)
     })
 }
 
@@ -276,13 +286,17 @@ fn source_row<'a>(
     config: &Config,
     name: &str,
     kind: SourceKind,
+    standing: &Standing,
     projects: impl Iterator<Item = (&'a str, Option<&'a LastRefresh>)>,
 ) -> SourceRow {
     let now = clock::now();
+    let max_age = config.refresh.max_age();
+    let mut is_due = false;
     let mut oldest: Option<Time> = None;
     let mut never_fetched = Vec::new();
     let mut errors = Vec::new();
     for (path, last) in projects {
+        is_due |= max_age.is_some_and(|max_age| standing.is_due(last, max_age, now));
         match last.and_then(|last| last.at) {
             Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
             None => never_fetched.push(project::name(config, path).to_owned()),
@@ -295,6 +309,10 @@ fn source_row<'a>(
         age: oldest.map(|at| now.saturating_sub(at) / 1000),
         never_fetched,
         error: Error::join(errors),
+        is_due,
+        low_budget: max_age
+            .and_then(|_| standing.low_budget(now))
+            .map(|left| left.div_ceil(1000)),
     }
 }
 

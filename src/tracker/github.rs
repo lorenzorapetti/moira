@@ -4,7 +4,6 @@
 
 use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,7 @@ use crate::error::{Error, Kind};
 use crate::forge::Repository;
 use crate::github::{self, not_found, refusal};
 use crate::graphql::{Nodes, Page, pages};
-use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
+use crate::http::{Budget, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
@@ -253,7 +252,7 @@ impl Github {
         tracker: &TrackerOf,
         token: &Token,
         facts: Option<Value>,
-        until: Option<Instant>,
+        limit: Option<Limit>,
     ) -> Result<Self, Error> {
         let account = tracker.account;
         let repository = tracker.scope.first();
@@ -272,7 +271,7 @@ impl Github {
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Ok(Self {
-            client: github::client(api, token, until),
+            client: github::client(api, token, limit),
             repository,
             facts: Mutex::new(facts.unwrap_or_default()),
         })
@@ -459,6 +458,10 @@ impl Tracker for Github {
         let waits = |error: &Error| self.client.waits_out(error);
         let attempt = || start::retry_if(waits, || self.try_start(key, rules));
         start::retry_conflict(attempt)
+    }
+
+    fn budget(&self) -> Option<Budget> {
+        self.client.budget()
     }
 
     fn facts(&self) -> Value {

@@ -1,7 +1,7 @@
 //! A Project whose Issues live in GitHub.
 
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -9,7 +9,7 @@ use crate::http::Github;
 use crate::sandbox::{self, Run, Sandbox, failure, listed, refresh, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this GitHub.
-fn sandbox(github: &Github) -> Sandbox {
+pub fn sandbox(github: &Github) -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
     sandbox.bind_to_github_at("home/moira", &github.server.url);
@@ -269,6 +269,7 @@ fn a_failure_says_why_and_keeps_the_old_issues() {
 
         assert_eq!(failed, (kind.to_owned(), message.to_owned()));
         assert_eq!(listed(&sandbox)["issues"], my_issues());
+        sandbox.time_passes(Duration::from_secs(60));
     }
 }
 

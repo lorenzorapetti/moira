@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::cache::SourceKind;
+use crate::clock;
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
@@ -19,7 +20,7 @@ use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
-use crate::refresh;
+use crate::refresh::{self, Trigger};
 use crate::start;
 use crate::wt::{self, Hooks, Wt};
 
@@ -65,6 +66,10 @@ enum Command {
         /// Refresh only this Project, given by name or path
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
+
+        /// Fetch only what is old, from sources that are free and can take it. This is how `moira list` starts it
+        #[arg(long, hide = true)]
+        if_old: bool,
     },
     /// Make or find the Worktree of an Issue or a branch
     #[command(after_help = EXIT_CODES)]
@@ -350,7 +355,9 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Start { key, project } => {
             return start(&config, project.as_deref(), key, cli.json);
         }
-        Command::Refresh { project } => return refresh(&config, project.as_deref(), cli.json),
+        Command::Refresh { project, if_old } => {
+            return refresh(&config, project.as_deref(), *if_old, cli.json);
+        }
         Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
     }?;
@@ -388,13 +395,25 @@ fn check_config(file: &Path, json: bool) -> Result<(), Error> {
     Ok(())
 }
 
+/// Says what is known, and then has another process fetch what is old.
 fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error> {
     let listed = list::list(config, project)?;
     if json {
         print(&json!(listed));
-        return Ok(());
+    } else {
+        print_listed(&listed);
     }
-    let Listed { projects, sources } = listed;
+    if listed.sources.iter().any(|source| source.is_due) {
+        let listed = listed.projects.first().filter(|_| project.is_some());
+        let path = listed.map(|project| project.path.as_str());
+        if let Err(error) = refresh::detached::start(path) {
+            eprintln!("warning: can't start a refresh: {error}");
+        }
+    }
+    Ok(())
+}
+
+fn print_listed(Listed { projects, sources }: &Listed) {
     if projects.is_empty() {
         print(&"No Projects yet. Run moira inside a git repo to add it.");
     }
@@ -442,7 +461,9 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         age,
         never_fetched,
         error,
-    } in &sources
+        is_due,
+        low_budget,
+    } in sources
     {
         let name = describe_source(name, *kind);
         match age {
@@ -455,13 +476,22 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
                 };
                 print(&format_args!("{name}  fetched {age}{never}"));
             }
+            None if *is_due => print(&format_args!(
+                "{name}  never fetched, moira is fetching it now"
+            )),
             None => print(&format_args!("{name}  never fetched, use moira refresh")),
+        }
+        if let Some(seconds) = low_budget {
+            let minutes = seconds.div_ceil(60);
+            eprintln!(
+                "warning: {name}: little is left of its hourly budget, so for {minutes} min \
+                 only moira refresh fetches from it"
+            );
         }
         if let Some(error) = error {
             eprintln!("warning: {name}: {}", error.message);
         }
     }
-    Ok(())
 }
 
 /// A network source, by the name of its account or its host, and its kind.
@@ -478,15 +508,27 @@ fn describe_age(seconds: u64) -> String {
 }
 
 /// Exits 1 if a source failed, after saying how each one went.
-fn refresh(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode, Error> {
-    let sources = refresh::refresh(config, project)?;
+fn refresh(
+    config: &Config,
+    project: Option<&str>,
+    if_old: bool,
+    json: bool,
+) -> Result<ExitCode, Error> {
+    let trigger = if if_old {
+        let max_age = config.refresh.max_age();
+        max_age.map(|max_age| Trigger::Automatic { max_age })
+    } else {
+        Some(Trigger::Typed { at: clock::now() })
+    };
+    let refresh = |trigger| refresh::refresh(config, project, trigger);
+    let sources = trigger.map_or(Ok(Vec::new()), refresh)?;
     let failed = sources.iter().any(|source| source.error.is_some());
     let code = ExitCode::from(u8::from(failed));
     if json {
         print(&json!({ "sources": sources }));
         return Ok(code);
     }
-    if sources.is_empty() {
+    if sources.is_empty() && !if_old {
         print(&"No Project has a Tracker or a Forge moira can read.");
     }
     for source in &sources {

@@ -129,7 +129,7 @@ An Issue's state is its [planning status](https://docs.github.com/graphql/refere
 
 - **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled, and the Issues and [PRs](#prs) of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
-- **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
+- **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network, but it [starts a refresh](#automatic-refreshes) of what is old.
 
 What was fetched is in `~/.cache/moira`, which is safe to delete.
 
@@ -150,6 +150,22 @@ start_on_open = false       # only `moira start` Starts an Issue
 ```
 
 `moira open --no-start` leaves the Issue alone once.
+
+## Automatic refreshes
+
+After it has answered, `moira list` starts a refresh in the background of what was fetched over 60 s ago. To change that:
+
+```toml
+[refresh]
+interval = "5m" # at least "30s", or "off" for only `moira refresh`
+```
+
+If a source fails, its old data stays, and automatic refreshes leave it alone for a while:
+
+- **Too many requests:** for as long as it says. This holds for `moira refresh` too.
+- **Unreachable:** for 1, 2, 4 and 8 minutes, and then 10 each time.
+- **Token rejected:** until `moira refresh` works.
+- **Under 10% left of the hourly budget** of GitHub or Linear, which you share with tools such as `gh`: until it starts again.
 
 ## PRs
 

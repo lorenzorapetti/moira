@@ -1,6 +1,7 @@
 //! Asking the API of a Tracker or a Forge for JSON, with the errors they share.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, RequestBuilder};
 
-use crate::clock;
+use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
 
 /// How long one request may take.
@@ -22,11 +23,40 @@ pub struct Client {
     service: &'static str,
     base_url: String,
     authorization: String,
-    /// When all requests together have to be over.
-    until: Option<Instant>,
+    limit: Option<Limit>,
     /// It waited for the service once already.
     has_waited: AtomicBool,
+    budgets: &'static [BudgetHeaders],
+    /// As of the last answer that had one.
+    budget: Mutex<Option<Budget>>,
 }
+
+/// How long the requests of a client may go on.
+#[derive(Clone, Copy)]
+pub struct Limit {
+    /// When all of them together have to be over.
+    pub until: Instant,
+    /// Whether to wait as told, once, if the service wants fewer requests and that
+    /// is over by then.
+    pub waits: bool,
+}
+
+/// The headers about one budget of requests per hour.
+pub struct BudgetHeaders {
+    pub limit: &'static str,
+    pub remaining: &'static str,
+    /// The time since 1970, in seconds or milliseconds.
+    pub reset: &'static str,
+}
+
+/// What a service says is left of its hourly budgets.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    /// When the budget starts again, if less than a tenth of it is left.
+    pub low_until: Option<Time>,
+}
+
+const HOUR: Time = 60 * 60 * 1000;
 
 /// How much of the time has to be left for the request after a wait.
 const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
@@ -68,6 +98,17 @@ impl Reason {
 /// other sign.
 pub fn is_rate_limit(message: &str) -> bool {
     message.contains("rate limit")
+}
+
+/// The error of a service that wants no requests for this many seconds, if it said
+/// how many.
+pub fn rate_limited(service: &str, seconds: Option<u64>) -> Error {
+    let time = seconds.map_or("a while".to_owned(), |seconds| format!("{seconds} s"));
+    let message = format!("{service} allows no more requests for {time}");
+    Error {
+        retry_after: seconds.map(Duration::from_secs),
+        ..Error::new(Kind::RateLimited, message)
+    }
 }
 
 /// What a service sent back, whatever it says.
@@ -135,14 +176,13 @@ pub struct Refusal {
 }
 
 impl Client {
-    /// `authorization` is the whole header, with the token. With `until`, no
-    /// request goes on for longer, and if the service wants fewer requests, moira
-    /// waits as told, once, if that is over by then.
+    /// `authorization` is the whole header, with the token.
     pub fn new(
         service: &'static str,
         base_url: String,
         authorization: String,
-        until: Option<Instant>,
+        limit: Option<Limit>,
+        budgets: &'static [BudgetHeaders],
     ) -> Self {
         let config = Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
@@ -158,8 +198,10 @@ impl Client {
             service,
             base_url,
             authorization,
-            until,
+            limit,
             has_waited: AtomicBool::new(false),
+            budgets,
+            budget: Mutex::default(),
         }
     }
 
@@ -243,6 +285,9 @@ impl Client {
         let Some(wait) = error.retry_after else {
             return false;
         };
+        if !self.limit.is_some_and(|limit| limit.waits) {
+            return false;
+        }
         let needed = wait.saturating_add(TIME_TO_ANSWER);
         let fits = self.left().is_some_and(|left| needed < left);
         if !fits || self.has_waited.swap(true, Ordering::Relaxed) {
@@ -277,9 +322,14 @@ impl Client {
         }
     }
 
+    /// What the service last said about its budgets, if it did.
+    pub fn budget(&self) -> Option<Budget> {
+        *self.budget.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The time left for all requests together, if it is limited.
     fn left(&self) -> Option<Duration> {
-        let until = self.until?;
+        let until = self.limit?.until;
         Some(until.saturating_duration_since(Instant::now()))
     }
 
@@ -302,12 +352,30 @@ impl Client {
             let value = response.headers().get(name)?;
             value.to_str().ok()?.parse().ok()
         };
-        // GitHub says when its count of requests starts again, in seconds since 1970.
-        let until_reset = || {
-            let is_used_up = number("X-RateLimit-Remaining")? == 0;
-            let reset = number("X-RateLimit-Reset").filter(|_| is_used_up)?;
-            Some(reset.saturating_sub(clock::now() / 1000))
-        };
+        let now = clock::now();
+        let (mut used_up_until, mut low_until, mut has_budget) = (None, None, false);
+        for names in self.budgets {
+            let (Some(remaining), Some(reset)) = (number(names.remaining), number(names.reset))
+            else {
+                continue;
+            };
+            has_budget = true;
+            // Linear has documented both units. In seconds, this is far in the future.
+            let is_in_seconds = reset < 100_000_000_000;
+            let reset = if is_in_seconds { reset * 1000 } else { reset };
+            if remaining == 0 {
+                used_up_until = used_up_until.max(Some(reset));
+            }
+            let limit = number(names.limit).unwrap_or_default();
+            if remaining == 0 || remaining.saturating_mul(10) < limit {
+                low_until = low_until.max(Some(reset.min(now + HOUR)));
+            }
+        }
+        if has_budget {
+            let mut budget = self.budget.lock().unwrap_or_else(PoisonError::into_inner);
+            *budget = Some(Budget { low_until });
+        }
+        let until_reset = || Some(used_up_until?.saturating_sub(now).div_ceil(1000));
         let retry_after = number("Retry-After").or_else(until_reset);
         Ok(Answer {
             status: response.status().as_u16(),
@@ -352,14 +420,7 @@ impl Client {
                 Kind::Conflict,
                 format!("{service} had a conflict: {detail}"),
             ),
-            Reason::TooManyRequests => {
-                let time = retry_after.map_or("a while".to_owned(), |wait| format!("{wait} s"));
-                let message = format!("{service} allows no more requests for {time}");
-                return Error {
-                    retry_after: retry_after.map(Duration::from_secs),
-                    ..Error::new(Kind::RateLimited, message)
-                };
-            }
+            Reason::TooManyRequests => return rate_limited(service, retry_after),
             Reason::BadChange => (
                 Kind::Conflict,
                 format!("{service} rejected the change: {detail}"),
@@ -371,5 +432,36 @@ impl Client {
             Reason::Unknown => (Kind::Unavailable, format!("{service} failed: {detail}")),
         };
         Error::new(kind, message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn all_requests_together_have_to_be_over_in_time() {
+        // It takes requests but never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let start = Instant::now();
+        let limit = Limit {
+            until: start + Duration::from_millis(300),
+            waits: false,
+        };
+        let client = Client::new("Silence", url, String::new(), Some(limit), &[]);
+
+        for message in ["can't reach Silence: ", "Silence took too long to answer"] {
+            let answer: Result<Value, Error> = client.get("/", &[]);
+            let error = answer.unwrap_err();
+            assert_eq!(error.kind, Kind::Unavailable);
+            assert!(error.message.starts_with(message), "{}", error.message);
+        }
+
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(300), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 }

@@ -1,6 +1,8 @@
 //! `moira refresh`: fetching from the network sources into the cache.
 
+pub mod detached;
 mod prs;
+mod turn;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -8,6 +10,7 @@ use std::thread;
 
 use serde::Serialize;
 
+use crate::cache::standing::Outcome;
 use crate::cache::{Found, Refresh, SourceKind, TrackerFile};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
@@ -16,6 +19,8 @@ use crate::forge::{self, ForgeOf};
 use crate::links;
 use crate::parallel;
 use crate::project;
+pub use crate::refresh::turn::Trigger;
+use crate::refresh::turn::Turn;
 use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
 use crate::worktrees::{self, Worktrees};
@@ -44,6 +49,7 @@ struct Wanted<'a> {
 
 /// What the refreshes of all sources share.
 struct Context<'a> {
+    trigger: Trigger,
     config: &'a Config,
     store: &'a Store,
     wt: Result<Wt, Error>,
@@ -67,9 +73,14 @@ impl Context<'_> {
     }
 }
 
-/// Fetches from every source of the Project asked for, or of all of them,
-/// however new the cache is. It never writes the state.
-pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>, Error> {
+/// Fetches from the sources of the Project asked for, or of all of them. It never
+/// writes the state. An automatic refresh leaves out the sources it had nothing
+/// to do for.
+pub fn refresh(
+    config: &Config,
+    project: Option<&str>,
+    trigger: Trigger,
+) -> Result<Vec<Refreshed>, Error> {
     let store = Store::open()?;
     let state = store.read()?;
     let paths = project::select(config, &state, project)?;
@@ -88,6 +99,7 @@ pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>,
         return Ok(Vec::new());
     }
     let context = &Context {
+        trigger,
         config,
         store: &store,
         wt: Wt::find(),
@@ -104,6 +116,7 @@ pub fn refresh(config: &Config, project: Option<&str>) -> Result<Vec<Refreshed>,
         threads
             .into_iter()
             .map(|thread| thread.join().expect("refreshing a source doesn't panic"))
+            .filter_map(Result::transpose)
             .collect()
     })
 }
@@ -144,35 +157,80 @@ fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> V
 }
 
 /// Refreshes one Tracker account for these Projects, which all have it, one after the
-/// other. Each is saved as it arrives.
-fn refresh_tracker(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<Refreshed, Error> {
+/// other. Each is saved as it arrives. None if there is nothing to do.
+fn refresh_tracker(
+    context: &Context,
+    projects: &[(&str, TrackerOf)],
+) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
+    let kind = SourceKind::Tracker(source.account.kind);
+    let report = |error, warnings| Refreshed {
+        name: source.name.as_str().to_owned(),
+        kind,
+        error,
+        warnings,
+    };
     let file = TrackerFile::of(&source);
-    let _lock = file.lock_refresh();
+    let turn = match Turn::take(context.trigger, file.network(), kind.name()) {
+        Ok(Some(turn)) => turn,
+        Ok(None) => return Ok(None),
+        Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
+    };
+    let cached = file.load();
+    let last = |path, tracker: &TrackerOf| Some(&cached.project(path, tracker.scope)?.last);
+    let mut projects = projects.to_vec();
+    projects.retain(|(path, tracker)| turn.is_for(last(path, tracker)));
+    if projects.is_empty() {
+        return Ok(None);
+    }
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
-    let wanted = read_wanted(context, projects)?;
+    let wanted = read_wanted(context, &projects)?;
+    // What the Tracker answered, once it was asked.
+    let mut outcome: Option<Outcome> = None;
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     // Why there is no use in asking for the next Project.
     let mut down: Option<Error> = None;
     for wanted in &wanted {
+        let scope = wanted.tracker.scope;
+        if turn.was_done(last(wanted.path, &wanted.tracker))
+            && cached.has_asked_for(wanted.path, scope, &wanted.keys)
+        {
+            let issues = wanted
+                .keys
+                .iter()
+                .filter_map(|key| cached.issue(scope, key));
+            warnings.extend(issues.filter_map(warning));
+            continue;
+        }
+        if let Some(error) = &turn.refusal {
+            errors.push(error.clone());
+            continue;
+        }
         let began = clock::now();
-        let connect = || tracker::connect(&wanted.tracker, file.load().facts, None);
+        let connect = || tracker::connect(&wanted.tracker, file.load().facts, Some(turn.limit));
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
                 let result = fetch(context.config, tracker.as_ref(), wanted);
+                let failure = match &result {
+                    Ok(found) => found.failure_of_account(),
+                    Err(error) => Some(error).filter(|error| error.is_of_source()),
+                };
+                down = failure.cloned();
+                let before = outcome.take().and_then(|outcome| outcome.budget);
+                outcome = Some(Outcome {
+                    failure: down.clone(),
+                    budget: tracker.budget().or(before),
+                });
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),
         };
         match &result {
             Ok(found) => {
-                let missing = found.others.iter();
-                let missing = missing.filter_map(|(_, issue)| issue.as_ref().err());
-                let missing = missing.filter(|error| error.kind == Kind::NotFound);
-                warnings.extend(missing.map(|error| error.message.clone()));
+                warnings.extend(found.others.iter().filter_map(|(_, issue)| warning(issue)));
                 errors.extend(found.failure());
             }
             Err(error) => {
@@ -184,7 +242,7 @@ fn refresh_tracker(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<
         }
         let refresh = Refresh {
             project: wanted.path,
-            scope: wanted.tracker.scope,
+            scope,
             began,
             result,
         };
@@ -192,12 +250,14 @@ fn refresh_tracker(context: &Context, projects: &[(&str, TrackerOf)]) -> Result<
     }
     warnings.sort_unstable();
     warnings.dedup();
-    Ok(Refreshed {
-        name: source.name.as_str().to_owned(),
-        kind: SourceKind::Tracker(source.account.kind),
-        error: Error::join(errors),
-        warnings,
-    })
+    turn.end(outcome.as_ref());
+    Ok(Some(report(Error::join(errors), warnings)))
+}
+
+/// What to say about an Issue the Tracker doesn't have.
+fn warning(issue: &Result<tracker::Issue, Error>) -> Option<String> {
+    let error = issue.as_ref().err()?;
+    (error.kind == Kind::NotFound).then(|| error.message.clone())
 }
 
 /// Fetches my Issues that aren't done or cancelled and those of the Worktrees.

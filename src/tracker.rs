@@ -5,13 +5,12 @@ mod github;
 mod linear;
 mod orbit;
 
-use std::time::Instant;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::http::{Budget, Limit};
 use crate::parallel;
 use crate::start::{Rules, Started};
 
@@ -92,6 +91,9 @@ pub trait Tracker: Send + Sync {
     /// error means neither part could be tried.
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error>;
 
+    /// What the Tracker last said is left of its budgets for requests, if it did.
+    fn budget(&self) -> Option<Budget>;
+
     /// What the adapter wants to remember for the next run, such as my user ID.
     fn facts(&self) -> Value;
 }
@@ -115,20 +117,19 @@ pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, T
         .collect()
 }
 
-/// The adapter for a Project's Tracker, with the facts of the run before. All it asks
-/// for has to be over by `until`.
+/// The adapter for a Project's Tracker, with the facts of the run before.
 pub fn connect(
     tracker: &TrackerOf,
     facts: Option<Value>,
-    until: Option<Instant>,
+    limit: Option<Limit>,
 ) -> Result<Box<dyn Tracker>, Error> {
     let token = tracker
         .account
         .token()
         .map_err(|reason| Error::new(Kind::Auth, reason))?;
     Ok(match tracker.account.kind {
-        TrackerKind::Orbit => Box::new(orbit::Orbit::new(tracker, token, facts, until)),
-        TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, until)),
-        TrackerKind::Github => Box::new(github::Github::new(tracker, token, facts, until)?),
+        TrackerKind::Orbit => Box::new(orbit::Orbit::new(tracker, token, facts, limit)),
+        TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, limit)),
+        TrackerKind::Github => Box::new(github::Github::new(tracker, token, facts, limit)?),
     })
 }

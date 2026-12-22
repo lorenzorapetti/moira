@@ -30,7 +30,7 @@ fn set_origin(sandbox: &Sandbox, url: &str) {
     sandbox.run_in("home/moira", "git", &["config", "remote.origin.url", url]);
 }
 
-fn assert_refreshed(run: &Run) {
+pub fn assert_refreshed(run: &Run) {
     let source = json!({
         "role": "forge",
         "name": "127.0.0.1",
@@ -560,8 +560,7 @@ fn the_prs_are_on_github_whatever_the_tracker() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&github);
     sandbox.bind_to_orbit("home/moira", &orbit.server.url);
-    let file = sandbox.dir("config/moira/config.toml");
-    let tracker = std::fs::read_to_string(file).unwrap();
+    let tracker = sandbox.read_config();
     sandbox.config(&(tracker + &forge_config(&sandbox, &github.server.url)));
     orbit.fails(Orbit::ME, 401, "unauthorized");
 

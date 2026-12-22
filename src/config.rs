@@ -1,7 +1,7 @@
 //! `config.toml`: what the user chose. moira only reads it.
 #![expect(
     dead_code,
-    reason = "everything is checked here, but automatic refresh and the dashboard aren't all there yet to use it"
+    reason = "everything is checked here, but the dashboard and the daemon aren't there yet to use it"
 )]
 
 use std::borrow::Cow;
@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::clock::Time;
 use crate::error::{Error, Kind};
 use crate::forge::{self, Location, Repository};
 use crate::github;
@@ -56,6 +57,20 @@ pub struct Config {
 pub struct Refresh {
     #[serde(default)]
     pub interval: Interval,
+}
+
+impl Refresh {
+    /// How old something fetched has to be for an automatic refresh, in
+    /// milliseconds. None if there are no automatic ones.
+    pub fn max_age(&self) -> Option<Time> {
+        let interval = self.interval.0?;
+        Some(Time::try_from(interval.as_millis()).unwrap_or(Time::MAX))
+    }
+
+    /// The same for what isn't on the user's screen: at least 5 minutes.
+    pub fn max_age_unseen(&self) -> Option<Time> {
+        Some(self.max_age()?.max(5 * 60 * 1000))
+    }
 }
 
 /// How often network sources are refreshed. None is never.
@@ -769,6 +784,20 @@ mod tests {
         }
         let default = Config::parse("").unwrap().refresh.interval;
         assert_eq!(default.0, Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_long_interval_also_counts_for_what_nobody_sees() {
+        for (text, seen, unseen) in [
+            ("60s", Some(60), Some(300)),
+            ("10m", Some(600), Some(600)),
+            ("off", None, None),
+        ] {
+            let config = Config::parse(&format!("[refresh]\ninterval = {text:?}")).unwrap();
+            let milliseconds = |seconds: Option<Time>| seconds.map(|seconds| seconds * 1000);
+            assert_eq!(config.refresh.max_age(), milliseconds(seen));
+            assert_eq!(config.refresh.max_age_unseen(), milliseconds(unseen));
+        }
     }
 
     #[test]

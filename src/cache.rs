@@ -1,18 +1,22 @@
 //! The cache: copies of what other tools said, always safe to delete.
 
 pub mod forge;
+pub mod standing;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::cache::standing::{Outcome, Standing};
 use crate::clock::{self, Time};
 use crate::config::{BaseUrl, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
@@ -23,6 +27,8 @@ use crate::xdg;
 
 /// Each version has its own folder, so versions never read each other's files.
 const VERSION: &str = "v1";
+/// How often a refresh looks whether another one is over.
+const LOCK_RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Deserialize)]
 struct Entry {
@@ -103,6 +109,8 @@ struct Identity {
 struct Identified<T> {
     /// A file about another account or server counts as missing.
     identity: Identity,
+    #[serde(default)]
+    standing: Standing,
     #[serde(flatten)]
     content: T,
 }
@@ -110,6 +118,9 @@ struct Identified<T> {
 /// What the cache has of one Tracker account.
 #[derive(Default, Deserialize, Serialize)]
 pub struct TrackerSource {
+    /// Kept for every kind of source alike.
+    #[serde(skip)]
+    pub standing: Standing,
     /// What its adapter remembers.
     pub facts: Option<Value>,
     /// By the path of the Project's main worktree.
@@ -124,6 +135,8 @@ pub struct LastRefresh {
     /// When the last one that got an answer began to ask. For a Tracker, only my
     /// Issues count.
     pub at: Option<Time>,
+    /// When the last one began, whatever came of it.
+    pub tried: Option<Time>,
     /// What failed in the last one. It can be only a part.
     pub error: Option<Error>,
 }
@@ -174,6 +187,16 @@ fn issue_id(scope: &[Text], key: &str) -> String {
 }
 
 impl Found {
+    /// Why the account can't ask for anything else, if that turned out only after
+    /// my Issues.
+    pub fn failure_of_account(&self) -> Option<&Error> {
+        let mut errors = self
+            .others
+            .iter()
+            .filter_map(|(_, issue)| issue.as_ref().err());
+        errors.find(|error| error.is_of_account())
+    }
+
     /// Why some of the other Issues couldn't be read. One the Tracker doesn't
     /// have is no failure, since a guess can be wrong.
     pub fn failure(&self) -> Option<Error> {
@@ -197,6 +220,14 @@ impl Found {
 }
 
 impl TrackerSource {
+    /// Whether the last refresh of a Project also asked for these Issues.
+    pub fn has_asked_for(&self, path: &str, scope: &[Text], keys: &[String]) -> bool {
+        self.project(path, scope).is_some_and(|fetched| {
+            let mut keys = keys.iter();
+            keys.all(|key| fetched.mine.contains(key) || fetched.others.contains(key))
+        })
+    }
+
     /// What the cache has for a Project with this scope.
     pub fn project(&self, path: &str, scope: &[Text]) -> Option<&Fetched> {
         self.projects
@@ -231,6 +262,7 @@ impl TrackerSource {
         if project.last.at.is_some_and(is_newer) {
             return;
         }
+        project.last.tried = Some(began);
         let found = match result {
             Ok(found) => found,
             Err(error) => {
@@ -240,6 +272,7 @@ impl TrackerSource {
         };
         project.last = LastRefresh {
             at: Some(began),
+            tried: Some(began),
             error: found.failure(),
         };
         let Found { mine, others } = found;
@@ -279,10 +312,17 @@ fn is_newer(at: Time, began: Time, now: Time) -> bool {
 }
 
 /// The file of one network source, with its two locks.
-struct NetworkFile {
+pub struct NetworkFile {
     /// Without its extension. None if there is no place for a cache.
     path: Option<PathBuf>,
     identity: Identity,
+}
+
+/// Keeps other processes from refreshing a source until it is dropped or the
+/// process dies.
+pub struct RefreshLock {
+    /// None without a lock file.
+    _file: Option<File>,
 }
 
 impl NetworkFile {
@@ -298,25 +338,58 @@ impl NetworkFile {
         }
     }
 
-    /// A damaged file counts as missing. Takes no lock: writers replace the
-    /// file in one step.
-    fn load<T: Default + DeserializeOwned>(&self) -> T {
+    /// How the source is doing, and what was fetched from it. A damaged file
+    /// counts as missing. Takes no lock: writers replace the file in one step.
+    fn load<T: Default + DeserializeOwned>(&self) -> (Standing, T) {
         let read = || {
             let bytes = fs::read(self.path.as_ref()?.with_extension("json")).ok()?;
             let file: Identified<T> = serde_json::from_slice(&bytes).ok()?;
-            (file.identity == self.identity).then_some(file.content)
+            (file.identity == self.identity).then_some((file.standing, file.content))
         };
         read().unwrap_or_default()
     }
 
-    /// Waits until no other process refreshes this source. Hold the lock for
-    /// the whole fetch. Without a lock file it goes on: saving will warn.
-    fn lock_refresh(&self) -> Option<File> {
-        self.lock("refresh.lock")?.ok()
+    pub fn standing(&self) -> Standing {
+        self.load::<Map<String, Value>>().0
+    }
+
+    /// Saves what came of asking the source.
+    pub fn record(&self, outcome: &Outcome) {
+        self.update(|standing, _: &mut Map<String, Value>| {
+            *standing = standing.after(outcome, clock::now());
+        });
+    }
+
+    /// Waits until no other process refreshes this source, but not for longer
+    /// than this: then it is None. Hold the lock for the whole fetch. Without a
+    /// lock file it goes on: saving will warn.
+    pub fn lock_refresh(&self, patience: Duration) -> Option<RefreshLock> {
+        let start = Instant::now();
+        let Some(Ok(file)) = self.lock_file("refresh.lock") else {
+            return Some(RefreshLock { _file: None });
+        };
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Some(RefreshLock { _file: Some(file) }),
+                Err(TryLockError::Error(_)) => return Some(RefreshLock { _file: None }),
+                Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return None,
+            }
+        }
+    }
+
+    /// Applies one change to what the newest file has of the source.
+    fn change<T>(&self, change: impl FnOnce(&mut T))
+    where
+        T: Default + Serialize + DeserializeOwned,
+    {
+        self.update(|_, content| change(content));
     }
 
     /// Applies one change to the newest file. A failure is only worth a warning.
-    fn change<T>(&self, change: impl FnOnce(&mut T))
+    fn update<T>(&self, change: impl FnOnce(&mut Standing, &mut T))
     where
         T: Default + Serialize + DeserializeOwned,
     {
@@ -325,30 +398,34 @@ impl NetworkFile {
         };
         let file = path.with_extension("json");
         let save = || {
-            // Only for this moment, unlike the other lock.
-            let _lock = self.lock("write.lock").transpose()?;
-            let mut content = self.load();
-            change(&mut content);
-            let identity = self.identity.clone();
-            replace(&file, &Identified { identity, content })
+            // Only for this moment, unlike the other lock. It ends when the file
+            // is dropped or the process dies.
+            let lock = self.lock_file("write.lock").transpose()?;
+            lock.as_ref().map(File::lock).transpose()?;
+            let (mut standing, mut content) = self.load();
+            change(&mut standing, &mut content);
+            let changed = Identified {
+                identity: self.identity.clone(),
+                standing,
+                content,
+            };
+            replace(&file, &changed)
         };
         if let Err(error) = save() {
             eprintln!("warning: can't cache {}: {error}", file.display());
         }
     }
 
-    /// The lock ends when the file is dropped or the process dies.
-    fn lock(&self, extension: &str) -> Option<io::Result<File>> {
+    /// Opens a file to lock.
+    fn lock_file(&self, extension: &str) -> Option<io::Result<File>> {
         let file = self.path.as_ref()?.with_extension(extension);
-        let lock = || {
+        let open = || {
             if let Some(folder) = file.parent() {
                 fs::create_dir_all(folder)?;
             }
-            let lock = File::options().create(true).append(true).open(&file)?;
-            lock.lock()?;
-            Ok(lock)
+            File::options().create(true).append(true).open(&file)
         };
-        Some(lock())
+        Some(open())
     }
 }
 
@@ -370,11 +447,12 @@ impl TrackerFile {
     }
 
     pub fn load(&self) -> TrackerSource {
-        self.file.load()
+        let (standing, source) = self.file.load();
+        TrackerSource { standing, ..source }
     }
 
-    pub fn lock_refresh(&self) -> Option<File> {
-        self.file.lock_refresh()
+    pub fn network(&self) -> &NetworkFile {
+        &self.file
     }
 
     /// Saves what a refresh got for one Project.

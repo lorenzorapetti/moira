@@ -2,11 +2,16 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::http::Orbit;
+
+/// How the config of a sandbox ends, unless a test wants another interval: so
+/// `moira list` starts no refresh that a test doesn't expect.
+const NO_AUTOMATIC_REFRESH: &str = "\n[refresh]\ninterval = \"off\"\n";
 
 /// A temporary home for one test. Programs run in it see none of the
 /// developer's own files, tokens or `REX_*` variables. `gh`, `rex` and
@@ -45,12 +50,14 @@ impl Sandbox {
             symlink(fake, bin.join(program)).expect("link a fake");
         }
         let path = format!("{}:{path}", bin.display());
-        Self {
+        let sandbox = Self {
             root,
             path,
             stub_wt_version: None,
             stub_wt_list: None,
-        }
+        };
+        sandbox.config("");
+        sandbox
     }
 
     /// A sandbox whose `wt` only answers `--version`, with this version.
@@ -176,10 +183,47 @@ impl Sandbox {
         self.root().join(name)
     }
 
-    /// Writes moira's own `config.toml`.
+    /// Writes moira's own `config.toml`, without automatic refreshes.
     pub fn config(&self, content: &str) {
-        std::fs::create_dir_all(self.dir("config/moira")).expect("create the config folder");
-        std::fs::write(self.dir("config/moira/config.toml"), content).expect("write the config");
+        fs::create_dir_all(self.dir("config/moira")).expect("create the config folder");
+        let config = format!("{content}{NO_AUTOMATIC_REFRESH}");
+        fs::write(self.dir("config/moira/config.toml"), config).expect("write the config");
+    }
+
+    /// The content `config` wrote.
+    pub fn read_config(&self) -> String {
+        let config = fs::read_to_string(self.dir("config/moira/config.toml"));
+        let config = config.expect("read the config");
+        config.replace(NO_AUTOMATIC_REFRESH, "")
+    }
+
+    /// From now on, there are automatic refreshes with this interval.
+    pub fn refresh_every(&self, interval: &str) {
+        let config = self.read_config();
+        let config = format!("{config}\n[refresh]\ninterval = {interval:?}\n");
+        fs::write(self.dir("config/moira/config.toml"), config).expect("write the config");
+    }
+
+    /// The files of the cache for network sources with this ending.
+    pub fn source_files(&self, ending: &str) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.dir("cache/moira/v1/sources")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_str().unwrap().ends_with(ending))
+            .collect()
+    }
+
+    /// Makes everything the cache knows about its sources this much older, as if
+    /// moira had waited.
+    pub fn time_passes(&self, time: Duration) {
+        let time = u64::try_from(time.as_millis()).unwrap();
+        for file in self.source_files(".json") {
+            let mut cache: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            make_older(&mut cache, time);
+            fs::write(file, cache.to_string()).expect("write the cache");
+        }
     }
 
     /// Binds the Project at this folder to the Linear teams `ENG` and `OPS`.
@@ -236,8 +280,7 @@ scope = {scope:?}
 
     /// Adds a line to the account of `bind`, and one to its Project.
     pub fn configure_start(&self, account: &str, project: &str) {
-        let file = self.dir("config/moira/config.toml");
-        let config = fs::read_to_string(&file).expect("read the config");
+        let config = self.read_config();
         let table = "[tracker.lab]\n";
         let config = config.replace(table, &format!("{table}{account}\n"));
         self.config(&format!("{config}{project}\n"));
@@ -344,6 +387,20 @@ scope = {scope:?}
             .into_os_string()
             .into_string()
             .expect("the sandbox's path is UTF-8")
+    }
+}
+
+fn make_older(value: &mut Value, time: u64) {
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    for (name, value) in fields {
+        match value.as_u64() {
+            Some(at) if ["at", "tried", "since", "until"].contains(&name.as_str()) => {
+                *value = json!(at - time);
+            }
+            _ => make_older(value, time),
+        }
     }
 }
 

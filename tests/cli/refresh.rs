@@ -1,7 +1,6 @@
 //! `moira refresh`, and the Issues it leaves in `moira list`.
 
 use std::fs::{self, File};
-use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -11,7 +10,7 @@ use crate::http::{Orbit, fixture};
 use crate::sandbox::{self, Run, Sandbox, failure, sandbox};
 
 /// Adds a Project in this folder of `home`, bound to a project of the same Orbit.
-fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
+pub fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
     let folder = format!("home/{name}");
     sandbox.repo(&folder);
     sandbox.moira_in(&folder, &["list"]);
@@ -63,15 +62,6 @@ fn my_issues() -> Value {
             "started"
         ),
     ])
-}
-
-/// The files of the cache for network sources with this ending.
-fn cache_files(sandbox: &Sandbox, ending: &str) -> Vec<PathBuf> {
-    fs::read_dir(sandbox.dir("cache/moira/v1/sources"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_str().unwrap().ends_with(ending))
-        .collect()
 }
 
 #[test]
@@ -226,6 +216,7 @@ fn a_failure_keeps_the_old_issues_and_has_a_shared_kind() {
             list["sources"][0]["error"],
             json!({"kind": failed.0, "message": failed.1})
         );
+        sandbox.time_passes(Duration::from_secs(30));
     }
 
     // The next success clears the error.
@@ -444,7 +435,7 @@ fn a_damaged_cache_counts_as_missing() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
     sandbox.moira(&["refresh"]);
-    let files = cache_files(&sandbox, ".json");
+    let files = sandbox.source_files(".json");
     assert_eq!(files.len(), 1);
     fs::write(&files[0], "{\"projects\":").unwrap();
 
@@ -495,7 +486,7 @@ fn refresh_waits_for_the_one_already_running() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
     sandbox.moira(&["refresh"]);
-    let lock = File::open(&cache_files(&sandbox, ".refresh.lock")[0]).unwrap();
+    let lock = File::open(&sandbox.source_files(".refresh.lock")[0]).unwrap();
     lock.lock().unwrap();
     orbit.server.take_requests();
 
@@ -518,14 +509,14 @@ fn a_refresh_that_waited_fetches_the_newest() {
     let sandbox = sandbox(&orbit);
     sandbox.worktree("home/moira", "feature");
     sandbox.moira(&["refresh"]);
-    let lock = File::open(&cache_files(&sandbox, ".refresh.lock")[0]).unwrap();
+    let lock = File::open(&sandbox.source_files(".refresh.lock")[0]).unwrap();
     lock.lock().unwrap();
 
     thread::scope(|scope| {
         let refresh = scope.spawn(|| sandbox.moira(&["refresh", "--json"]));
         thread::sleep(Duration::from_millis(500));
         // What the other one leaves, and a link made in the meantime.
-        let file = &cache_files(&sandbox, ".json")[0];
+        let file = &sandbox.source_files(".json")[0];
         let mut cache: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let now = json!(u64::try_from(now.as_millis()).unwrap());

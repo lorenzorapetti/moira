@@ -11,6 +11,7 @@ use crate::cache::TrackerFile;
 use crate::clock;
 use crate::config::{Config, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::http::Limit;
 use crate::links;
 use crate::project;
 use crate::state::Store;
@@ -484,9 +485,12 @@ pub fn run(config: &Config, project: &str, key: &str) -> Writes {
 
 fn ask(source: &TrackerOf, rules: &Rules, key: &str) -> Result<Started, Error> {
     let file = TrackerFile::of(source);
-    let until = Instant::now() + TIME;
+    let limit = Limit {
+        until: Instant::now() + TIME,
+        waits: true,
+    };
     let began = clock::now();
-    let tracker = tracker::connect(source, file.load().facts, Some(until))?;
+    let tracker = tracker::connect(source, file.load().facts, Some(limit))?;
     let started = tracker.start(key, rules);
     let has_changed = started.as_ref().is_ok_and(|started| {
         let parts = [&started.moving, &started.assigning];

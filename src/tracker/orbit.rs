@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -10,7 +9,7 @@ use serde_json::Value;
 
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
-use crate::http::Client;
+use crate::http::{Budget, Client, Limit};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
@@ -101,7 +100,7 @@ impl Orbit {
         tracker: &TrackerOf,
         token: &Token,
         facts: Option<Value>,
-        until: Option<Instant>,
+        limit: Option<Limit>,
     ) -> Self {
         let origin = tracker
             .account
@@ -113,7 +112,8 @@ impl Orbit {
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Self {
-            client: Client::new("Orbit", base_url, authorization, until),
+            // Its budget is one of requests per minute.
+            client: Client::new("Orbit", base_url, authorization, limit, &[]),
             scope: tracker.scope.to_vec(),
             facts: Mutex::new(facts.unwrap_or_default()),
         }
@@ -360,6 +360,10 @@ impl Tracker for Orbit {
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {
         let me = self.me()?;
         start::retry_conflict(|| self.try_start(&me, key, rules))
+    }
+
+    fn budget(&self) -> Option<Budget> {
+        self.client.budget()
     }
 
     fn facts(&self) -> Value {

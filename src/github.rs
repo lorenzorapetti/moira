@@ -2,19 +2,24 @@
 //! errors mean.
 
 use std::cell::RefCell;
-use std::time::Instant;
 
 use crate::error::{Error, Kind};
 use crate::forge::Repository;
-use crate::http::{self, Client, GraphqlError, Reason, Refusal};
+use crate::http::{self, BudgetHeaders, Client, GraphqlError, Limit, Reason, Refusal};
 use crate::token::Token;
 
 pub const HOST: &str = "github.com";
 /// The REST API of that host.
 pub const API: &str = "https://api.github.com";
 
+const BUDGETS: &[BudgetHeaders] = &[BudgetHeaders {
+    limit: "X-RateLimit-Limit",
+    remaining: "X-RateLimit-Remaining",
+    reset: "X-RateLimit-Reset",
+}];
+
 /// The GraphQL API that belongs to this REST API.
-pub fn client(rest_api: &str, token: &Token, until: Option<Instant>) -> Client {
+pub fn client(rest_api: &str, token: &Token, limit: Option<Limit>) -> Client {
     let origin = rest_api.trim_end_matches('/');
     // A GitHub Enterprise Server has its REST API at `/api/v3`.
     let url = match origin.strip_suffix("/v3") {
@@ -22,7 +27,7 @@ pub fn client(rest_api: &str, token: &Token, until: Option<Instant>) -> Client {
         None => format!("{origin}/graphql"),
     };
     let authorization = format!("Bearer {}", token.secret());
-    Client::new("GitHub", url, authorization, until)
+    Client::new("GitHub", url, authorization, limit, BUDGETS)
 }
 
 /// Reads something in a repository, about `what` unless the repository itself is

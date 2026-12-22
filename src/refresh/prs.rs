@@ -2,38 +2,74 @@
 
 use crate::cache::SourceKind;
 use crate::cache::forge::{ForgeFile, PrRefresh};
+use crate::cache::standing::Outcome;
 use crate::clock;
 use crate::error::Error;
 use crate::forge::github::Github;
 use crate::forge::{ForgeOf, Head};
 use crate::parallel;
+use crate::refresh::turn::Turn;
 use crate::refresh::{Context, Refreshed};
 
 /// Looks up the PRs of these Projects, which all have this Forge, one Project
-/// after the other. Each is saved as it arrives.
-pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Refreshed {
+/// after the other. Each is saved as it arrives. None if there is nothing to do.
+pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refreshed> {
     let source = &projects[0].1;
+    let kind = SourceKind::Forge(source.kind);
+    let report = |error| Refreshed {
+        name: source.host.to_owned(),
+        kind,
+        error,
+        warnings: Vec::new(),
+    };
     let file = ForgeFile::of(source);
-    let _lock = file.lock_refresh();
+    let turn = match Turn::take(context.trigger, file.network(), kind.name()) {
+        Ok(turn) => turn?,
+        Err(error) => return Some(report(Some(error))),
+    };
+    let cached = file.load();
+    let last = |path, forge| Some(&cached.project(path, forge)?.last);
+    let projects: Vec<&(&str, ForgeOf)> = projects
+        .iter()
+        .filter(|(path, forge)| turn.is_for(last(path, forge)))
+        .collect();
+    if projects.is_empty() {
+        return None;
+    }
     // Only now, for the same reason as with a Tracker.
-    let heads = read_heads(context, projects);
+    let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
     let mut github = None;
     let mut errors = Vec::new();
-    for ((path, forge), heads) in projects.iter().zip(heads) {
+    for ((path, forge), heads) in projects.into_iter().zip(heads) {
+        let began = clock::now();
         let heads = match heads {
             Some(Ok(heads)) => heads,
             Some(Err(error)) => {
                 errors.push(error);
+                file.save_try(path, forge, began);
                 continue;
             }
-            None => continue,
+            None => {
+                file.save_try(path, forge, began);
+                continue;
+            }
         };
-        let began = clock::now();
+        let fetched = cached.project(path, forge);
+        let mut branches = heads.iter().map(|head| &head.branch);
+        if turn.was_done(fetched.map(|fetched| &fetched.last))
+            && branches.all(|branch| fetched.is_some_and(|prs| prs.lookup(branch).is_some()))
+        {
+            continue;
+        }
         let found = if heads.is_empty() {
             Vec::new()
+        } else if let Some(error) = &turn.refusal {
+            errors.push(error.clone());
+            continue;
         } else {
-            match github.get_or_insert_with(|| Github::connect(source.host, source.access)) {
+            let connect = || Github::connect(source.host, source.access, turn.limit);
+            match github.get_or_insert_with(connect) {
                 Ok(github) => github.pull_requests(&forge.repository, &heads),
                 Err(error) => heads.iter().map(|_| Err(error.clone())).collect(),
             }
@@ -51,19 +87,20 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Refreshed {
             lookups: branches.zip(found).collect(),
         });
     }
-    Refreshed {
-        name: source.host.to_owned(),
-        kind: SourceKind::Forge(source.kind),
-        error: Error::join(errors),
-        warnings: Vec::new(),
-    }
+    // Without a token GitHub wasn't asked.
+    let outcome = github.and_then(Result::ok).map(|github| Outcome {
+        failure: github.failure().cloned(),
+        budget: github.budget(),
+    });
+    turn.end(outcome.as_ref());
+    Some(report(Error::join(errors)))
 }
 
 /// The branches of each Project's Worktrees, or why moira can't tell which it has.
 /// None if the Project is gone.
 fn read_heads(
     context: &Context,
-    projects: &[(&str, ForgeOf)],
+    projects: &[&(&str, ForgeOf)],
 ) -> Vec<Option<Result<Vec<Head>, Error>>> {
     parallel::map(projects, |(path, forge)| {
         let read = context.worktrees(path);

@@ -1,7 +1,5 @@
 //! Linear, through its GraphQL API.
 
-use std::time::Instant;
-
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,7 +7,7 @@ use serde_json::{Value, json};
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::graphql::{Nodes, Page, pages};
-use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
+use crate::http::{Budget, BudgetHeaders, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::{Issue, State, Tracker};
@@ -114,6 +112,20 @@ const START: Query = Query {
     ),
     is_change: true,
 };
+
+/// Linear also counts how much work the requests are.
+const BUDGETS: &[BudgetHeaders] = &[
+    BudgetHeaders {
+        limit: "X-RateLimit-Requests-Limit",
+        remaining: "X-RateLimit-Requests-Remaining",
+        reset: "X-RateLimit-Requests-Reset",
+    },
+    BudgetHeaders {
+        limit: "X-RateLimit-Complexity-Limit",
+        remaining: "X-RateLimit-Complexity-Remaining",
+        reset: "X-RateLimit-Complexity-Reset",
+    },
+];
 
 /// The types of Linear's states in the order of an Issue's life.
 const TYPES: [&str; 7] = [
@@ -251,14 +263,14 @@ struct Team {
 }
 
 impl Linear {
-    pub fn new(tracker: &TrackerOf, token: &Token, until: Option<Instant>) -> Self {
+    pub fn new(tracker: &TrackerOf, token: &Token, limit: Option<Limit>) -> Self {
         let origin = tracker.account.base_url.as_ref();
         let origin = origin.map_or("https://api.linear.app", BaseUrl::as_str);
         let url = format!("{}/graphql", origin.trim_end_matches('/'));
         // Only an OAuth token would go with `Bearer`.
         let authorization = token.secret().to_owned();
         Self {
-            client: Client::new("Linear", url, authorization, until),
+            client: Client::new("Linear", url, authorization, limit, BUDGETS),
             scope: tracker.scope.to_vec(),
         }
     }
@@ -400,6 +412,10 @@ impl Tracker for Linear {
         let waits = |error: &Error| self.client.waits_out(error);
         let attempt = || start::retry_if(waits, || self.try_start(key, rules));
         start::retry_conflict(attempt)
+    }
+
+    fn budget(&self) -> Option<Budget> {
+        self.client.budget()
     }
 
     /// Nothing: what moira needs comes along with the Issue.

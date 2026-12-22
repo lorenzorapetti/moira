@@ -1,12 +1,14 @@
 //! A Project whose Issues live in Linear.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use crate::http::Linear;
 use crate::sandbox::{self, Run, Sandbox, failure, listed, refresh, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this Linear.
-fn sandbox(linear: &Linear) -> Sandbox {
+pub fn sandbox(linear: &Linear) -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
     sandbox.bind_to_linear_at("home/moira", &linear.server.url);
@@ -177,6 +179,7 @@ fn an_answer_with_errors_is_a_failure_and_keeps_the_old_issues() {
 
         assert_eq!(failed, (kind.to_owned(), message.to_owned()));
         assert_eq!(listed(&sandbox)["issues"], my_issues());
+        sandbox.time_passes(Duration::from_secs(30));
     }
 }
 

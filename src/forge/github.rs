@@ -13,7 +13,7 @@ use crate::forge::{
 };
 use crate::github;
 use crate::graphql::{Page, rest};
-use crate::http::{Client, Query};
+use crate::http::{Budget, Client, Limit, Query};
 
 /// How many branches one query is about.
 const AT_ONCE: usize = 20;
@@ -247,14 +247,24 @@ impl Newest {
 }
 
 impl Github {
-    pub fn connect(host: &str, access: &ForgeAccess) -> Result<Self, Error> {
+    pub fn connect(host: &str, access: &ForgeAccess, limit: Limit) -> Result<Self, Error> {
         let token = access
             .token(host)
             .map_err(|reason| Error::new(Kind::Auth, reason))?;
         Ok(Self {
-            client: github::client(&access.api(host), token, None),
+            client: github::client(&access.api(host), token, Some(limit)),
             down: None,
         })
+    }
+
+    /// Why GitHub itself failed, if it did.
+    pub fn failure(&self) -> Option<&Error> {
+        self.down.as_ref()
+    }
+
+    /// What GitHub last said is left of its budget for requests, if it did.
+    pub fn budget(&self) -> Option<Budget> {
+        self.client.budget()
     }
 
     /// Finds the PRs in this repository whose commits come from these branches.
@@ -268,7 +278,12 @@ impl Github {
                 None => self.find(repository, heads),
             };
             match found {
-                Ok(found) => lookups.extend(found),
+                Ok(found) => {
+                    // It can turn out only while reading the rest of the checks.
+                    let mut errors = found.iter().filter_map(|found| found.as_ref().err());
+                    self.down = errors.find(|error| error.is_of_account()).cloned();
+                    lookups.extend(found);
+                }
                 Err(error) => {
                     lookups.extend(heads.iter().map(|_| Err(error.clone())));
                     if error.is_of_source() {

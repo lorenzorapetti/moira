@@ -1,10 +1,10 @@
 //! What the cache has of a Forge: the PRs of the Worktrees' branches.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cache::standing::Standing;
 use crate::cache::{LastRefresh, NetworkFile, is_newer};
 use crate::clock::{self, Time};
 use crate::error::Error;
@@ -13,6 +13,9 @@ use crate::forge::{ForgeOf, PrResult, PullRequest};
 /// What was fetched from one Forge.
 #[derive(Default, Deserialize, Serialize)]
 pub struct ForgeSource {
+    /// Kept for every kind of source alike.
+    #[serde(skip)]
+    pub standing: Standing,
     /// By the path of the Project's main worktree.
     projects: BTreeMap<String, FetchedPrs>,
 }
@@ -55,6 +58,18 @@ impl ForgeSource {
             .filter(|fetched| fetched.repository == forge.repository.to_string())
     }
 
+    /// The same to change it, new if the Project had no or another repository.
+    fn project_mut(&mut self, path: &str, repository: String) -> &mut FetchedPrs {
+        let project = self.projects.entry(path.to_owned()).or_default();
+        if project.repository != repository {
+            *project = FetchedPrs {
+                repository,
+                ..FetchedPrs::default()
+            };
+        }
+        project
+    }
+
     /// Adds what a refresh got for a Project, unless there is something newer.
     /// A PR it couldn't look up stays as it was.
     fn add(&mut self, refresh: PrRefresh, now: Time) {
@@ -64,16 +79,11 @@ impl ForgeSource {
             began,
             lookups,
         } = refresh;
-        let project = self.projects.entry(path.to_owned()).or_default();
-        if project.repository != repository {
-            *project = FetchedPrs {
-                repository,
-                ..FetchedPrs::default()
-            };
-        }
+        let project = self.project_mut(path, repository);
         if project.last.at.is_some_and(|at| is_newer(at, began, now)) {
             return;
         }
+        project.last.tried = Some(began);
         let failures = lookups.iter().filter_map(|(_, found)| found.as_ref().err());
         project.last.error = Error::join(failures.cloned());
         if lookups.is_empty() || lookups.iter().any(|(_, found)| found.is_ok()) {
@@ -113,11 +123,20 @@ impl ForgeFile {
     }
 
     pub fn load(&self) -> ForgeSource {
-        self.0.load()
+        let (standing, source) = self.0.load();
+        ForgeSource { standing, ..source }
     }
 
-    pub fn lock_refresh(&self) -> Option<File> {
-        self.0.lock_refresh()
+    pub fn network(&self) -> &NetworkFile {
+        &self.0
+    }
+
+    /// Saves only that moira tried to refresh a Project at this time.
+    pub fn save_try(&self, project: &str, forge: &ForgeOf, at: Time) {
+        self.0.change(|source: &mut ForgeSource| {
+            let project = source.project_mut(project, forge.repository.to_string());
+            project.last.tried = Some(at);
+        });
     }
 
     /// Saves what a refresh got for one Project.
