@@ -254,6 +254,30 @@ fn opening_again_goes_to_the_recorded_tab_where_it_is_now() {
 }
 
 #[test]
+fn of_several_tabs_it_goes_to_the_one_used_last() {
+    let scenario = Scenario::new().with_session("session:a");
+    let sandbox = &scenario.sandbox;
+    let a = Some("session:a");
+    sandbox.rex_finds(&[("window:used", a), ("window:old", a)]);
+    for window in ["window:old", "window:used"] {
+        let run = scenario.moira(&["tab", "record", "feature", "--window", window]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
+    sandbox.rex_finds(&[("window:old", a), ("window:used", a), ("session:a", a)]);
+    assert_eq!(scenario.run().result["window_id"], "window:old");
+
+    // What the daemon writes.
+    let cache = sandbox.dir("cache/moira/v1");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("used-windows.json"), r#"["window:used"]"#).unwrap();
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert!(outcome.calls("session.new_window").is_empty());
+    assert_eq!(outcome.result["window_id"], "window:used");
+}
+
+#[test]
 fn from_the_cli_the_app_connected_last_is_switched() {
     let mut scenario = Scenario::new().with_session("session:a").run_by_the_cli();
     let mut lost = app("client:lost", "2026-01-04T00:00:00Z");

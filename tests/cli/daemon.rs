@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -20,14 +20,18 @@ struct Daemon(Option<Child>);
 impl Daemon {
     /// Starts it and waits until it listens to Rex and checks the open tabs.
     fn start(sandbox: &Sandbox) -> Self {
+        Self::start_as(sandbox, sandbox.command(env!("CARGO_BIN_EXE_moira")))
+    }
+
+    /// Starts it with a command that ends in `moira`.
+    fn start_as(sandbox: &Sandbox, mut command: Command) -> Self {
         let check = read_windows(&json!({}));
         let listening = |sandbox: &Sandbox| {
             let calls = sandbox.rex_calls();
             calls.iter().filter(|call| **call == check).count()
         };
         let before = listening(sandbox);
-        let child = sandbox
-            .command(env!("CARGO_BIN_EXE_moira"))
+        let child = command
             .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -53,7 +57,7 @@ impl Daemon {
         Run::from(self.0.take().unwrap().wait_with_output().unwrap())
     }
 
-    /// Asks it to end, as systemd or Ctrl-C do.
+    /// Asks it to end, as systemd, Ctrl-C or a terminal that closes do.
     fn signal(&self, signal: Signal) {
         let child = self.0.as_ref().unwrap();
         kill_process(Pid::from_child(child), signal).unwrap();
@@ -295,11 +299,16 @@ fn session_event(session: &str, kind: &str, payload: &Value) -> String {
     format!("{event}\n")
 }
 
-/// Replaces the state with one that has only these Worktrees of `home/moira`.
-fn write_worktrees(sandbox: &Sandbox, worktrees: &Value) {
+/// A state that has only this record, of the Project `home/moira`.
+fn state_with(sandbox: &Sandbox, record: &Value) -> String {
     let path = sandbox.path("home/moira");
-    let state = json!({"version": 1, "projects": { path: {"worktrees": worktrees} }});
-    fs::write(sandbox.dir("state/moira/state.json"), state.to_string()).unwrap();
+    json!({"version": 1, "projects": { path: record }}).to_string()
+}
+
+/// Replaces the state with one that has only this record of `home/moira`.
+fn write_record(sandbox: &Sandbox, record: &Value) {
+    let state = state_with(sandbox, record);
+    fs::write(sandbox.dir("state/moira/state.json"), state).unwrap();
 }
 
 /// The Tabs of the Worktree `feature`.
@@ -493,9 +502,7 @@ fn a_tab_stays_with_its_worktree_and_the_records_beside_it_stay_too() {
             "worktrees": {"feature": {"issue": "ENG-12", "tabs": tabs}},
         })
     };
-    let path = sandbox.path("home/moira");
-    let state = json!({"version": 1, "projects": { path: records(&["window:1", "window:2"]) }});
-    fs::write(sandbox.dir("state/moira/state.json"), state.to_string()).unwrap();
+    write_record(&sandbox, &records(&["window:1", "window:2"]));
     // Its pane is in another Worktree now.
     let folders: &[&str] = &["home/moira.other"];
     sandbox.rex_windows(&json!({}), &[("window:1", "session:a", folders)]);
@@ -520,10 +527,8 @@ fn a_tab_the_plugin_records_meanwhile_stays_with_the_worktree_it_chose() {
     sandbox.worktree("home/moira", "other");
     let _daemon = Daemon::start(&sandbox);
     let records = json!({"worktrees": {"feature": {"tabs": ["window:1"]}}});
-    let path = sandbox.path("home/moira");
-    let state = json!({"version": 1, "projects": { path: records }});
     let recorded = sandbox.dir("recorded.json");
-    fs::write(&recorded, state.to_string()).unwrap();
+    fs::write(&recorded, state_with(&sandbox, &records)).unwrap();
 
     // The plugin is done while the daemon asks Rex about the tab.
     let target = json!({"kind": "window", "session_id": "session:a", "label": "Tab"});
@@ -621,7 +626,7 @@ fn with_tabs() -> (Sandbox, EventStream) {
         "feature": {"tabs": ["window:1", "window:2"]},
         "other": {"tabs": ["window:3"]},
     });
-    write_worktrees(&sandbox, &worktrees);
+    write_record(&sandbox, &json!({"worktrees": worktrees}));
     sandbox.rex_finds(&[
         ("window:1", Some("session:a")),
         ("window:2", Some("session:a")),
@@ -705,7 +710,7 @@ fn without_a_usable_cache_or_with_that_tab_closed_the_oldest_living_one_opens() 
 
     // The third Tab was used last, and before it the second one.
     let tabs = ["window:1", "window:2", "window:3"];
-    write_worktrees(&sandbox, &json!({"feature": {"tabs": tabs}}));
+    write_record(&sandbox, &json!({"worktrees": {"feature": {"tabs": tabs}}}));
     fs::write(&file, r#"["window:3", "window:2", "window:1"]"#).unwrap();
     let a = Some("session:a");
     for (first, third, expected) in [
@@ -781,7 +786,7 @@ fn the_tab_used_just_before_rex_ends_is_saved() {
 
 #[test]
 fn the_tab_used_just_before_a_signal_ends_the_daemon_is_saved() {
-    for signal in [Signal::TERM, Signal::INT] {
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
         let (sandbox, mut events) = with_tabs();
         let mut daemon = Daemon::start(&sandbox);
         activate(&mut events, "window:1");
@@ -798,6 +803,42 @@ fn the_tab_used_just_before_a_signal_ends_the_daemon_is_saved() {
         assert_eq!((run.stderr.as_str(), run.code), ("", None));
         assert_eq!(used_windows(&sandbox), json!(["window:2", "window:1"]));
     }
+}
+
+#[test]
+fn a_signal_the_daemon_was_started_to_ignore_does_not_end_it() {
+    // As `nohup` does, and a script that starts it in the background.
+    for (name, signal) in [("HUP", Signal::HUP), ("INT", Signal::INT)] {
+        let (sandbox, _events) = with_tabs();
+        let mut command = sandbox.command("sh");
+        let script = format!("trap '' {name}; exec \"$0\" \"$@\"");
+        command.args(["-c", &script, env!("CARGO_BIN_EXE_moira")]);
+        let mut daemon = Daemon::start_as(&sandbox, command);
+
+        daemon.signal(signal);
+        thread::sleep(Duration::from_millis(300));
+
+        assert!(daemon.is_running(), "{name}");
+    }
+}
+
+#[test]
+fn a_signal_that_also_stops_the_running_check_of_tabs_is_no_error() {
+    let (sandbox, mut events) = with_tabs();
+    let mut daemon = Daemon::start(&sandbox);
+    let only = json!({"session_id": "session:a", "window_id": "window:4"});
+    let check = read_windows(&only);
+    // systemd stops every process of the daemon at once.
+    sandbox.reply(&check, "sleep 0.5; exit 1");
+    let lines = created("window:4", "session:a") + &activated("window:2");
+    events.send(lines.as_bytes());
+    wait_until("the check runs", || sandbox.rex_calls().contains(&check));
+
+    daemon.signal(Signal::TERM);
+    let run = daemon.end();
+
+    assert_eq!((run.stderr.as_str(), run.code), ("", None));
+    assert_eq!(used_windows(&sandbox), json!(["window:2"]));
 }
 
 #[test]

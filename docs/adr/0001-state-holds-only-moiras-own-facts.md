@@ -2,6 +2,8 @@
 
 moira's state file records only what no other tool knows: the Projects it manages with the Rex session chosen for each, stored Issue Links, and which Rex tabs are a Worktree's Tabs. Issue Links and Tabs are keyed by Project and branch. Worktrees come from worktrunk (`wt list`), PRs from the forge, and git state from worktrunk, so moira treats all of these as rebuildable cache and never as identity. A Worktree made outside moira therefore needs no adoption step: it appears the next time moira reads `wt list`.
 
+Which Tab was used last is the exception: no other tool knows it, but it is in the cache too. It changes with every switch of tabs, and losing it only means that `moira open` goes to the oldest Tab until the next switch.
+
 ## Considered Options
 
 - **Record every Worktree, adopting outside ones** (what rex-workspaces does): it would duplicate worktrunk's list and drift from it whenever a worktree is created or removed without moira.

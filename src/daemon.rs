@@ -8,6 +8,8 @@ use std::process;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
 use crate::cache;
@@ -45,7 +47,7 @@ pub fn run() -> Result<AlreadyRunning, Error> {
     // One from a newer moira stops the daemon before it does anything.
     store.read()?;
     // First the events, so that no tab is created unseen after the check of all.
-    let mut events = Events::open()?;
+    let mut events = Events::open(take_signals())?;
     let mut watch = Watch {
         store,
         sessions: HashMap::new(),
@@ -53,10 +55,13 @@ pub fn run() -> Result<AlreadyRunning, Error> {
         is_late: false,
     };
     let mut used = Used::load();
-    let end = follow(&mut events, &mut watch, &mut used);
+    let mut end = follow(&mut events, &mut watch, &mut used);
     for event in events.rest() {
-        if let Event::Activated(window) = event {
-            used.add(window);
+        match event {
+            Event::Activated(window) => used.add(window),
+            // It can have ended a `rex` too, and that is no failure.
+            Event::Signal(signal) => end = Ok(signal),
+            Event::Created(_) => {}
         }
     }
     used.finish();
@@ -66,6 +71,28 @@ pub fn run() -> Result<AlreadyRunning, Error> {
     // Ends the way it would have without all this, so that the caller can tell.
     let _ = emulate_default_handler(signal);
     process::exit(1)
+}
+
+/// From now on Ctrl-C, SIGTERM and a terminal that closes don't end moira, but are
+/// events. Those it was started to ignore, as `nohup` does, stay ignored.
+fn take_signals() -> Option<Signals> {
+    let ignored = ignored_signals().unwrap_or(0);
+    let taken = [SIGHUP, SIGINT, SIGTERM]
+        .into_iter()
+        .filter(|signal| ignored & (1 << (signal - 1)) == 0);
+    Signals::new(taken)
+        .inspect_err(|error| eprintln!("warning: a signal ends the daemon at once: {error}"))
+        .ok()
+}
+
+/// One bit for each signal that moira ignores, the lowest for signal 1. None if the
+/// system can't tell.
+fn ignored_signals() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))?;
+    u64::from_str_radix(mask.trim(), 16).ok()
 }
 
 /// Handles the events until something fails, or returns the signal that asks the

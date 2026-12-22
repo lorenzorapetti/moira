@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::error::{Error, Kind};
@@ -148,9 +147,18 @@ pub enum Event {
     Signal(i32),
 }
 
-/// What a line of `rex events` says, if moira can read it and has a use for it. The
-/// last one is an error: why the stream can't be read, or None if it ended.
-type Line = Result<Option<Event>, Option<io::Error>>;
+/// What arrives while moira follows Rex.
+enum Message {
+    Event(Event),
+    /// A line moira can't read or has no use for.
+    Other,
+}
+
+/// Why nothing more arrives.
+enum Over {
+    Ended,
+    Unreadable(io::Error),
+}
 
 /// A new tab, or a new session with all its tabs.
 #[derive(Serialize)]
@@ -187,14 +195,15 @@ impl Event {
 pub struct Events {
     rex: Child,
     /// Signals come in between, so that what Rex said before them counts.
-    lines: Receiver<Line>,
-    /// What the line said that showed that events arrive.
+    messages: Receiver<Result<Message, Over>>,
+    /// The one that showed that events arrive.
     first: Option<Event>,
 }
 
 impl Events {
     /// Returns once events arrive, so that everything created from then on has one.
-    pub fn open() -> Result<Self, Unavailable> {
+    /// The signals become events too.
+    pub fn open(signals: Option<Signals>) -> Result<Self, Unavailable> {
         let mut rex = command(&["events", "--all", "--json"])?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -203,25 +212,27 @@ impl Events {
             .spawn()
             .map_err(|error| failed("rex", &error.to_string()))?;
         let stdout = BufReader::new(rex.stdout.take().expect("stdout is piped"));
-        let (sender, lines) = mpsc::channel();
-        if let Err(error) = send_signals(sender.clone()) {
-            eprintln!("warning: a signal ends the daemon at once: {error}");
+        let (sender, messages) = mpsc::channel();
+        if let Some(signals) = signals {
+            send_signals(signals, sender.clone());
         }
         // Always reading, because Rex could drop a client that is slow.
         thread::spawn(move || {
             for line in stdout.split(b'\n') {
-                let line = line.map(|line| Event::read(&line)).map_err(Some);
-                let is_over = line.is_err();
-                if sender.send(line).is_err() || is_over {
+                let message = line
+                    .map(|line| Event::read(&line).map_or(Message::Other, Message::Event))
+                    .map_err(Over::Unreadable);
+                let is_over = message.is_err();
+                if sender.send(message).is_err() || is_over {
                     return;
                 }
             }
             // Nobody listens any more if this fails.
-            let _ = sender.send(Err(None));
+            let _ = sender.send(Err(Over::Ended));
         });
         let mut events = Self {
             rex,
-            lines,
+            messages,
             first: None,
         };
         events.first = events.wait_until_live()?;
@@ -234,11 +245,10 @@ impl Events {
         for _ in 0..LIVE_TRIES {
             // If this fails, the stream ends too and says why.
             let _ = find(&[]);
-            match self.lines.recv_timeout(LIVE_RETRY) {
-                Ok(Ok(event)) => return Ok(event),
-                Ok(Err(error)) => return Err(self.end(error)),
-                Err(RecvTimeoutError::Disconnected) => return Err(self.end(None)),
-                Err(RecvTimeoutError::Timeout) => {}
+            match self.receive(LIVE_RETRY)? {
+                Some(Message::Event(event)) => return Ok(Some(event)),
+                Some(Message::Other) => return Ok(None),
+                None => {}
             }
         }
         Err(Unavailable::CantTell("it sends no events".to_owned()))
@@ -253,28 +263,39 @@ impl Events {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(Ok(None)) => {}
-                Ok(Ok(event)) => return Ok(event),
-                Ok(Err(error)) => return Err(self.end(error)),
-                Err(RecvTimeoutError::Timeout) => return Ok(None),
-                Err(RecvTimeoutError::Disconnected) => return Err(self.end(None)),
+            match self.receive(left)? {
+                Some(Message::Event(event)) => return Ok(Some(event)),
+                Some(Message::Other) => {}
+                None => return Ok(None),
             }
+        }
+    }
+
+    /// Waits for the next message, or returns None at the timeout.
+    fn receive(&mut self, timeout: Duration) -> Result<Option<Message>, Unavailable> {
+        match self.messages.recv_timeout(timeout) {
+            Ok(Ok(message)) => Ok(Some(message)),
+            Ok(Err(over)) => Err(self.end(over)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(self.end(Over::Ended)),
         }
     }
 
     /// The events that are already there, without waiting for more.
     pub fn rest(&mut self) -> impl Iterator<Item = Event> {
-        let lines = self.lines.try_iter();
-        self.first
-            .take()
-            .into_iter()
-            .chain(lines.flatten().flatten())
+        let events = self
+            .messages
+            .try_iter()
+            .filter_map(|message| match message {
+                Ok(Message::Event(event)) => Some(event),
+                Ok(Message::Other) | Err(_) => None,
+            });
+        self.first.take().into_iter().chain(events)
     }
 
-    /// Why the stream is over, if it isn't this error.
-    fn end(&mut self, error: Option<io::Error>) -> Unavailable {
-        if let Some(error) = error {
+    /// Says why the stream is over, with what `rex` ended with.
+    fn end(&mut self, over: Over) -> Unavailable {
+        if let Over::Unreadable(error) = over {
             return failed("rex", &error.to_string());
         }
         match end_within(REX_TIMEOUT, &mut self.rex) {
@@ -294,18 +315,15 @@ impl Drop for Events {
     }
 }
 
-/// From now on Ctrl-C and SIGTERM don't end moira, but are sent here. SIGHUP still
-/// does, because taking it would undo `nohup`.
-fn send_signals(sender: Sender<Line>) -> io::Result<()> {
-    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+fn send_signals(mut signals: Signals, sender: Sender<Result<Message, Over>>) {
     thread::spawn(move || {
         for signal in signals.forever() {
-            if sender.send(Ok(Some(Event::Signal(signal)))).is_err() {
+            let message = Message::Event(Event::Signal(signal));
+            if sender.send(Ok(message)).is_err() {
                 break;
             }
         }
     });
-    Ok(())
 }
 
 /// Runs a `rex` command that answers at once.
