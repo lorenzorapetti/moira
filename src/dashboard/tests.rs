@@ -187,9 +187,9 @@ fn a_search() {
     let screen = draw(&mut app);
     insta::assert_snapshot!(screen);
     // In the title of the Issue, before the Tabs.
-    let found = cell_of(&screen, "login     ▣");
+    let found = cell_of(&screen, "login  ▣");
     assert!(found.modifier.contains(Modifier::UNDERLINED));
-    let other = cell_of(&screen, "the login     ▣");
+    let other = cell_of(&screen, "the login  ▣");
     assert!(!other.modifier.contains(Modifier::UNDERLINED));
 }
 
@@ -225,10 +225,8 @@ fn a_tab_that_rex_was_not_asked_about_is_not_closed() {
         app.tabs = OpenTabs::Known(known.map(|(id, open)| (id.to_owned(), open)).collect());
         let screen = draw(&mut app).to_string();
         let row = screen.lines().find(|line| line.contains("ENG-12")).unwrap();
-        assert!(
-            row.contains(&format!("Fix the login     {tabs}")),
-            "{screen}"
-        );
+        let (_, after) = row.split_once("Fix the login").unwrap();
+        assert!(after.trim_start().starts_with(tabs), "{screen}");
     }
 }
 

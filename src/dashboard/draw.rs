@@ -161,7 +161,7 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
         // In a narrow one the counts of lines are cut off first.
         (
             Column::Git,
-            Constraint::Length(if is_wide { 28 } else { 20 }),
+            Constraint::Length(if is_wide { 28 } else { 16 }),
         ),
         (
             Column::Pr,
@@ -205,6 +205,7 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let header = Row::new(columns.iter().map(|(column, _)| column.name()));
     let table = Table::new(rows, columns.iter().map(|(_, width)| *width))
         .header(header.style(Style::new().dark_gray().bold()))
+        .column_spacing(2)
         .row_highlight_style(Style::new().bg(SELECTED))
         .highlight_symbol(Line::from("▌").cyan())
         .highlight_spacing(HighlightSpacing::Always)
