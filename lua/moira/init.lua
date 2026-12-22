@@ -69,18 +69,25 @@ local function open_worktree(args, folder)
   return opened
 end
 
--- Why the Start of the Issue failed, or nil. Both parts can have one reason.
+-- Which parts of the Issue's Start failed and why, or nil. Parts that failed
+-- alike are said together.
 local function failed_start(writes)
-  local reasons, seen = {}, {}
+  local outcomes, parts = {}, {}
   for _, write in ipairs(writes or {}) do
     if write.error_kind then
-      local reason = write.outcome:gsub("^failed: ", "")
-      if not seen[reason] then reasons[#reasons + 1] = reason end
-      seen[reason] = true
+      local outcome = write.outcome
+      if parts[outcome] then
+        parts[outcome] = parts[outcome] .. " and " .. write.part
+      else
+        outcomes[#outcomes + 1] = outcome
+        parts[outcome] = write.part
+      end
     end
   end
-  if #reasons == 0 then return nil end
-  return "the Start of the Issue failed: " .. table.concat(reasons, "; ")
+  if #outcomes == 0 then return nil end
+  local failures = {}
+  for i, outcome in ipairs(outcomes) do failures[i] = parts[outcome] .. " " .. outcome end
+  return "the Start of the Issue: " .. table.concat(failures, "; ")
 end
 
 local function open(ctx, args)

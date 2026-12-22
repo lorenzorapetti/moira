@@ -5,16 +5,7 @@ use std::fs::{self, File};
 use serde_json::{Value, json};
 
 use crate::http::{COLLEAGUE_ID, Orbit, fixture};
-use crate::sandbox::{Run, Sandbox, writes};
-
-/// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
-fn sandbox(orbit: &Orbit) -> Sandbox {
-    let sandbox = Sandbox::new();
-    sandbox.repo("home/moira");
-    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
-    sandbox.moira_in("home/moira", &["list"]);
-    sandbox
-}
+use crate::sandbox::{Run, Sandbox, sandbox, writes};
 
 /// What `moira open --json` says about a Worktree of `home/moira`. A new one is
 /// for MOIRA-9 as `has_issue_9` has it, so that is Started.
@@ -326,7 +317,11 @@ fn an_existing_branch_with_the_typed_name_wins() {
     let run = open(&sandbox, "MOIRA-9");
     assert_eq!(run.json(), opened(&sandbox, "feature", false, &[]));
     let run = open(&sandbox, "moira-9");
-    assert_eq!(run.json(), opened(&sandbox, "moira-9", true, &[]));
+    // That names the branch and not the Issue, so there is no Start.
+    let mut expected = opened(&sandbox, "moira-9", true, &[]);
+    expected["writes"] = json!([]);
+    assert_eq!(run.json(), expected);
+    assert!(orbit.take_changes().is_empty());
 }
 
 /// The hand-off to the plugin opens the branch by its name too.
@@ -428,13 +423,14 @@ fn a_start_that_finds_the_issue_done_says_so() {
     let orbit = Orbit::start();
     orbit.has_issue_9_in("Done", &[]);
     let sandbox = sandbox(&orbit);
-    sandbox.run_in("home/moira", "git", &["branch", "moira-9"]);
+    sandbox.run_in("home/moira", "git", &["branch", "feature"]);
+    sandbox.moira_in("home/moira", &["link", "MOIRA-9", "--branch", "feature"]);
     // Only the Start gets to read it.
     let error = fixture("rate_limited");
     let server = &orbit.server;
     server.reply_once(&Orbit::issue("MOIRA-9"), 500, "", &error);
 
-    let run = open(&sandbox, "moira-9");
+    let run = open(&sandbox, "MOIRA-9");
 
     assert_eq!(
         run.json()["warnings"],

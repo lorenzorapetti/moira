@@ -6,6 +6,8 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::http::Orbit;
+
 /// A temporary home for one test. Programs run in it see none of the
 /// developer's own files, tokens or `REX_*` variables. `rex` and `systemctl`
 /// are always fakes, which fail the test on a call it didn't prepare.
@@ -339,6 +341,15 @@ impl Drop for Sandbox {
             panic!("calls the test didn't prepare:\n{calls}");
         }
     }
+}
+
+/// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
+pub fn sandbox(orbit: &Orbit) -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
+    sandbox.moira_in("home/moira", &["list"]);
+    sandbox
 }
 
 /// What moira says about the two parts of a Start that didn't fail.

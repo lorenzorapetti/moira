@@ -5,16 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::http::{COLLEAGUE_ID, Orbit, USER_ID, fixture};
-use crate::sandbox::{Run, Sandbox, writes};
-
-/// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
-fn sandbox(orbit: &Orbit) -> Sandbox {
-    let sandbox = Sandbox::new();
-    sandbox.repo("home/moira");
-    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
-    sandbox.moira_in("home/moira", &["list"]);
-    sandbox
-}
+use crate::sandbox::{Run, Sandbox, sandbox, writes};
 
 fn start(sandbox: &Sandbox, key: &str) -> Run {
     sandbox.moira_in("home/moira", &["start", key, "--json"])
@@ -202,7 +193,10 @@ fn a_change_that_was_made_counts_even_if_its_state_is_unknown() {
     let orbit = Orbit::start();
     orbit.has_issue_9();
     let sandbox = sandbox(&orbit);
-    let mut changed = Orbit::issue_9("In Progress", &[USER_ID]);
+    // The config maps this state to nothing, so its kind decides in `list`.
+    sandbox.configure_start("start_state = \"In Review\"", "");
+    sandbox.moira(&["refresh"]);
+    let mut changed = Orbit::issue_9("In Review", &[USER_ID]);
     changed["status_id"] = json!("01a00000-0000-7000-8000-000000000019");
     let change = Orbit::change("MOIRA-9");
     orbit.server.reply(&change, 200, &changed.to_string());
@@ -214,6 +208,11 @@ fn a_change_that_was_made_counts_even_if_its_state_is_unknown() {
         writes("moved", "skipped: already mine")
     );
     assert_eq!(run.code, Some(0));
+    let list = sandbox.moira(&["list", "--json"]).json();
+    let issue = &list["projects"][0]["issues"][0];
+    assert_eq!(issue["key"], "MOIRA-9");
+    assert_eq!(issue["state"], "In Review");
+    assert_eq!(issue["kind"], "started");
 }
 
 #[test]

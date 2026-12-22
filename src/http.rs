@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
-use ureq::{Agent, Body};
+use ureq::{Agent, Body, RequestBuilder};
 
 use crate::error::{Error, Kind};
 use crate::token::Token;
@@ -79,15 +79,10 @@ impl Client {
 
     /// Reads what is at this path below the base URL.
     pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Error> {
-        self.ask(|time| {
-            self.agent
-                .get(format!("{}{path}", self.base_url))
-                .query_pairs(query.iter().copied())
-                .header("Authorization", &self.authorization)
-                .config()
-                .timeout_global(Some(time))
-                .build()
-                .call()
+        self.ask(false, |time| {
+            let request = self.agent.get(format!("{}{path}", self.base_url));
+            let request = request.query_pairs(query.iter().copied());
+            self.prepare(request, time).call()
         })
     }
 
@@ -98,25 +93,30 @@ impl Client {
         change: &impl Serialize,
     ) -> Result<T, Error> {
         let change = serde_json::to_vec(change).expect("a change is JSON");
-        self.ask(|time| {
-            self.agent
-                .patch(format!("{}{path}", self.base_url))
-                .header("Authorization", &self.authorization)
-                .header("Content-Type", "application/json")
-                .config()
-                .timeout_global(Some(time))
-                .build()
-                .send(&change)
+        self.ask(true, |time| {
+            let request = self.agent.patch(format!("{}{path}", self.base_url));
+            let request = request.header("Content-Type", "application/json");
+            self.prepare(request, time).send(&change)
         })
+    }
+
+    /// Adds what every request needs.
+    fn prepare<B>(&self, request: RequestBuilder<B>, time: Duration) -> RequestBuilder<B> {
+        request
+            .header("Authorization", &self.authorization)
+            .config()
+            .timeout_global(Some(time))
+            .build()
     }
 
     /// Sends a request, which may take as long as `send` is told.
     fn ask<T: DeserializeOwned>(
         &self,
+        is_change: bool,
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
     ) -> Result<T, Error> {
         loop {
-            let Failure { error, wait } = match self.ask_once(&send) {
+            let Failure { error, wait } = match self.ask_once(is_change, &send) {
                 Ok(answer) => return Ok(answer),
                 Err(failure) => failure,
             };
@@ -139,6 +139,7 @@ impl Client {
 
     fn ask_once<T: DeserializeOwned>(
         &self,
+        is_change: bool,
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
     ) -> Result<T, Failure> {
         let service = self.service;
@@ -189,7 +190,7 @@ impl Client {
                 });
             }
             // It read the change and can't make it, such as to a state that is gone.
-            422 => (
+            422 if is_change => (
                 Kind::Conflict,
                 format!("{service} rejected the change: {detail}"),
             ),

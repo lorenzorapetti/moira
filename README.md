@@ -100,7 +100,7 @@ What was fetched is in `~/.cache/moira`, which is safe to delete.
 
 To Start an Issue is to move it to In progress and to add you to its assignees. This happens:
 
-- when `moira open MOIRA-12`, or the same from Rex, makes the Issue's Worktree. Opening one that is there already changes nothing in the Tracker.
+- when `moira open MOIRA-12`, or the same from Rex, makes the Issue's Worktree. Opening one that is there already changes nothing in the Tracker, and neither does opening a branch by its own name, even one named `moira-12`.
 - on **`moira start MOIRA-12`**, which makes no Worktree.
 
 An Issue that is already further stays where it is, and one that is done or cancelled isn't changed at all. If the Tracker can't be reached or refuses, the Worktree stays and moira only warns: try again with `moira start`.

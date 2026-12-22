@@ -29,6 +29,7 @@ pub struct Rules<'a> {
 /// How one part of a Start went.
 #[derive(Clone, Debug)]
 pub enum Outcome {
+    /// The Tracker made the change.
     Done,
     Skipped(Skip),
     Failed(Error),
@@ -44,6 +45,20 @@ pub enum Skip {
     AlreadyThere,
     AlreadyFurther,
     AlreadyMine,
+}
+
+/// One part of a Start, before the Tracker is asked for it.
+pub enum Step<T> {
+    Needed(T),
+    /// There is nothing to ask for, and this is how the part went.
+    Settled(Outcome),
+}
+
+/// What a Start has to change in an Issue. Any Tracker can follow it.
+pub struct Plan {
+    /// To this state.
+    pub moving: Step<State>,
+    pub assigning: Step<()>,
 }
 
 /// What a Tracker did for a Start.
@@ -95,8 +110,36 @@ impl<'a> Rules<'a> {
         Self { config, project }
     }
 
+    /// What to change in an Issue in this state. `find_target` looks for the
+    /// `target` among the Tracker's states, if it matters.
+    pub fn plan(
+        &self,
+        state: &State,
+        is_mine: bool,
+        find_target: impl FnOnce() -> Result<Option<State>, Error>,
+    ) -> Result<Plan, Error> {
+        if let Some(over) = self.over(state) {
+            return Ok(Plan {
+                moving: Step::Settled(Outcome::Skipped(over)),
+                assigning: Step::Settled(Outcome::Skipped(over)),
+            });
+        }
+        let moving = match find_target()? {
+            None => Step::Settled(Outcome::Failed(self.no_target())),
+            Some(target) => match self.reached(state, &target) {
+                Some(skip) => Step::Settled(Outcome::Skipped(skip)),
+                None => Step::Needed(target),
+            },
+        };
+        let assigning = match is_mine {
+            true => Step::Settled(Outcome::Skipped(Skip::AlreadyMine)),
+            false => Step::Needed(()),
+        };
+        Ok(Plan { moving, assigning })
+    }
+
     /// Why a Start leaves an Issue in this state alone, if its work is over.
-    pub fn over(&self, state: &State) -> Option<Skip> {
+    fn over(&self, state: &State) -> Option<Skip> {
         match self.place(state).1 {
             StateKind::Open | StateKind::Started => None,
             StateKind::Done => Some(Skip::Done),
@@ -118,7 +161,7 @@ impl<'a> Rules<'a> {
     }
 
     /// The error for when there is no such state.
-    pub fn no_target(&self) -> Error {
+    fn no_target(&self) -> Error {
         let message = match self.config.start_state(self.project) {
             Some(name) => format!(
                 "the start_state {} isn't a state of the Tracker with the kind started",
@@ -130,7 +173,7 @@ impl<'a> Rules<'a> {
     }
 
     /// Why an Issue in this state doesn't have to move to the target.
-    pub fn reached(&self, state: &State, target: &State) -> Option<Skip> {
+    fn reached(&self, state: &State, target: &State) -> Option<Skip> {
         if state.id == target.id {
             return Some(Skip::AlreadyThere);
         }
@@ -147,6 +190,31 @@ impl<'a> Rules<'a> {
         let mut categories = config.state_categories.iter();
         let place = categories.position(|other| other == category);
         (place.expect("the category is in the list"), category.kind)
+    }
+}
+
+impl<T> Step<T> {
+    pub fn needed(&self) -> Option<&T> {
+        match self {
+            Self::Needed(what) => Some(what),
+            Self::Settled(_) => None,
+        }
+    }
+
+    /// How the part went, once the Tracker answered.
+    pub fn outcome(self, answer: &Result<(), Error>) -> Outcome {
+        match (self, answer) {
+            (Self::Settled(outcome), _) => outcome,
+            (Self::Needed(_), Ok(())) => Outcome::Done,
+            (Self::Needed(_), Err(error)) => Outcome::Failed(error.clone()),
+        }
+    }
+}
+
+impl Outcome {
+    /// Whether the Issue was left alone because it is done or cancelled.
+    fn is_over(&self) -> bool {
+        matches!(self, Self::Skipped(Skip::Done | Skip::Cancelled))
     }
 }
 
@@ -179,9 +247,8 @@ impl Writes {
         let state = self.state.as_deref().unwrap_or_default();
         let describe = |write: &Write| {
             Some(match (write.part, &write.outcome) {
-                (_, Outcome::Failed(_) | Outcome::Skipped(Skip::Done | Skip::Cancelled)) => {
-                    return None;
-                }
+                (_, Outcome::Failed(_)) => return None,
+                (_, outcome) if outcome.is_over() => return None,
                 (Part::Move, Outcome::Done) => format!("Moved {key} to {state}"),
                 (Part::Move, Outcome::Skipped(_)) => format!("{key} is already {state}"),
                 (Part::Assign, Outcome::Done) => format!("Assigned {key} to you"),
@@ -212,15 +279,10 @@ impl Writes {
 
     /// What to say about an Issue left alone because it is done or cancelled.
     pub fn warning(&self) -> Option<String> {
-        let is_over = |write: &Write| {
-            matches!(
-                write.outcome,
-                Outcome::Skipped(Skip::Done | Skip::Cancelled)
-            )
-        };
         let state = self.state.as_deref()?;
         let warning = || format!("{} is already {state}", self.key);
-        self.parts.iter().any(is_over).then(warning)
+        let mut parts = self.parts.iter();
+        parts.any(|write| write.outcome.is_over()).then(warning)
     }
 }
 

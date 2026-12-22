@@ -27,6 +27,13 @@ pub struct Issue {
     pub native_kind: StateKind,
 }
 
+impl Issue {
+    pub fn set_state(&mut self, state: State) {
+        self.state = state.name;
+        self.native_kind = state.kind;
+    }
+}
+
 /// A state Issues can be in, as the Tracker has it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct State {

@@ -8,16 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::http::{Orbit, fixture};
-use crate::sandbox::{Run, Sandbox};
-
-/// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
-fn sandbox(orbit: &Orbit) -> Sandbox {
-    let sandbox = Sandbox::new();
-    sandbox.repo("home/moira");
-    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
-    sandbox.moira_in("home/moira", &["list"]);
-    sandbox
-}
+use crate::sandbox::{Run, Sandbox, sandbox};
 
 /// Adds a Project in this folder of `home`, bound to a project of the same Orbit.
 fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
@@ -217,6 +208,13 @@ fn a_failure_keeps_the_old_issues_and_has_a_shared_kind() {
     for (status, reply, kind, message) in [
         (401, "unauthorized", "auth", "Orbit rejected the token: "),
         (500, "rate_limited", "unavailable", "Orbit answered 500: "),
+        // Only a change can be in conflict.
+        (
+            422,
+            "validation_failed",
+            "unavailable",
+            "Orbit answered 422: ",
+        ),
         (
             429,
             "rate_limited",

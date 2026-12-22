@@ -12,7 +12,7 @@ use crate::clock::{self, Time};
 use crate::config::{Account, BaseUrl, StateKind, Text};
 use crate::error::{Error, Kind};
 use crate::http::Client;
-use crate::start::{Outcome, Rules, Skip, Started};
+use crate::start::{Outcome, Rules, Started};
 use crate::token::Token;
 use crate::tracker::{Issue, State, Tracker};
 
@@ -323,62 +323,37 @@ impl Orbit {
     fn try_start(&self, me: &Me, key: &str, rules: &Rules) -> Result<(Started, bool), Error> {
         let task = self.task(me, key)?;
         let state = self.state(me, &task.project_id, &task.status_id)?;
-        let is_over = rules.over(&state);
-        let target = match is_over {
-            Some(_) => None,
-            None => self.find_state(me, &task.project_id, |states| rules.target(states))?,
-        };
         let is_mine = task.assignee_ids.contains(&me.user_id);
-        // Here `Done` is what the change below is about to do.
-        let mut started = Started {
-            moving: match (is_over, &target) {
-                (Some(over), _) => Outcome::Skipped(over),
-                (None, None) => Outcome::Failed(rules.no_target()),
-                (None, Some(target)) => rules
-                    .reached(&state, target)
-                    .map_or(Outcome::Done, Outcome::Skipped),
-            },
-            assigning: match is_over {
-                Some(over) => Outcome::Skipped(over),
-                None if is_mine => Outcome::Skipped(Skip::AlreadyMine),
-                None => Outcome::Done,
-            },
-            issue: task.clone().into_issue(state),
+        let plan = rules.plan(&state, is_mine, || {
+            self.find_state(me, &task.project_id, |states| rules.target(states))
+        })?;
+        let mut issue = task.clone().into_issue(state);
+        let target = plan.moving.needed();
+        let assigns = plan.assigning.needed().is_some();
+        let answer = if target.is_some() || assigns {
+            let assignees = task.assignee_ids.iter().chain([&me.user_id]);
+            let change = Change {
+                expected_version: task.version,
+                status_id: target.map(|state| &*state.id),
+                assignee_ids: assigns.then(|| assignees.map(String::as_str).collect()),
+            };
+            let changed = self.change(me, key, &task.project_id, &change);
+            changed.map(|task| match (self.issue(me, task), target) {
+                (Ok(changed), _) => issue = changed,
+                // The change is made, even if Orbit can't say to what.
+                (Err(_), Some(target)) => issue.set_state(target.clone()),
+                (Err(_), None) => {}
+            })
+        } else {
+            Ok(())
         };
-        let mut parts = [&mut started.moving, &mut started.assigning];
-        let [moves, assigns] = parts.each_ref().map(|part| matches!(part, Outcome::Done));
-        if !moves && !assigns {
-            return Ok((started, false));
-        }
-        let assignees = task.assignee_ids.iter().chain([&me.user_id]);
-        let change = Change {
-            expected_version: task.version,
-            status_id: target.as_ref().filter(|_| moves).map(|state| &*state.id),
-            assignee_ids: assigns.then(|| assignees.map(String::as_str).collect()),
+        let again = matches!(&answer, Err(error) if error.kind == Kind::Conflict);
+        let started = Started {
+            issue,
+            moving: plan.moving.outcome(&answer),
+            assigning: plan.assigning.outcome(&answer),
         };
-        match self.change(me, key, &task.project_id, &change) {
-            Ok(task) => {
-                match self.issue(me, task) {
-                    Ok(issue) => started.issue = issue,
-                    // The change is made, even if Orbit can't say to what.
-                    Err(_) if moves => {
-                        started.issue.state = target.map(|state| state.name).unwrap_or_default();
-                    }
-                    Err(_) => {}
-                }
-                Ok((started, false))
-            }
-            Err(error) => {
-                let again = error.kind == Kind::Conflict;
-                for part in parts
-                    .iter_mut()
-                    .filter(|part| matches!(part, Outcome::Done))
-                {
-                    **part = Outcome::Failed(error.clone());
-                }
-                Ok((started, again))
-            }
-        }
+        Ok((started, again))
     }
 }
 

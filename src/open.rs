@@ -114,10 +114,10 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         let seen = records.issue_key(branch);
         warnings.extend(links::store_opened(&store, &project, branch, key, seen));
     }
+    // A branch opened by its own name isn't the user naming the Issue.
+    let starts = switched.created && named.is_none() && request.start;
     let writes = match &key {
-        Some(key) if switched.created && request.start && config.starts_on_open(&project) => {
-            start::run(config, &project, key)
-        }
+        Some(key) if starts && config.starts_on_open(&project) => start::run(config, &project, key),
         _ => Writes::default(),
     };
     // Mostly known since the branch was chosen.

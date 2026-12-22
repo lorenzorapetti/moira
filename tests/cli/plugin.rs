@@ -695,7 +695,29 @@ fn a_failed_start_is_a_warning_and_the_tab_is_made() {
     let reason = "Orbit doesn't let the token do this: The token has no tasks:write.";
     assert_eq!(
         outcome.result["warnings"],
-        json!([format!("the Start of the Issue failed: {reason}")])
+        json!([format!(
+            "the Start of the Issue: move and assign failed: {reason}"
+        )])
+    );
+}
+
+#[test]
+fn a_start_that_failed_in_part_says_which() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let mut scenario = Scenario::new().with_session("session:a");
+    let url = &orbit.server.url;
+    scenario.sandbox.bind_to_orbit("home/moira", url);
+    let start_state = "start_state = \"Doing\"";
+    scenario.sandbox.configure_start(start_state, "");
+    scenario.args = json!({"target": "MOIRA-9"});
+
+    let outcome = scenario.run();
+
+    let reason = "the start_state Doing isn't a state of the Tracker with the kind started";
+    assert_eq!(
+        outcome.result["warnings"],
+        json!([format!("the Start of the Issue: move failed: {reason}")])
     );
 }
 
