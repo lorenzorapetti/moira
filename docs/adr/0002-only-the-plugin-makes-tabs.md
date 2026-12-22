@@ -1,0 +1,14 @@
+# Only the plugin makes Tabs
+
+A Worktree's Tab is laid out by the `layout(wt)` callback in the Rex Lua plugin's `setup{}`, so the plugin action `moira_open` is the only code that creates a Tab. The binary never creates one. The user can: a tab they create in a Worktree's folder also becomes one of its Tabs, and moira only records it. The dashboard (`⏎`, the start dialog) and `moira open` typed in a Rex terminal hand off to `rex do moira_open`, and the plugin creates the window, records it with `moira tab record`, and switches the app to it. The binary never creates a session either. It reads Rex to check Tabs, sessions, panes and programs, and it closes a Worktree's Tabs when cleanup or `moira forget --close-tab` removes the Worktree (MOIRA-12). When called with `--json` it never hands off, so the plugin calling it can't loop.
+
+## Considered Options
+
+- **The binary creates Tabs through the `rex` CLI**: the dashboard would need no round trip through Lua, but the layout would need a second, non-Lua definition that drifts from the `setup{}` one.
+- **The dashboard only jumps to existing Tabs**: simpler, but starting a Worktree from an Issue in the dashboard would leave the user to open its Tab somewhere else.
+
+## Consequences
+
+- Opening a Tab from the dashboard needs a running Rex server with the plugin loaded. Without it, `⏎` reports an error and the Worktree is still created.
+- Opening a Tab takes one extra process hop (`rex do`), and the plugin has to find the app client (`client.list` with `kinds = ["app"]`) to switch to the Tab, because a `rex do` client has no screen. The app accepts this only with Remote Control turned on, which is off by default. If it refuses, or no app is connected, the Tab is still made and recorded and moira says it couldn't switch. When several apps are connected, the plugin picks the most recently connected one, since Rex can't tell which one the user is looking at.
+- The `wt` table passed to `layout(wt)` is a public API: fields can be added later, but changing or removing one means bumping the protocol.
