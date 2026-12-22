@@ -34,9 +34,10 @@ pub struct PullRequest {
 impl PullRequest {
     /// Whether the Forge will soon say something else about it by itself.
     pub fn is_unsettled(&self) -> bool {
-        let checks = self.checks.as_ref().map(|checks| checks.state);
-        self.state == PrState::Open
-            && (checks == Some(ChecksState::Pending) || self.mergeability == Mergeability::Unknown)
+        // Some can still run after one failed.
+        let checks = self.checks.as_ref();
+        let is_checking = checks.is_some_and(|checks| checks.counts.pending > 0);
+        self.state == PrState::Open && (is_checking || self.mergeability == Mergeability::Unknown)
     }
 }
 

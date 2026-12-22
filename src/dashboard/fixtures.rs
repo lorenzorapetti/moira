@@ -58,6 +58,19 @@ pub fn pr_with_running_checks() -> PullRequest {
     }
 }
 
+/// One failed already, while others still run.
+pub fn pr_with_a_failed_and_running_checks() -> PullRequest {
+    let counts = Counts {
+        failed: 1,
+        pending: 4,
+        ..Counts::default()
+    };
+    PullRequest {
+        checks: checks(counts),
+        ..pr()
+    }
+}
+
 /// The Forge still computes whether it can be merged.
 pub fn pr_with_unknown_mergeability() -> PullRequest {
     PullRequest {

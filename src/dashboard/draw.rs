@@ -321,7 +321,8 @@ impl Column {
             Self::Project => highlight(&project.name, in_name, Style::new().dark_gray()).into(),
             Self::Git => git_line(&worktree.git, project.old),
             Self::Pr => {
-                let mark = failure_mark(worktree.pr_fetched, now);
+                let has_missed = project.has_missed_pr(worktree);
+                let mark = has_missed.then(|| failure_mark(worktree.pr_fetched, now));
                 pr_line(pr, &worktree.pr_lookup, mark)
             }
             Self::Checks => checks_line(pr),
@@ -329,9 +330,8 @@ impl Column {
                 let Some(issue) = &worktree.issue else {
                     return "–".dark_gray().into();
                 };
-                let tracker = project.tracker.as_ref();
-                let missed = tracker.filter(|last| last.has_missed(issue.fetched));
-                let mark = missed.map(|_| failure_mark(issue.fetched, now));
+                let has_missed = project.has_missed_issue(issue);
+                let mark = has_missed.then(|| failure_mark(issue.fetched, now));
                 let by_category = app.grouping == Grouping::Category;
                 issue_line(issue, by_category, mark, in_key, in_title)
             }
@@ -416,9 +416,8 @@ fn git_line(git: &crate::wt::GitState, is_old: bool) -> Line<'static> {
 fn pr_line(
     pr: Option<&PullRequest>,
     lookup: &PrLookup,
-    failure_mark: Span<'static>,
+    failure_mark: Option<Span<'static>>,
 ) -> Line<'static> {
-    let has_failed = matches!(lookup, PrLookup::Failed { .. });
     let Some(pr) = pr else {
         return match lookup {
             PrLookup::Failed { .. } => "⚠ unknown".red().into(),
@@ -438,9 +437,7 @@ fn pr_line(
         (PrState::Open, _, Some(Reviews::ReviewRequired) | None) => "open".blue(),
     };
     let mut parts = vec![format!("#{}", pr.number).into(), state];
-    if has_failed {
-        parts.push(failure_mark);
-    }
+    parts.extend(failure_mark);
     spaced(parts)
 }
 
@@ -541,14 +538,10 @@ fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     }
     // A Tracker has nothing to do with a row without an Issue.
     let tracker = project.tracker.as_ref().zip(worktree.issue.as_ref());
-    let tracker = tracker.map(|(last, issue)| {
-        let has_missed = last.has_missed(issue.fetched);
-        (last, has_missed, issue.fetched)
-    });
-    let forge = project.forge.as_ref().map(|last| {
-        let has_missed = last.error.is_some() && !matches!(worktree.pr_lookup, PrLookup::Done);
-        (last, has_missed, worktree.pr_fetched)
-    });
+    let tracker =
+        tracker.map(|(last, issue)| (last, project.has_missed_issue(issue), issue.fetched));
+    let forge = project.forge.as_ref();
+    let forge = forge.map(|last| (last, project.has_missed_pr(worktree), worktree.pr_fetched));
     // What a source couldn't fetch says so in its own column, with its age, and doesn't
     // make the rest look old.
     let (mut healthy, mut missed) = (Vec::new(), Vec::new());

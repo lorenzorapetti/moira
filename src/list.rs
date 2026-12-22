@@ -191,6 +191,24 @@ pub struct Row {
     pub forge: Option<LastRefresh>,
 }
 
+impl Row {
+    /// Whether the last refresh couldn't fetch this Issue of one of its Worktrees.
+    pub fn has_missed_issue(&self, issue: &Issue) -> bool {
+        let last = self.tracker.as_ref();
+        last.is_some_and(|last| last.has_missed(issue.fetched))
+    }
+
+    /// Whether the last refresh couldn't tell the PR of this Worktree, one of its own.
+    pub fn has_missed_pr(&self, worktree: &Worktree) -> bool {
+        match worktree.pr_lookup {
+            PrLookup::Failed { .. } => true,
+            // It can have failed before it got to this one.
+            PrLookup::Never => self.forge.as_ref().is_some_and(|last| last.error.is_some()),
+            PrLookup::Done | PrLookup::NoForge => false,
+        }
+    }
+}
+
 /// Where the Worktrees come from.
 #[derive(Clone, Copy)]
 pub enum Listings<'a> {

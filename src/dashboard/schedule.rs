@@ -59,8 +59,14 @@ impl Slot {
     }
 }
 
-/// A commit whose PR isn't settled: the Project's path, the branch and the commit.
-type Unsettled = (String, String, String);
+/// A commit whose PR isn't settled.
+#[derive(PartialEq, Eq, Hash)]
+struct Unsettled {
+    /// The path of its Project.
+    project: String,
+    branch: String,
+    commit: String,
+}
 
 pub struct Schedule {
     max_age: Option<Time>,
@@ -193,11 +199,11 @@ impl Schedule {
                 let Some(pr) = worktree.pr.as_ref().filter(|pr| pr.is_unsettled()) else {
                     continue;
                 };
-                let id = (
-                    project.path.clone(),
-                    worktree.branch.clone(),
-                    pr.head_commit.clone(),
-                );
+                let id = Unsettled {
+                    project: project.path.clone(),
+                    branch: worktree.branch.clone(),
+                    commit: pr.head_commit.clone(),
+                };
                 let known = self.unsettled.get(&id).copied();
                 // Without the focus nobody asks that often, so the time doesn't start.
                 let Some(since) = known.or(self.is_focused.then_some(now)) else {
@@ -300,6 +306,7 @@ mod tests {
     fn a_pr_that_is_not_settled_is_looked_up_every_15_s_for_30_min() {
         for pr in [
             fixtures::pr_with_running_checks(),
+            fixtures::pr_with_a_failed_and_running_checks(),
             fixtures::pr_with_unknown_mergeability(),
         ] {
             let mut schedule = schedule();
