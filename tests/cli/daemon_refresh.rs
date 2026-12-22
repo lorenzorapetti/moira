@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use crate::daemon::{Daemon, session_event};
 use crate::forge;
 use crate::http::{Github, Orbit, fixture};
-use crate::sandbox::{EventStream, Run, Sandbox, client, read_windows, refresh, wait_until};
+use crate::sandbox::{
+    EventStream, Run, Sandbox, assert_refreshed, client, read_windows, refresh, wait_until,
+};
 
 const MINUTE: Duration = Duration::from_secs(60);
 /// Longer than the daemon takes to begin a refresh when an app connects.
@@ -187,6 +189,11 @@ fn a_missing_token_is_logged_once_and_leaves_the_cache_as_it_was() {
     let github = Github::start();
     let on_orbit = crate::sandbox::sandbox(&orbit);
     let on_github = forge::sandbox(&github);
+    // Without Worktrees there is nothing to ask GitHub for, but it is the same source.
+    on_github.repo("home/empty");
+    let url = "git@127.0.0.1:acme/empty.git";
+    on_github.run_in("home/empty", "git", &["config", "remote.origin.url", url]);
+    on_github.moira_in("home/empty", &["list"]);
     for (sandbox, token, source) in [
         (on_orbit, "home/token", "lab (Orbit)"),
         (on_github, "home/forge-token", "127.0.0.1 (GitHub)"),
@@ -221,6 +228,31 @@ fn a_missing_token_is_logged_once_and_leaves_the_cache_as_it_was() {
         assert_eq!(log.matches(&warning).count(), 1, "{log}");
         assert_eq!(log.lines().count(), 2, "{log}");
     }
+}
+
+/// An automatic refresh of another process doesn't wait for a turn: it would do nothing.
+#[test]
+fn looking_for_a_token_does_not_keep_others_from_the_source() {
+    let orbit = Orbit::start();
+    let (sandbox, mut events) = sandbox(&orbit);
+    // The first look takes long and finds nothing, and the others find one at once.
+    let looks = sandbox.path("home/looks");
+    let script = format!("if mkdir '{looks}'; then sleep 5; exit 1; fi; echo orbit_test");
+    let file = sandbox.dir("config/moira/config.toml");
+    let config = fs::read_to_string(&file).unwrap();
+    let token_file = format!("token_file = {:?}", sandbox.path("home/token"));
+    let config = config.replace(&token_file, &format!("token_command = {script:?}"));
+    fs::write(&file, config).unwrap();
+    let daemon = Daemon::start(&sandbox);
+    join(&mut events, "client:app", "app");
+    wait_until("the daemon looks for the token", || {
+        sandbox.dir("home/looks").exists()
+    });
+
+    let run = sandbox.moira(&["refresh", "--if-old", "--json"]);
+
+    assert_refreshed(&run, "orbit", &[]);
+    daemon.kill();
 }
 
 /// The error `moira list` has for the only source.

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::cache::standing::{Outcome, Standing};
-use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceId};
+use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceId, SourceKind};
 use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
 use crate::http::Limit;
@@ -38,23 +38,53 @@ pub struct ByDaemon<'a> {
     pub resting: &'a [SourceId],
 }
 
-impl<'a> Trigger<'a> {
-    fn daemon(self) -> Option<ByDaemon<'a>> {
-        match self {
-            Self::Typed { .. } => None,
-            Self::Automatic { daemon, .. } => daemon,
+/// Why the daemon leaves out a source, without saving anything.
+pub enum LeftOut {
+    NothingToDo,
+    /// It can lack one that the user's shell has.
+    NoToken(Error),
+}
+
+impl Trigger<'_> {
+    /// Whether the daemon leaves out this source. It finds out before its turn, since
+    /// it looks again and again, a token can take a while, and an automatic refresh
+    /// of another process doesn't wait for the turn. Others find out during theirs,
+    /// and save that there is no token.
+    pub fn leaves_out<'t>(
+        self,
+        source: &SourceId,
+        is_due: impl FnOnce() -> bool,
+        token: impl FnOnce() -> Result<&'t Token, &'t str>,
+    ) -> Option<LeftOut> {
+        let Self::Automatic {
+            daemon: Some(daemon),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if daemon.resting.contains(source) || !is_due() {
+            return Some(LeftOut::NothingToDo);
         }
+        let reason = token().err()?;
+        Some(LeftOut::NoToken(Error::new(Kind::Auth, reason)))
     }
 
-    /// Why the daemon has to leave out a source without saving anything. It can lack
-    /// a token that the user's shell has. Others save that there is none, and read
-    /// the token only when they need it.
-    pub fn missing_token<'t>(
+    /// Keeps the Projects this refresh is about, as the source is doing now. Those
+    /// whose data is the oldest come first, so that everyone has a chance if the time
+    /// isn't enough for all.
+    pub fn choose<'l, T>(
         self,
-        token: impl FnOnce() -> Result<&'t Token, &'t str>,
-    ) -> Option<Error> {
-        self.daemon()?;
-        token().err().map(|reason| Error::new(Kind::Auth, reason))
+        standing: &Standing,
+        projects: &mut Vec<T>,
+        last: impl Fn(&T) -> Option<&'l LastRefresh>,
+    ) {
+        if let Self::Automatic { max_age, daemon } = self {
+            let started = daemon.map(|daemon| daemon.started);
+            let now = clock::now();
+            projects.retain(|project| standing.is_due(last(project), max_age, started, now));
+        }
+        projects.sort_by_key(|project| last(project).and_then(|last| last.at));
     }
 }
 
@@ -64,7 +94,6 @@ pub struct Turn<'a> {
     _lock: RefreshLock,
     trigger: Trigger<'a>,
     began: Time,
-    standing: Standing,
     /// Why the source may not be asked for anything now.
     pub refusal: Option<Error>,
     /// How long it may be asked.
@@ -73,17 +102,13 @@ pub struct Turn<'a> {
 
 impl<'a> Turn<'a> {
     /// Waits for the turn if the user asked for the refresh. Otherwise it is None
-    /// if another process has it, or if the daemon leaves the source alone.
+    /// if another process has it.
     pub fn take(
         trigger: Trigger<'a>,
         file: &'a NetworkFile,
-        source: &SourceId,
+        kind: SourceKind,
     ) -> Result<Option<Self>, Error> {
-        let daemon = trigger.daemon();
-        if daemon.is_some_and(|daemon| daemon.resting.contains(source)) {
-            return Ok(None);
-        }
-        let service = source.kind.name();
+        let service = kind.name();
         let patience = match trigger {
             Trigger::Typed { .. } => PATIENCE,
             Trigger::Automatic { .. } => Duration::ZERO,
@@ -98,15 +123,13 @@ impl<'a> Turn<'a> {
             }
         };
         // Only now, since the other process can have changed it.
-        let standing = file.standing();
         let began = clock::now();
-        let refusal = standing.refusal(service, began);
+        let refusal = file.standing().refusal(service, began);
         Ok(Some(Self {
             file,
             _lock: lock,
             trigger,
             began,
-            standing,
             refusal,
             limit: Limit {
                 until: Instant::now() + TIME,
@@ -114,24 +137,6 @@ impl<'a> Turn<'a> {
                 waits: false,
             },
         }))
-    }
-
-    /// Keeps the Projects this refresh is about. Those whose data is the oldest come
-    /// first, so that everyone has a chance if the time isn't enough for all.
-    pub fn choose<T>(&self, projects: &mut Vec<T>, last: impl Fn(&T) -> Option<&LastRefresh>) {
-        projects.retain(|project| self.is_for(last(project)));
-        projects.sort_by_key(|project| last(project).and_then(|last| last.at));
-    }
-
-    /// Whether this refresh is about a Project whose last one was this.
-    fn is_for(&self, last: Option<&LastRefresh>) -> bool {
-        match self.trigger {
-            Trigger::Typed { .. } => true,
-            Trigger::Automatic { max_age, daemon } => {
-                let started = daemon.map(|daemon| daemon.started);
-                self.standing.is_due(last, max_age, started, self.began)
-            }
-        }
     }
 
     /// Whether another process fetched all of this since the user asked for it.

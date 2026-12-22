@@ -67,10 +67,11 @@ fn run(is_app_connected: &Receiver<bool>, mut memory: Memory) {
 
 /// What the daemon remembers of its refreshes.
 struct Memory {
+    /// When it started, or since when the clock is right if it was ahead then.
     started: Time,
     rests: Vec<Rest>,
-    /// The last failure in the log by source, or by nothing for one of them all.
-    logged: BTreeMap<String, String>,
+    /// The last failure in the log by source, or by None for one of them all.
+    logged: BTreeMap<Option<SourceId>, String>,
 }
 
 /// A source to leave alone for a while.
@@ -84,7 +85,7 @@ impl Memory {
         let failure = self.try_refresh_old().err();
         // That one ends the daemon, which then says so itself.
         let failure = failure.filter(|error| error.kind != Kind::StateTooNew);
-        self.log(String::new(), failure.map(|error| error.message));
+        self.log(None, failure.map(|error| error.message));
     }
 
     fn try_refresh_old(&mut self) -> Result<(), Error> {
@@ -93,6 +94,8 @@ impl Memory {
         let Some(max_age) = config.refresh.max_age_unseen() else {
             return Ok(());
         };
+        // Else every token rejected from now on would look like one from before.
+        self.started = self.started.min(clock::now());
         self.rests.retain(|rest| Instant::now() < rest.until);
         let resting: Vec<_> = self.rests.iter().map(|rest| rest.source.clone()).collect();
         let daemon = ByDaemon {
@@ -107,7 +110,7 @@ impl Memory {
             let source = refreshed.source;
             let failure = refreshed.error;
             let failure = failure.map(|error| format!("{source}: {}", error.message));
-            self.log(source.to_string(), failure);
+            self.log(Some(source.clone()), failure);
             // The cache doesn't say that there is no token.
             let rest = if refreshed.lacks_token {
                 Duration::from_millis(max_age)
@@ -124,7 +127,7 @@ impl Memory {
     }
 
     /// Logs what failed, unless that is what it logged last about this source.
-    fn log(&mut self, source: String, failure: Option<String>) {
+    fn log(&mut self, source: Option<SourceId>, failure: Option<String>) {
         let Some(failure) = failure else {
             self.logged.remove(&source);
             return;

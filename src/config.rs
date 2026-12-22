@@ -132,7 +132,7 @@ pub struct Account {
     token: OnceLock<Result<Token, String>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackerKind {
     Orbit,

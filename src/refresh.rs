@@ -11,7 +11,7 @@ use std::thread;
 use serde::Serialize;
 
 use crate::cache::standing::Outcome;
-use crate::cache::{Found, Refresh, SourceId, SourceKind, TrackerFile};
+use crate::cache::{Found, Refresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -19,8 +19,8 @@ use crate::forge::{self, ForgeOf};
 use crate::links;
 use crate::parallel;
 use crate::project;
-use crate::refresh::turn::Turn;
 pub use crate::refresh::turn::{ByDaemon, Trigger};
+use crate::refresh::turn::{LeftOut, Turn};
 use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
 use crate::worktrees::{self, Worktrees};
@@ -35,7 +35,8 @@ pub struct Refreshed {
     pub error: Option<Error>,
     /// The Issues that weren't found.
     pub warnings: Vec<String>,
-    /// There is no token to ask it with.
+    /// The daemon left it out, because it found no token. For others that is only an
+    /// error.
     #[serde(skip)]
     pub lacks_token: bool,
 }
@@ -165,10 +166,7 @@ fn refresh_tracker(
     projects: &[(&str, TrackerOf)],
 ) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
-    let id = SourceId {
-        name: source.name.as_str().to_owned(),
-        kind: SourceKind::Tracker(source.account.kind),
-    };
+    let id = SourceId::tracker(source.name, source.account.kind);
     let report = |error, warnings| Refreshed {
         source: id.clone(),
         error,
@@ -176,23 +174,37 @@ fn refresh_tracker(
         lacks_token: false,
     };
     let file = TrackerFile::of(&source);
-    let turn = match Turn::take(context.trigger, file.source_file(), &id) {
+    let choose = |cached: &TrackerSource| {
+        let mut chosen = projects.to_vec();
+        let standing = &cached.standing;
+        context
+            .trigger
+            .choose(standing, &mut chosen, |(path, tracker)| {
+                Some(&cached.project(path, tracker.scope)?.last)
+            });
+        chosen
+    };
+    let is_due = || !choose(&file.load()).is_empty();
+    let token = || source.account.token();
+    match context.trigger.leaves_out(&id, is_due, token) {
+        Some(LeftOut::NothingToDo) => return Ok(None),
+        Some(LeftOut::NoToken(error)) => {
+            return Ok(Some(Refreshed {
+                lacks_token: true,
+                ..report(Some(error), Vec::new())
+            }));
+        }
+        None => {}
+    }
+    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
         Ok(Some(turn)) => turn,
         Ok(None) => return Ok(None),
         Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
     };
     let cached = file.load();
-    let last = |path, tracker: &TrackerOf| Some(&cached.project(path, tracker.scope)?.last);
-    let mut projects = projects.to_vec();
-    turn.choose(&mut projects, |(path, tracker)| last(path, tracker));
+    let projects = choose(&cached);
     if projects.is_empty() {
         return Ok(None);
-    }
-    if let Some(error) = context.trigger.missing_token(|| source.account.token()) {
-        return Ok(Some(Refreshed {
-            lacks_token: true,
-            ..report(Some(error), Vec::new())
-        }));
     }
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
@@ -206,7 +218,8 @@ fn refresh_tracker(
     let mut down: Option<Error> = None;
     for wanted in &wanted {
         let scope = wanted.tracker.scope;
-        if turn.was_done(last(wanted.path, &wanted.tracker))
+        let fetched = cached.project(wanted.path, scope);
+        if turn.was_done(fetched.map(|fetched| &fetched.last))
             && cached.has_asked_for(wanted.path, scope, &wanted.keys)
         {
             let issues = wanted

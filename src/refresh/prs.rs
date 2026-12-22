@@ -1,24 +1,21 @@
 //! Fetching the PRs of Worktrees from a Forge.
 
-use crate::cache::forge::{ForgeFile, PrRefresh};
+use crate::cache::SourceId;
+use crate::cache::forge::{ForgeFile, ForgeSource, PrRefresh};
 use crate::cache::standing::Outcome;
-use crate::cache::{SourceId, SourceKind};
 use crate::clock;
 use crate::error::Error;
 use crate::forge::github::Github;
 use crate::forge::{ForgeOf, Head};
 use crate::parallel;
-use crate::refresh::turn::Turn;
+use crate::refresh::turn::{LeftOut, Turn};
 use crate::refresh::{Context, Refreshed};
 
 /// Looks up the PRs of these Projects, which all have this Forge, one Project
 /// after the other. Each is saved as it arrives. None if there is nothing to do.
 pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refreshed> {
     let source = &projects[0].1;
-    let id = SourceId {
-        name: source.host.to_owned(),
-        kind: SourceKind::Forge(source.kind),
-    };
+    let id = SourceId::forge(source.host, source.kind);
     let report = |error| Refreshed {
         source: id.clone(),
         error,
@@ -26,24 +23,42 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         lacks_token: false,
     };
     let file = ForgeFile::of(source);
-    let turn = match Turn::take(context.trigger, file.source_file(), &id) {
+    let choose = |cached: &ForgeSource| {
+        let mut chosen: Vec<&(&str, ForgeOf)> = projects.iter().collect();
+        let standing = &cached.standing;
+        context
+            .trigger
+            .choose(standing, &mut chosen, |(path, forge)| {
+                Some(&cached.project(path, forge)?.last)
+            });
+        chosen
+    };
+    let is_due = || !choose(&file.load()).is_empty();
+    let token = || source.access.token(source.host);
+    match context.trigger.leaves_out(&id, is_due, token) {
+        Some(LeftOut::NothingToDo) => return None,
+        Some(LeftOut::NoToken(error)) => {
+            return Some(Refreshed {
+                lacks_token: true,
+                ..report(Some(error))
+            });
+        }
+        None => {}
+    }
+    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
         Ok(turn) => turn?,
         Err(error) => return Some(report(Some(error))),
     };
     let cached = file.load();
-    let last = |path, forge| Some(&cached.project(path, forge)?.last);
-    let mut projects: Vec<&(&str, ForgeOf)> = projects.iter().collect();
-    turn.choose(&mut projects, |(path, forge)| last(path, forge));
+    let projects = choose(&cached);
     if projects.is_empty() {
         return None;
     }
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
-    let token = || source.access.token(source.host);
     let mut github = None;
     let mut has_answered = false;
-    let mut lacks_token = false;
     let mut errors = Vec::new();
     for ((path, forge), heads) in projects.into_iter().zip(heads) {
         let began = clock::now();
@@ -70,10 +85,6 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
             Vec::new()
         } else if let Some(error) = &turn.refusal {
             errors.push(error.clone());
-            continue;
-        } else if let Some(error) = context.trigger.missing_token(token) {
-            lacks_token = true;
-            errors.push(error);
             continue;
         } else {
             let connect = || Github::connect(source.host, source.access, turn.limit);
@@ -106,10 +117,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         budget: github.budget(),
     });
     turn.end(outcome.as_ref());
-    Some(Refreshed {
-        lacks_token,
-        ..report(Error::join(errors))
-    })
+    Some(report(Error::join(errors)))
 }
 
 /// The branches of each Project's Worktrees, or why moira can't tell which it has.

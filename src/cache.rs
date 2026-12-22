@@ -113,12 +113,28 @@ fn listing_file(project: &str) -> Option<PathBuf> {
 }
 
 /// Which network source it is. For people it is `lab (Orbit)`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct SourceId {
     /// The name of the account, or the host of the Forge.
     pub name: String,
     #[serde(flatten)]
     pub kind: SourceKind,
+}
+
+impl SourceId {
+    pub fn tracker(account: &Text, kind: TrackerKind) -> Self {
+        Self {
+            name: account.as_str().to_owned(),
+            kind: SourceKind::Tracker(kind),
+        }
+    }
+
+    pub fn forge(host: &str, kind: ForgeKind) -> Self {
+        Self {
+            name: host.to_owned(),
+            kind: SourceKind::Forge(kind),
+        }
+    }
 }
 
 impl Display for SourceId {
@@ -128,7 +144,7 @@ impl Display for SourceId {
 }
 
 /// What a network source is, as `role` and `kind` in JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(tag = "role", content = "kind", rename_all = "snake_case")]
 pub enum SourceKind {
     Tracker(TrackerKind),

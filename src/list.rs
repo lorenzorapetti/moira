@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
 use crate::cache::standing::Standing;
-use crate::cache::{LastRefresh, SourceId, SourceKind, TrackerFile, TrackerSource};
+use crate::cache::{LastRefresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerOf};
 use crate::error::Error;
@@ -260,10 +260,7 @@ fn tracker_rows<'a>(
             let fetched = source.project(path, tracker.scope);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        let id = SourceId {
-            name: name.as_str().to_owned(),
-            kind: SourceKind::Tracker(config.accounts[*name].kind),
-        };
+        let id = SourceId::tracker(name, config.accounts[*name].kind);
         source_row(config, id, &source.standing, fetched)
     })
 }
@@ -276,10 +273,7 @@ fn forge_rows<'a>(config: &'a Config, forges: &'a Forges) -> impl Iterator<Item 
             let fetched = source.project(path, forge);
             (*path, fetched.map(|fetched| &fetched.last))
         });
-        let id = SourceId {
-            name: (*host).to_owned(),
-            kind: SourceKind::Forge(*kind),
-        };
+        let id = SourceId::forge(host, *kind);
         source_row(config, id, &source.standing, fetched)
     })
 }
