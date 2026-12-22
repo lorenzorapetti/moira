@@ -1,4 +1,5 @@
--- Makes Tabs and shows them. Only this plugin makes them (ADR 0002).
+-- Rex's windows: makes, finds and shows them. A window becomes a Tab once moira
+-- records it for a Worktree. The binary never makes one (ADR 0002).
 local binary = require("moira.binary")
 
 local M = {}

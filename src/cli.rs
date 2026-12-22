@@ -90,6 +90,10 @@ enum Command {
         #[arg(value_name = "KEY|BRANCH", value_parser = NonEmptyStringValueParser::new())]
         target: String,
 
+        /// Take the argument as a branch, even if it looks like a key
+        #[arg(long)]
+        as_branch: bool,
+
         /// The Project, given by name or path, instead of the one moira runs in
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
@@ -323,6 +327,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
         Command::Open {
             target,
+            as_branch,
             project,
             base,
             approve_hooks,
@@ -332,6 +337,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         } => {
             let request = Request {
                 target,
+                as_branch: *as_branch,
                 project: project.as_deref(),
                 base: base.as_deref(),
                 hooks: match (approve_hooks, no_hooks) {

@@ -1,4 +1,4 @@
-//! Doing the same for several things at once.
+//! Doing several things at once.
 
 use std::panic;
 use std::thread;

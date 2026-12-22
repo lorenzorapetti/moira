@@ -55,7 +55,7 @@ require("moira").setup{
 - **Worktrees**, with their Issue, and how many Tabs they have if there are several. Picking one goes to its Tab, as described [below](#opening-a-worktree).
 - **Your Issues without a Worktree.** Picking one makes the Worktree and its Tab, and [Starts](#start) the Issue.
 - **Projects.** Picking one shows its session. If it has none, moira asks for one, and a new session gets a shell in the Project's folder.
-- **Folders from zoxide** that are the main folder of a git repo. Picking one makes it a Project and asks for its session.
+- **Folders from zoxide** that are the main worktree of a git repo. Picking one makes it a Project and asks for its session.
 
 It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was, and for which Projects `wt` failed.
 
@@ -141,7 +141,7 @@ An Issue's state is its [planning status](https://docs.github.com/graphql/refere
 
 ### Commands
 
-- **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
+- **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these, and is linked to the Issue unless you add `--as-branch`. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled, and the Issues and [PRs](#prs) of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network, but it [starts a refresh](#automatic-refreshes) of what is old. It also shows the repos zoxide knows that aren't Projects yet.
 

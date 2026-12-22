@@ -121,6 +121,33 @@ fn a_worktree_goes_to_its_tab_and_an_issue_gets_both() {
     assert_eq!(orbit.take_changes().len(), 1);
 }
 
+/// The user chose a Worktree and named no Issue.
+#[test]
+fn a_worktree_named_like_a_key_does_not_become_the_issues() {
+    let orbit = Orbit::start();
+    let scenario = scenario(&["1"]).with_session("session:a");
+    let sandbox = &scenario.sandbox;
+    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
+    sandbox.worktree("home/moira", "moira-6");
+    let a = Some("session:a");
+    sandbox.rex_finds(&[("session:a", a)]);
+    scenario.moira(&["refresh"]);
+    orbit.server.take_requests();
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    let item = &outcome.questions()[0]["items"][0];
+    assert_eq!(item["subtitle"], "MOIRA-6 (guess)  Domain model");
+    assert_eq!(outcome.queued(), [&select("session:a", Some("window:new"))]);
+    let state = scenario.sandbox.state_of("home/moira");
+    assert_eq!(
+        state["worktrees"]["moira-6"],
+        json!({"tabs": ["window:new"]})
+    );
+    assert_eq!(orbit.server.take_paths(), [""; 0]);
+}
+
 #[test]
 fn an_issue_with_a_worktree_in_another_project_is_left_out() {
     let orbit = Orbit::start();

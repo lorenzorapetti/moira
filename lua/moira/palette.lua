@@ -5,7 +5,7 @@ local binary = require("moira.binary")
 local M = {}
 
 -- The most items Rex takes.
-M.MAX_ITEMS = 2000
+local MAX_ITEMS = 2000
 
 local REASONS = {
   timeout = "nobody answered",
@@ -14,8 +14,10 @@ local REASONS = {
   busy = "the palette already shows another question",
 }
 
--- Returns the answer, or nil if the user cancelled.
+-- Returns the answer, or nil if the user cancelled. Drops the last items if they
+-- are too many.
 function M.pick(options)
+  for i = #options.items, MAX_ITEMS + 1, -1 do options.items[i] = nil end
   local answer, why, detail = rex.ui.pick(options)
   if answer == nil and why ~= "cancelled" then
     local reason = REASONS[why] or detail or tostring(why)
@@ -46,19 +48,18 @@ function M.hooks(hooks)
   }
 end
 
--- Asks for a Project's session, which can be one of these living ones. Returns
--- its ID, `new` or nil.
-function M.session(opened, living)
+-- Asks for the session of a Project, given as { name, path }, which can be one of
+-- these living ones. Returns its ID, `new` or nil.
+function M.session(project, living)
   local users = {}
-  for _, project in ipairs(binary.run({ "list" }).projects) do
-    if project.session_id and project.path ~= opened.project_path then
-      local others = users[project.session_id]
-      users[project.session_id] = others and others .. ", " .. project.name or project.name
+  for _, other in ipairs(binary.run({ "list" }).projects) do
+    if other.session_id and other.path ~= project.path then
+      local others = users[other.session_id]
+      users[other.session_id] = others and others .. ", " .. other.name or other.name
     end
   end
   local items = { { id = "new", title = "New session", icon = "plus" } }
   for _, session in ipairs(living) do
-    if #items == M.MAX_ITEMS then break end
     local used_by = users[session.session_id]
     items[#items + 1] = {
       id = session.session_id,
@@ -68,7 +69,7 @@ function M.session(opened, living)
     }
   end
   return M.pick{
-    title = "Session for " .. opened.project,
+    title = "Session for " .. project.name,
     placeholder = "Where its new Tabs open",
     items = items,
   }
@@ -79,7 +80,7 @@ end
 local function branches(project)
   local items, seen = {}, {}
   local function add(branch, icon, detail)
-    if seen[branch] or #items == M.MAX_ITEMS then return end
+    if seen[branch] then return end
     seen[branch] = true
     items[#items + 1] = { id = branch, title = branch, icon = icon, detail = detail }
   end

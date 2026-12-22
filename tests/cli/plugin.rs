@@ -14,8 +14,9 @@ use crate::sandbox::{Run, Sandbox, lookup};
 
 const APP: &str = "client:app";
 
-/// One run of an action, `moira_open` unless a test says otherwise. It starts as the user pressing a key in the Rex
-/// app, in a pane inside the Project, which has a living session.
+/// One run of an action, `moira_open` unless a test says otherwise. It starts as
+/// the user pressing a key in the Rex app, in a pane inside the Project, which has
+/// a living session.
 pub struct Scenario {
     pub sandbox: Sandbox,
     pub action: &'static str,

@@ -459,7 +459,7 @@ fn a_project_moira_does_not_know_is_not_a_project() {
 }
 
 #[test]
-fn folders_from_zoxide_that_are_the_main_folder_of_a_repo_are_listed() {
+fn folders_from_zoxide_that_are_the_main_worktree_of_a_repo_are_listed() {
     let sandbox = Sandbox::new();
     for repo in ["home/moira", "home/new", "home/other"] {
         sandbox.repo(repo);

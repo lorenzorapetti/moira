@@ -19,23 +19,24 @@ local function is_living(session_id)
   return false
 end
 
--- Records a session for a Project that has none. `options.choice` is its ID or
--- `new`, and without it the palette asks. A new one gets `options.windows`, if
--- any. Returns the Project's session, or nil if the user cancelled.
-function M.settle(opened, options)
-  local choice = options.choice or palette.session(opened, list_living())
+-- Records a session for a Project, given as { name, path }, that has none.
+-- `options.choice` is its ID or `new`, and without it the palette asks. A new one
+-- gets `options.windows`, if any. Returns the Project's session, or nil if the
+-- user cancelled.
+function M.settle(project, options)
+  local choice = options.choice or palette.session(project, list_living())
   if choice == nil then return nil end
   local session_id = choice
   if choice == "new" then
     local created, err = rex.call("session.create", {
-      label = opened.project,
+      label = project.name,
       initial_windows = options.windows,
     })
     if err then binary.fail("can't make a session: " .. err) end
     session_id = created.session_id
   end
   local recorded = binary.run{
-    "session", "record", "--project=" .. opened.project_path, "--", session_id,
+    "session", "record", "--project=" .. project.path, "--", session_id,
   }
   if choice == "new" and recorded.session_id ~= session_id then
     -- Another open recorded one first. moira closes a session only here.
@@ -52,7 +53,7 @@ function M.show(ctx, project)
   local session_id = project.session_id
   if not is_living(session_id) then
     if project.missing then binary.fail("the Project at " .. project.path .. " is missing") end
-    session_id = M.settle({ project = project.name, project_path = project.path }, {
+    session_id = M.settle(project, {
       -- Not a Tab: those belong to Worktrees. Without it, there is nothing to see.
       windows = { { layout = tabs.shell(project.path) } },
     })

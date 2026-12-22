@@ -26,6 +26,7 @@ fn in_rex(sandbox: &Sandbox, args: &[&str]) -> Run {
 fn hand_off(sandbox: &Sandbox, branch: &str) -> String {
     // The hooks already ran, so the plugin has to skip them.
     let args = json!({
+        "as_branch": true,
         "no_hooks": true,
         "project": sandbox.path("home/moira"),
         "target": branch,

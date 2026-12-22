@@ -20,6 +20,8 @@ use crate::wt::{Hooks, Switch, Switched, Wt};
 pub struct Request<'a> {
     /// The key of an Issue, or else a branch.
     pub target: &'a str,
+    /// The target is a branch, even one named like a key.
+    pub as_branch: bool,
     /// A name or a path. Without one, it is the Project moira runs in.
     pub project: Option<&'a str>,
     /// Where a new branch starts, if not at the default branch.
@@ -64,7 +66,9 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let wt = Wt::find()?;
     let records = &state.projects[&project];
     let format = config.key_format(&project);
-    let mut key = format.and_then(|format| format.parse(request.target));
+    let mut key = format
+        .filter(|_| !request.as_branch)
+        .and_then(|format| format.parse(request.target));
     // A branch can be named like a key. Its own link says what it is for.
     let named = match &key {
         Some(_) if project::find_branch(&project, request.target)?.here => Some(request.target),
@@ -157,6 +161,7 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
 pub fn hand_off(opened: &Opened) -> Result<Vec<String>, Error> {
     let args = json!({
         "target": opened.branch,
+        "as_branch": true,
         "project": opened.project_path,
         // They ran when the Worktree was made or found.
         "no_hooks": true,
@@ -261,8 +266,11 @@ fn find_project(
     store: &Store,
     request: &Request,
 ) -> Result<(State, String, PathBuf), Error> {
-    let (state, path, is_current) =
-        project::choose_for(config, store, request.project, request.target)?;
+    let (state, path, is_current) = if request.as_branch {
+        project::choose(config, store, request.project)?
+    } else {
+        project::choose_for(config, store, request.project, request.target)?
+    };
     if !project::exists(Path::new(&path)) {
         let message = format!("the Project at {path} is missing");
         return Err(Error::new(Kind::NotAProject, message));

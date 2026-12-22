@@ -554,6 +554,29 @@ fn a_project_on_a_host_moira_does_not_know_has_no_forge() {
     assert!(github.server.take_requests().is_empty());
 }
 
+/// Nothing refreshes it any more, so it would make the Forge look old forever.
+#[test]
+fn a_missing_project_says_nothing_about_its_forge() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    let config = forge_config(&sandbox, &github.server.url);
+    sandbox.repo("home/gone");
+    let path = sandbox.path("home/gone");
+    let project = format!("[project.{path:?}]\nforge = \"127.0.0.1/acme/shop\"\n");
+    sandbox.config(&(config + &project));
+    sandbox.moira_in("home/gone", &["list"]);
+    std::fs::remove_dir_all(sandbox.dir("home/gone")).unwrap();
+
+    assert_eq!(refresh(&sandbox).code, Some(0));
+
+    let listed = sandbox.moira_in("home/moira", &["list", "--json"]).json();
+    assert_eq!(listed["sources"][0]["name"], "127.0.0.1");
+    assert_eq!(listed["sources"][0]["never_fetched"], json!([]));
+    let gone = &listed["projects"][0];
+    assert_eq!(gone["name"], "gone");
+    assert_eq!(gone["missing"], true);
+}
+
 #[test]
 fn the_prs_are_on_github_whatever_the_tracker() {
     let github = Github::start();

@@ -3,6 +3,7 @@
 pub mod github;
 
 use std::fmt::{self, Display, Formatter};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -186,7 +187,13 @@ impl<'a> ForgeOf<'a> {
 
 /// The Projects at these paths that have a Forge. This asks git about each.
 pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, ForgeOf<'a>)> {
-    let find = |path: &&'a str| Some((*path, ForgeOf::find(config, path)?));
+    let find = |path: &&'a str| {
+        // A missing one has no branches to look up, whatever the config says.
+        if !project::exists(Path::new(path)) {
+            return None;
+        }
+        Some((*path, ForgeOf::find(config, path)?))
+    };
     parallel::map(paths, find).into_iter().flatten().collect()
 }
 

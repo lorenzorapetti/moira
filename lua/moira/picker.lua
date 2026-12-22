@@ -86,6 +86,23 @@ local function find_living(projects)
   return living
 end
 
+-- Which Issues have a Worktree. Returns a function that adds one and a function
+-- that tells whether one was added.
+local function track_issues()
+  local known = {}
+  -- By URL, since Projects can share a Tracker, and by Project and key for
+  -- those moira knows no more about.
+  local function name(project, issue) return project.path .. "\n" .. issue.key end
+  local function add(project, issue)
+    known[name(project, issue)] = true
+    if issue.url then known[issue.url] = true end
+  end
+  local function has(project, issue)
+    return known[issue.url] or known[name(project, issue)]
+  end
+  return add, has
+end
+
 -- Asks where to go. Returns nil if the user cancelled, or else a table with one
 -- of these: `open`, the arguments for `moira_open`; `project`, as `moira list`
 -- has it; or `folder`, the path of a repo that isn't a Project yet.
@@ -93,7 +110,6 @@ function M.choose()
   local listed = binary.run{ "list" }
   local items, choices = {}, {}
   local function add(choice, item)
-    if #items == palette.MAX_ITEMS then return end
     item.id = tostring(#items + 1)
     items[#items + 1] = item
     choices[item.id] = choice
@@ -101,21 +117,17 @@ function M.choose()
 
   local living = find_living(listed.projects)
   local names = name_projects(listed.projects)
-  -- By URL, since Projects can share a Tracker, and by Project and key for
-  -- those moira knows no more about.
-  local has_worktree = {}
+  local mark_worktree, has_worktree = track_issues()
   for _, project in ipairs(listed.projects) do
     for _, worktree in ipairs(project.worktrees) do
       local issue = worktree.issue
-      if issue then
-        has_worktree[project.path .. "\n" .. issue.key] = true
-        if issue.url then has_worktree[issue.url] = true end
-      end
+      if issue then mark_worktree(project, issue) end
       local count = 0
       for _, window in ipairs(worktree.tabs) do
         if living[window] then count = count + 1 end
       end
-      add({ open = { target = worktree.branch, project = project.path } }, {
+      -- Choosing a Worktree must not confirm the guess of its Issue.
+      add({ open = { target = worktree.branch, as_branch = true, project = project.path } }, {
         title = worktree.branch,
         subtitle = issue and describe_issue(issue),
         icon = "branch",
@@ -126,7 +138,7 @@ function M.choose()
   for _, project in ipairs(listed.projects) do
     -- A missing Project can't get a Worktree.
     for _, issue in ipairs(project.missing and {} or project.issues) do
-      if not (has_worktree[issue.url] or has_worktree[project.path .. "\n" .. issue.key]) then
+      if not has_worktree(project, issue) then
         add({ open = { target = issue.key, project = project.path } }, {
           title = describe_issue(issue),
           subtitle = issue.state,

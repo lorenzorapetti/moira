@@ -50,6 +50,7 @@ local function open_worktree(args, folder)
   local function try(hooks)
     local command = { "open" }
     if project then command[#command + 1] = "--project=" .. project end
+    if args.as_branch then command[#command + 1] = "--as-branch" end
     if args.no_start then command[#command + 1] = "--no-start" end
     if hooks then command[#command + 1] = hooks end
     command[#command + 1] = "--"
@@ -111,7 +112,8 @@ local function open(ctx, args)
   if opened.tab then
     session_id, window_id = opened.tab.session_id, opened.tab.window_id
   else
-    session_id = opened.session_id or sessions.settle(opened, { choice = args.session })
+    local project = { name = opened.project, path = opened.project_path }
+    session_id = opened.session_id or sessions.settle(project, { choice = args.session })
     -- The Worktree stays.
     if session_id == nil then return nil end
     local arranged = layout{
@@ -183,6 +185,8 @@ function M.setup(opts)
     args = {
       -- An Issue's key or a branch.
       target = "string?",
+      -- The target is a branch, even one named like a key.
+      as_branch = "boolean?",
       -- A name or a path. Without it, it is the focused pane's Project.
       project = "string?",
       -- The Project's session if it has none: a full ID, or `new`.
@@ -196,7 +200,7 @@ function M.setup(opts)
   rex.action{
     name = "moira_pick",
     title = "Go to Work",
-    description = "Go to a Worktree or a Project, start an Issue, or add a Project.",
+    description = "Go to a Worktree or a Project, open an Issue, or add a Project.",
     category = "moira",
     keywords = "moira worktree issue project session folder open",
     run = pick,

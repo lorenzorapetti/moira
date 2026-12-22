@@ -32,7 +32,7 @@ pub struct Listed {
     pub folders: Vec<Folder>,
 }
 
-/// The main folder of a repo that isn't a Project yet.
+/// The main worktree of a repo that isn't a Project yet.
 #[derive(Serialize)]
 pub struct Folder {
     /// The name it would have as a Project.
