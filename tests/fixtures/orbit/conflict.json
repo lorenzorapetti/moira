@@ -1,0 +1,12 @@
+{
+  "type": "https://orbit.example.com/problems/conflict",
+  "title": "Conflict",
+  "status": 409,
+  "code": "conflict",
+  "detail": "The task changed since you read it.",
+  "instance": "/api/public/v1",
+  "request_id": "01a00000-0000-7000-8000-000000000900",
+  "conflict": {
+    "current_version": 7
+  }
+}

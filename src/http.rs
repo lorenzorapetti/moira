@@ -1,10 +1,13 @@
-//! Reading JSON from the API of a Tracker or a Forge, with the errors they share.
+//! Asking the API of a Tracker or a Forge for JSON, with the errors they share.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use ureq::Agent;
+use serde::{Deserialize, Serialize};
+use ureq::http::Response;
+use ureq::{Agent, Body};
 
 use crate::error::{Error, Kind};
 use crate::token::Token;
@@ -18,6 +21,10 @@ pub struct Client {
     service: &'static str,
     base_url: String,
     authorization: String,
+    /// When all requests together have to be over.
+    until: Option<Instant>,
+    /// It waited for the service once already.
+    has_waited: AtomicBool,
 }
 
 /// The part of an RFC 9457 error moira shows.
@@ -27,7 +34,14 @@ struct Problem {
 }
 
 impl Client {
-    pub fn new(service: &'static str, base_url: String, token: &Token) -> Self {
+    /// With `until`, no request goes on for longer, and if the service wants
+    /// fewer requests, moira waits as told, once, if that is over by then.
+    pub fn new(
+        service: &'static str,
+        base_url: String,
+        token: &Token,
+        until: Option<Instant>,
+    ) -> Self {
         let config = Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
@@ -42,29 +56,91 @@ impl Client {
             service,
             base_url,
             authorization: format!("Bearer {}", token.secret()),
+            until,
+            has_waited: AtomicBool::new(false),
         }
     }
 
     /// Reads what is at this path below the base URL.
     pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Error> {
+        self.ask(|time| {
+            self.agent
+                .get(format!("{}{path}", self.base_url))
+                .query_pairs(query.iter().copied())
+                .header("Authorization", &self.authorization)
+                .config()
+                .timeout_global(Some(time))
+                .build()
+                .call()
+        })
+    }
+
+    /// Changes what is at this path, and reads what it is now.
+    pub fn patch<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        change: &impl Serialize,
+    ) -> Result<T, Error> {
+        let change = serde_json::to_vec(change).expect("a change is JSON");
+        self.ask(|time| {
+            self.agent
+                .patch(format!("{}{path}", self.base_url))
+                .header("Authorization", &self.authorization)
+                .header("Content-Type", "application/json")
+                .config()
+                .timeout_global(Some(time))
+                .build()
+                .send(&change)
+        })
+    }
+
+    /// Sends a request, which may take as long as `send` is told.
+    fn ask<T: DeserializeOwned>(
+        &self,
+        send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
+    ) -> Result<T, Error> {
+        loop {
+            let (error, wait) = match self.ask_once(&send)? {
+                Ok(answer) => return Ok(answer),
+                Err(limited) => limited,
+            };
+            let fits = |wait: &Duration| self.left().is_some_and(|left| *wait < left);
+            match wait.filter(fits) {
+                Some(wait) if !self.has_waited.swap(true, Ordering::Relaxed) => thread::sleep(wait),
+                _ => return Err(error),
+            }
+        }
+    }
+
+    /// The time left for all requests together, if it is limited.
+    fn left(&self) -> Option<Duration> {
+        let until = self.until?;
+        Some(until.saturating_duration_since(Instant::now()))
+    }
+
+    /// The inner error is that the service wants fewer requests, with how long
+    /// to wait.
+    fn ask_once<T: DeserializeOwned>(
+        &self,
+        send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
+    ) -> Result<Result<T, (Error, Option<Duration>)>, Error> {
         let service = self.service;
         let unreachable = |error: ureq::Error| {
             let message = format!("can't reach {service}: {error}");
             Error::new(Kind::Unavailable, message)
         };
-        let mut response = self
-            .agent
-            .get(format!("{}{path}", self.base_url))
-            .query_pairs(query.iter().copied())
-            .header("Authorization", &self.authorization)
-            .call()
-            .map_err(unreachable)?;
+        let time = self.left().map_or(TIMEOUT, |left| left.min(TIMEOUT));
+        if time.is_zero() {
+            let message = format!("{service} took too long to answer");
+            return Err(Error::new(Kind::Unavailable, message));
+        }
+        let mut response = send(time).map_err(unreachable)?;
         let status = response.status().as_u16();
         let wait = response.headers().get("Retry-After");
         let wait = wait.and_then(|wait| wait.to_str().ok()?.parse::<u64>().ok());
         let body = response.body_mut().read_to_vec().map_err(unreachable)?;
         if status == 200 {
-            return serde_json::from_slice(&body).map_err(|error| {
+            return serde_json::from_slice(&body).map(Ok).map_err(|error| {
                 let message = format!("can't read the answer of {service}: {error}");
                 Error::new(Kind::Unavailable, message)
             });
@@ -90,8 +166,14 @@ impl Client {
             429 => {
                 let time = wait.map_or_else(|| "a while".to_owned(), |wait| format!("{wait} s"));
                 let message = format!("{service} allows no more requests for {time}");
-                (Kind::RateLimited, message)
+                let error = Error::new(Kind::RateLimited, message);
+                return Ok(Err((error, wait.map(Duration::from_secs))));
             }
+            // It read the change and can't make it, such as to a state that is gone.
+            422 => (
+                Kind::Conflict,
+                format!("{service} rejected the change: {detail}"),
+            ),
             _ => (
                 Kind::Unavailable,
                 format!("{service} answered {status}: {detail}"),

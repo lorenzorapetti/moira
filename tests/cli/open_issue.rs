@@ -4,7 +4,7 @@ use std::fs::{self, File};
 
 use serde_json::{Value, json};
 
-use crate::http::Orbit;
+use crate::http::{COLLEAGUE_ID, Orbit};
 use crate::sandbox::{Run, Sandbox};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this Orbit.
@@ -16,8 +16,13 @@ fn sandbox(orbit: &Orbit) -> Sandbox {
     sandbox
 }
 
-/// What `moira open --json` says about a Worktree of `home/moira`.
+/// What `moira open --json` says about a Worktree of `home/moira`. A new one is
+/// for MOIRA-9 as `has_issue_9` has it, so that is Started.
 fn opened(sandbox: &Sandbox, branch: &str, created: bool, warnings: &[&str]) -> Value {
+    let writes = match created {
+        true => writes("moved", "skipped: already mine"),
+        false => json!([]),
+    };
     json!({
         "project": "moira",
         "project_path": sandbox.path("home/moira"),
@@ -26,8 +31,17 @@ fn opened(sandbox: &Sandbox, branch: &str, created: bool, warnings: &[&str]) -> 
         "created": created,
         "tab": null,
         "session_id": null,
+        "writes": writes,
         "warnings": warnings,
     })
+}
+
+/// What moira says about the two parts of a Start that didn't fail.
+fn writes(moving: &str, assigning: &str) -> Value {
+    json!([
+        {"intent": "start", "part": "move", "outcome": moving, "error_kind": null},
+        {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
+    ])
 }
 
 #[test]
@@ -153,7 +167,11 @@ fn a_done_issue_warns_but_still_opens() {
     for created in [true, false] {
         let run = open(&sandbox, "MOIRA-3");
         let warnings = ["MOIRA-3 is already Done"];
-        assert_eq!(run.json(), opened(&sandbox, branch, created, &warnings));
+        let mut expected = opened(&sandbox, branch, created, &warnings);
+        if created {
+            expected["writes"] = writes("skipped: already done", "skipped: already done");
+        }
+        assert_eq!(run.json(), expected);
         assert_eq!(run.code, Some(0));
     }
     assert_eq!(links(&sandbox), json!({branch: "MOIRA-3"}));
@@ -360,4 +378,111 @@ fn a_linked_branch_without_a_worktree_gets_one_again() {
     let run = open(&sandbox, "MOIRA-9");
     assert_eq!(run.json(), opened(&sandbox, "feature", true, &[]));
     assert_eq!(run.code, Some(0));
+}
+
+#[test]
+fn only_a_new_worktree_starts_the_issue() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9_in("Todo", &[COLLEAGUE_ID]);
+    let sandbox = sandbox(&orbit);
+
+    let run = open(&sandbox, "MOIRA-9");
+    assert_eq!(run.json()["writes"], writes("moved", "assigned"));
+    assert_eq!(orbit.take_changes().len(), 1);
+
+    // As if somebody moved it back.
+    let run = open(&sandbox, "MOIRA-9");
+    assert_eq!(run.json()["created"], false);
+    assert_eq!(run.json()["writes"], json!([]));
+
+    // A branch only has a guess, which isn't the user naming the Issue.
+    let run = open(&sandbox, "moira-9-again");
+    assert_eq!(run.json()["created"], true);
+    assert_eq!(run.json()["writes"], json!([]));
+    assert!(orbit.take_changes().is_empty());
+}
+
+#[test]
+fn start_can_be_turned_off() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let new = |account: &str, project: &str| {
+        let sandbox = sandbox(&orbit);
+        let file = sandbox.dir("config/moira/config.toml");
+        let config = fs::read_to_string(&file).unwrap();
+        let config = config.replace("kind = \"orbit\"", &format!("kind = \"orbit\"\n{account}"));
+        fs::write(&file, format!("{config}{project}\n")).unwrap();
+        sandbox
+    };
+    let off = "start_on_open = false";
+    let on = "start_on_open = true";
+    for (account, project, args, starts) in [
+        ("", "", &["--no-start"][..], false),
+        (on, "", &["--no-start"], false),
+        (off, "", &[], false),
+        ("", off, &[], false),
+        (on, off, &[], false),
+        (off, on, &[], true),
+    ] {
+        let sandbox = new(account, project);
+        let args = [&["open", "MOIRA-9", "--no-tab", "--json"], args].concat();
+        let run = sandbox.moira_in("home/moira", &args);
+        let json = run.json();
+        assert_eq!(json["created"], true, "{run:?}");
+        assert_eq!(json["writes"] != json!([]), starts, "{account} {project}");
+        assert_eq!(orbit.take_changes().len(), usize::from(starts));
+    }
+}
+
+#[test]
+fn a_failed_start_leaves_the_worktree() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9_in("Todo", &[]);
+    orbit.fails(&Orbit::change("MOIRA-9"), 403, "insufficient_scope");
+    let reason = "Orbit doesn't let the token do this: The token has no tasks:write.";
+    let branch = "moira-9-write-the-guide";
+
+    let sandbox_json = sandbox(&orbit);
+    let run = open(&sandbox_json, "MOIRA-9");
+    let failed = format!("failed: {reason}");
+    let mut expected = opened(&sandbox_json, branch, true, &[]);
+    expected["writes"] = writes(&failed, &failed);
+    for part in 0..2 {
+        expected["writes"][part]["error_kind"] = json!("auth");
+    }
+    assert_eq!(run.json(), expected);
+    assert_eq!(run.stderr, "");
+    assert_eq!(run.code, Some(0));
+    assert_eq!(links(&sandbox_json), json!({branch: "MOIRA-9"}));
+
+    let sandbox = sandbox(&orbit);
+    let run = sandbox.moira_in("home/moira", &["open", "MOIRA-9", "--no-tab"]);
+    let path = sandbox.path(&format!("home/moira.{branch}"));
+    assert_eq!(run.stdout, format!("Created Worktree {branch} at {path}\n"));
+    assert_eq!(
+        run.stderr,
+        format!("warning: can't Start MOIRA-9: {reason}\n")
+    );
+    assert_eq!(run.code, Some(0));
+    assert!(fs::exists(path).unwrap());
+}
+
+#[test]
+fn says_in_words_that_it_started_the_issue() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+
+    let run = sandbox.moira_in("home/moira", &["open", "MOIRA-9", "--no-tab"]);
+
+    let branch = "moira-9-write-the-guide";
+    let path = sandbox.path(&format!("home/moira.{branch}"));
+    assert_eq!(
+        run.stdout,
+        format!(
+            "Created Worktree {branch} at {path}\nMoved MOIRA-9 to In Progress\n\
+             MOIRA-9 is already assigned to you\n"
+        )
+    );
+    assert_eq!(run.stderr, "");
 }

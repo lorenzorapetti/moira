@@ -11,7 +11,8 @@ $ moira open feature --no-tab --json
   "project_path": "[sandbox]/home/moira",
   "session_id": null,
   "tab": null,
-  "warnings": []
+  "warnings": [],
+  "writes": []
 }
 exit 0
 
@@ -26,7 +27,8 @@ $ moira open feature --base main --no-tab --json
   "tab": null,
   "warnings": [
     "feature already exists, so --base changes nothing"
-  ]
+  ],
+  "writes": []
 }
 exit 0
 

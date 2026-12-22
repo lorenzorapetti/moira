@@ -39,7 +39,8 @@ $ moira open feature --json
     "session_id": "session:a",
     "window_id": "window:1"
   },
-  "warnings": []
+  "warnings": [],
+  "writes": []
 }
 exit 0
 

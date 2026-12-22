@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, opens the Worktree of an Issue or a branch in a Tab, and remembers which Issue a Worktree is for.
+It is still being built. Today it lists Projects, their Worktrees and your Issues in Orbit, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -75,7 +75,7 @@ A stored link lasts as long as the branch, even without a Worktree. Renaming the
 
 ## Issues
 
-For now, moira reads Issues from Orbit only.
+For now, moira works with Issues in Orbit only.
 
 ```toml
 [tracker.lab]
@@ -88,13 +88,31 @@ account = "lab"
 scope = ["MOIRA"]
 ```
 
-Create the token in Orbit under Settings → API & MCP. It has to be a personal one, with `tasks:read` for those projects.
+Create the token in Orbit under Settings → API & MCP. It has to be a personal one, with `tasks:write` for those projects. With `tasks:read` everything works but Start.
 
 - **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these. Outside a Project, the key's prefix decides which one it is.
 - **`moira refresh`** fetches your Issues that aren't done or cancelled and those of your Worktrees, and exits 1 if a source failed. `--project` fetches for one Project only.
 - **`moira list`** shows them as last fetched, with how long ago that was and what went wrong since. It never waits for the network.
 
 What was fetched is in `~/.cache/moira`, which is safe to delete.
+
+### Start
+
+To Start an Issue is to move it to In progress and to add you to its assignees. This happens:
+
+- when `moira open MOIRA-12`, or the same from Rex, makes the Issue's Worktree. Opening one that is there already changes nothing in the Tracker.
+- on **`moira start MOIRA-12`**, which makes no Worktree.
+
+An Issue that is already further stays where it is, and one that is done or cancelled isn't changed at all. If the Tracker can't be reached or refuses, the Worktree stays and moira only warns: try again with `moira start`.
+
+Both settings go in the `[tracker]` table, or in a `[project]` table, which wins:
+
+```toml
+start_state = "In Progress" # the default is the first state of a started kind
+start_on_open = false       # only `moira start` Starts an Issue
+```
+
+`moira open --no-start` leaves the Issue alone once.
 
 ## Development
 

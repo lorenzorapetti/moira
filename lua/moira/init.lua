@@ -69,6 +69,20 @@ local function open_worktree(args, folder)
   return opened
 end
 
+-- Why the Start of the Issue failed, or nil. Both parts can have one reason.
+local function failed_start(writes)
+  local reasons, seen = {}, {}
+  for _, write in ipairs(writes or {}) do
+    if write.error_kind then
+      local reason = write.outcome:gsub("^failed: ", "")
+      if not seen[reason] then reasons[#reasons + 1] = reason end
+      seen[reason] = true
+    end
+  end
+  if #reasons == 0 then return nil end
+  return "the Start of the Issue failed: " .. table.concat(reasons, "; ")
+end
+
 local function open(ctx, args)
   if ctx.server ~= nil then
     binary.fail("this session is on another machine, and moira only works with the local Rex")
@@ -84,6 +98,7 @@ local function open(ctx, args)
   if opened == nil then return nil end
 
   local warnings = opened.warnings or {}
+  warnings[#warnings + 1] = failed_start(opened.writes)
   local session_id, window_id, unrecorded
   if opened.tab then
     session_id, window_id = opened.tab.session_id, opened.tab.window_id

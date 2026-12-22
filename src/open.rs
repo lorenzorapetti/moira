@@ -12,6 +12,7 @@ use crate::issue_branch::{self, Asked};
 use crate::links;
 use crate::project;
 use crate::rex;
+use crate::start::{self, Writes};
 use crate::state::{State, Store};
 use crate::wt::{Hooks, Switch, Switched, Wt};
 
@@ -23,6 +24,8 @@ pub struct Request<'a> {
     /// Where a new branch starts, if not at the default branch.
     pub base: Option<&'a str>,
     pub hooks: Hooks,
+    /// Start the Issue if its Worktree is new and the config doesn't say otherwise.
+    pub start: bool,
     /// Ask Rex for the Tab to go to and the Project's session.
     pub ask_rex: bool,
 }
@@ -40,6 +43,8 @@ pub struct Opened {
     pub tab: Option<Tab>,
     /// The Project's session, under the same conditions.
     pub session_id: Option<String>,
+    /// What came of the Start. Its failures aren't in the warnings.
+    pub writes: Writes,
     pub warnings: Vec<String>,
 }
 
@@ -109,9 +114,15 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         let seen = records.issue_key(branch);
         warnings.extend(links::store_opened(&store, &project, branch, key, seen));
     }
+    let writes = match &key {
+        Some(key) if switched.created && request.start && config.starts_on_open(&project) => {
+            start::run(config, &project, key)
+        }
+        _ => Writes::default(),
+    };
     let (tab, session_id) = if request.ask_rex {
         find_tab_and_session(&store, &project, branch).map_err(|error| {
-            for warning in &warnings {
+            for warning in warnings.iter().chain(&writes.failures()) {
                 eprintln!("warning: {warning}");
             }
             let message = format!(
@@ -130,6 +141,7 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         created: switched.created,
         tab,
         session_id,
+        writes,
         warnings,
         project_path: project,
     })

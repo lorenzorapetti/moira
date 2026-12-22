@@ -1,0 +1,9 @@
+{
+  "type": "https://orbit.example.com/problems/validation_failed",
+  "title": "Validation failed",
+  "status": 422,
+  "code": "validation_failed",
+  "detail": "The status does not belong to the project.",
+  "instance": "/api/public/v1",
+  "request_id": "01a00000-0000-7000-8000-000000000900"
+}

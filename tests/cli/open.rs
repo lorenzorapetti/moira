@@ -16,6 +16,7 @@ fn opened(sandbox: &Sandbox, branch: &str, folder: &str, created: bool) -> Value
         "created": created,
         "tab": null,
         "session_id": null,
+        "writes": [],
         "warnings": [],
     })
 }

@@ -134,7 +134,7 @@ fn refresh_source(
     let wanted = read_wanted(config, store, wt, projects)?;
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
-    let mut tracker = tracker::connect(source.account, file.load().facts);
+    let mut tracker = tracker::connect(source.account, file.load().facts, None);
     for wanted in &wanted {
         let began = clock::now();
         let (result, facts) = match &tracker {

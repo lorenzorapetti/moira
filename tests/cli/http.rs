@@ -1,13 +1,13 @@
 //! A local HTTP server with prepared replies, behind the real adapters.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Answers only the requests a test prepared. Any other one fails the test.
 pub struct Server {
@@ -17,8 +17,8 @@ pub struct Server {
 
 #[derive(Default)]
 struct Shared {
-    /// By path, with the query.
-    replies: HashMap<String, Reply>,
+    /// By path, with the query. The last one stays.
+    replies: HashMap<String, VecDeque<Reply>>,
     requests: Vec<Request>,
     unexpected: Vec<String>,
 }
@@ -32,8 +32,11 @@ struct Reply {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    /// With the method in front, unless it is `GET`.
     pub path: String,
     pub authorization: Option<String>,
+    /// Null without one.
+    pub body: Value,
 }
 
 impl Server {
@@ -62,13 +65,17 @@ impl Server {
 
     /// The same with more headers, each ending in a line break.
     pub fn reply_with(&self, path: &str, status: u16, headers: &str, body: &str) {
-        let reply = Reply {
-            status,
-            headers: headers.to_owned(),
-            body: body.to_owned(),
-        };
+        let reply = Reply::new(status, headers, body);
         let mut shared = self.shared.lock().unwrap();
-        shared.replies.insert(path.to_owned(), reply);
+        shared.replies.insert(path.to_owned(), [reply].into());
+    }
+
+    /// Prepares a reply for the next request only, before the ones there are.
+    pub fn reply_once(&self, path: &str, status: u16, headers: &str, body: &str) {
+        let reply = Reply::new(status, headers, body);
+        let mut shared = self.shared.lock().unwrap();
+        let replies = shared.replies.entry(path.to_owned()).or_default();
+        replies.push_front(reply);
     }
 
     /// The requests since the last time this was asked.
@@ -82,6 +89,16 @@ impl Server {
         let mut paths: Vec<String> = requests.map(|request| request.path).collect();
         paths.sort_unstable();
         paths
+    }
+}
+
+impl Reply {
+    fn new(status: u16, headers: &str, body: &str) -> Self {
+        Self {
+            status,
+            headers: headers.to_owned(),
+            body: body.to_owned(),
+        }
     }
 }
 
@@ -99,31 +116,42 @@ impl Drop for Server {
 }
 
 fn answer(mut stream: TcpStream, shared: &Mutex<Shared>) {
-    let mut lines = BufReader::new(stream.try_clone().unwrap())
-        .lines()
-        .map_while(Result::ok);
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut lines = reader.by_ref().lines().map_while(Result::ok);
     let Some(first) = lines.next() else {
         return;
     };
     let headers: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
-    let authorization = headers.iter().find_map(|header| {
-        let (name, value) = header.split_once(": ")?;
-        (name.eq_ignore_ascii_case("authorization")).then(|| value.to_owned())
-    });
-    let path = first
-        .strip_prefix("GET ")
-        .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
-        .unwrap_or(&first)
-        .to_owned();
+    let header = |wanted: &str| {
+        headers.iter().find_map(|header| {
+            let (name, value) = header.split_once(": ")?;
+            name.eq_ignore_ascii_case(wanted).then(|| value.to_owned())
+        })
+    };
+    let authorization = header("authorization");
+    let length = header("content-length").map_or(0, |length| length.parse().unwrap());
+    let mut body = vec![0; length];
+    if reader.read_exact(&mut body).is_err() {
+        return;
+    }
+    let body = serde_json::from_slice(&body).unwrap_or_default();
+    let first = first.strip_suffix(" HTTP/1.1").unwrap_or(&first);
+    let path = first.strip_prefix("GET ").unwrap_or(first).to_owned();
     let reply = {
         let mut shared = shared.lock().unwrap();
-        let reply = shared.replies.get(&path).cloned();
+        let reply = shared.replies.get_mut(&path).and_then(|replies| {
+            if replies.len() > 1 {
+                return replies.pop_front();
+            }
+            replies.front().cloned()
+        });
         if reply.is_none() {
             shared.unexpected.push(path.clone());
         }
         shared.requests.push(Request {
             path,
             authorization,
+            body,
         });
         reply
     };
@@ -146,7 +174,9 @@ fn answer(mut stream: TcpStream, shared: &Mutex<Shared>) {
 
 const WORKSPACE: &str = "/api/public/v1/workspaces/01a00000-0000-7000-8000-000000000001";
 const PROJECT_ID: &str = "01a00000-0000-7000-8000-000000000003";
-const USER_ID: &str = "01a00000-0000-7000-8000-000000000002";
+pub const USER_ID: &str = "01a00000-0000-7000-8000-000000000002";
+/// Somebody else in the workspace.
+pub const COLLEAGUE_ID: &str = "01a00000-0000-7000-8000-000000000005";
 
 /// Orbit's public API with the project `MOIRA`. My Issues there are MOIRA-9
 /// (Todo), MOIRA-6 (In Progress), MOIRA-8 (Done) and MOIRA-5 (Cancelled). Its
@@ -191,17 +221,59 @@ impl Orbit {
         format!("{WORKSPACE}/tasks/{key}")
     }
 
+    /// A request that changes this Issue.
+    pub fn change(key: &str) -> String {
+        format!("PATCH {}", Self::issue(key))
+    }
+
+    /// The ID of the state with this name in the fixtures.
+    pub fn state(name: &str) -> String {
+        let states: Value = serde_json::from_str(&fixture("statuses")).unwrap();
+        let mut states = states["items"].as_array().unwrap().iter();
+        let state = states.find(|state| state["name"] == name).unwrap();
+        state["id"].as_str().unwrap().to_owned()
+    }
+
+    /// MOIRA-9 as Orbit describes it, in this state and with these assignees.
+    pub fn issue_9(state: &str, assignees: &[&str]) -> Value {
+        let mine: Value = serde_json::from_str(&fixture("mine_1")).unwrap();
+        let mut issue = mine["items"][0].clone();
+        issue["status_id"] = json!(Self::state(state));
+        issue["assignee_ids"] = json!(assignees);
+        issue
+    }
+
+    /// MOIRA-9 is in this state and has these assignees. A change puts it In
+    /// Progress and adds me.
+    pub fn has_issue_9_in(&self, state: &str, assignees: &[&str]) {
+        let issue = Self::issue_9(state, assignees).to_string();
+        self.server.reply(&Self::issue("MOIRA-9"), 200, &issue);
+        let mut all = assignees.to_vec();
+        if !all.contains(&USER_ID) {
+            all.push(USER_ID);
+        }
+        let changed = Self::issue_9("In Progress", &all).to_string();
+        self.server.reply(&Self::change("MOIRA-9"), 200, &changed);
+    }
+
+    /// The bodies of the changes to MOIRA-9 since the requests were last taken.
+    pub fn take_changes(&self) -> Vec<Value> {
+        let requests = self.server.take_requests().into_iter();
+        requests
+            .filter(|request| request.path == Self::change("MOIRA-9"))
+            .map(|request| request.body)
+            .collect()
+    }
+
     /// MOIRA-3, which is done and isn't mine, can be read too.
     pub fn has_issue_3(&self) {
         let path = Self::issue("MOIRA-3");
         self.server.reply(&path, 200, &fixture("task_3"));
     }
 
-    /// MOIRA-9, which is mine and in Todo, can be read alone.
+    /// MOIRA-9, which is mine and in Todo, can be read alone and started.
     pub fn has_issue_9(&self) {
-        let mine: Value = serde_json::from_str(&fixture("mine_1")).expect("the fixture is JSON");
-        let path = Self::issue("MOIRA-9");
-        self.server.reply(&path, 200, &mine["items"][0].to_string());
+        self.has_issue_9_in("Todo", &[USER_ID]);
     }
 
     /// Orbit answers this request with one of its errors.

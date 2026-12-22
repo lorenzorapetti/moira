@@ -12,6 +12,7 @@ Commands:
   list     List every Project with its Worktrees and my Issues, as last fetched
   refresh  Fetch my Issues and those of the Worktrees now, and wait for them
   open     Make or find the Worktree of an Issue or a branch
+  start    Move an Issue forward to its start state and assign it to me, without a Worktree
   link     Store which Issue a Worktree is for
   unlink   Clear the stored Issue Link of a Worktree
   tab      Work with the Tabs of a Worktree
@@ -81,7 +82,28 @@ Options:
       --approve-hooks      Run the project's worktrunk hooks, even those nobody approved
       --no-hooks           Skip every worktrunk hook
       --no-tab             Don't open a Tab for the Worktree
-      --no-start           Don't Start the Issue, which moira doesn't do yet
+      --no-start           Don't Start the Issue when its Worktree is new
+      --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+  6  protocol mismatch
+
+$ moira start
+
+Move an Issue forward to its start state and assign it to me, without a Worktree
+
+Usage: moira start [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  The key of the Issue, such as ENG-12 or '#42'
+
+Options:
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help

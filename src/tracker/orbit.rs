@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -11,8 +12,9 @@ use crate::clock::{self, Time};
 use crate::config::{Account, BaseUrl, StateKind, Text};
 use crate::error::{Error, Kind};
 use crate::http::Client;
+use crate::start::{Outcome, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{Issue, Tracker};
+use crate::tracker::{Issue, State, Tracker};
 
 /// How long the facts below are used before Orbit is asked again.
 const FACTS_LAST: Time = 24 * 60 * 60 * 1000;
@@ -29,8 +31,8 @@ struct Facts {
     me: Option<Dated<Me>>,
     /// The project IDs by key, in upper case.
     projects: Option<Dated<BTreeMap<String, String>>>,
-    /// By project ID and then by the state's own ID.
-    states: BTreeMap<String, Dated<BTreeMap<String, State>>>,
+    /// By project ID.
+    states: BTreeMap<String, Dated<Vec<State>>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -43,12 +45,6 @@ struct Dated<T> {
 struct Me {
     workspace_id: String,
     user_id: String,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-struct State {
-    name: String,
-    kind: StateKind,
 }
 
 #[derive(Deserialize)]
@@ -80,15 +76,31 @@ struct Status {
     id: String,
     name: String,
     category: String,
+    position: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Task {
     project_id: String,
     status_id: String,
     title: String,
     identifier: String,
     url: String,
+    assignee_ids: Vec<String>,
+    /// Another one after each change.
+    version: u64,
+}
+
+/// What a Start changes in a task. What is missing stays.
+#[derive(Serialize)]
+struct Change<'a> {
+    /// Orbit refuses the change if the task has another one by now.
+    expected_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_id: Option<&'a str>,
+    /// All of them, since they replace the old ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee_ids: Option<Vec<&'a str>>,
 }
 
 impl<T> Dated<T> {
@@ -105,13 +117,18 @@ impl<T> Dated<T> {
 }
 
 impl Orbit {
-    pub fn new(account: &Account, token: &Token, facts: Option<Value>) -> Self {
+    pub fn new(
+        account: &Account,
+        token: &Token,
+        facts: Option<Value>,
+        until: Option<Instant>,
+    ) -> Self {
         let origin = account.base_url.as_ref().map_or("", BaseUrl::as_str);
         let base_url = format!("{}/api/public/v1", origin.trim_end_matches('/'));
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Self {
-            client: Client::new("Orbit", base_url, token),
+            client: Client::new("Orbit", base_url, token, until),
             facts: Mutex::new(facts.unwrap_or_default()),
         }
     }
@@ -178,12 +195,27 @@ impl Orbit {
         .ok_or_else(|| not_found(&format!("project {key}")))
     }
 
-    /// The state with this ID. An unknown one is a reason to read them early.
+    /// The state with this ID.
     fn state(&self, me: &Me, project: &str, id: &str) -> Result<State, Error> {
+        let with_id = |states: &[State]| states.iter().find(|state| state.id == id).cloned();
+        self.find_state(me, project, with_id)?.ok_or_else(|| {
+            let message = "Orbit has an Issue in a state it doesn't list, try again";
+            Error::new(Kind::Conflict, message)
+        })
+    }
+
+    /// The state `find` chooses among those of a project. If it finds none, that
+    /// is a reason to read them early.
+    fn find_state(
+        &self,
+        me: &Me,
+        project: &str,
+        find: impl Fn(&[State]) -> Option<State>,
+    ) -> Result<Option<State>, Error> {
         self.with_facts(|facts| {
             let known = facts.states.get(project).filter(|known| known.is_fresh());
-            if let Some(state) = known.and_then(|known| known.value.get(id)) {
-                return Ok(state.clone());
+            if let Some(state) = known.and_then(|known| find(&known.value)) {
+                return Ok(Some(state));
             }
             let path = format!(
                 "/workspaces/{}/projects/{project}/statuses",
@@ -191,13 +223,10 @@ impl Orbit {
             );
             let what = format!("project {project}");
             let statuses: Vec<Status> = self.pages(&path, &[("limit", "100")], &what)?;
-            let states: BTreeMap<_, _> = statuses.into_iter().map(Status::into_state).collect();
-            let state = states.get(id).cloned();
+            let states: Vec<State> = statuses.into_iter().map(Status::into_state).collect();
+            let state = find(&states);
             facts.states.insert(project.to_owned(), Dated::new(states));
-            state.ok_or_else(|| {
-                let message = "Orbit has an Issue in a state it doesn't list, try again";
-                Error::new(Kind::Conflict, message)
-            })
+            Ok(state)
         })
     }
 
@@ -264,21 +293,108 @@ impl Orbit {
 
     fn issue(&self, me: &Me, task: Task) -> Result<Issue, Error> {
         let state = self.state(me, &task.project_id, &task.status_id)?;
-        Ok(Issue {
-            key: task.identifier,
-            title: task.title,
-            url: task.url,
+        Ok(task.into_issue(state))
+    }
+
+    fn task(&self, me: &Me, key: &str) -> Result<Task, Error> {
+        self.read(&task_path(me, key), &[], &format!("Issue {key}"))
+    }
+
+    /// Makes the change, and returns the Issue as it is then. An error forgets
+    /// the facts that can be the reason, such as a state that is gone.
+    fn change(&self, me: &Me, key: &str, project: &str, change: &Change) -> Result<Issue, Error> {
+        let changed: Result<Task, Error> = self.client.patch(&task_path(me, key), change);
+        let task = changed.map_err(|error| {
+            let mut facts = self.lock_facts();
+            forget_wrong(&mut facts, &error);
+            if error.kind == Kind::Conflict {
+                facts.states.remove(project);
+            }
+            match error.kind {
+                Kind::NotFound => not_found(&format!("Issue {key}")),
+                _ => error,
+            }
+        })?;
+        self.issue(me, task)
+    }
+
+    /// Reads the Issue and Starts it once. The flag tells whether it has to be
+    /// read again, because it changed in the meantime or Orbit rejected what
+    /// moira remembered.
+    fn try_start(&self, me: &Me, key: &str, rules: &Rules) -> Result<(Started, bool), Error> {
+        let task = self.task(me, key)?;
+        let state = self.state(me, &task.project_id, &task.status_id)?;
+        let is_over = rules.over(&state);
+        let target = match is_over {
+            Some(_) => None,
+            None => self.find_state(me, &task.project_id, |states| rules.target(states))?,
+        };
+        let is_mine = task.assignee_ids.contains(&me.user_id);
+        let mut started = Started {
+            moving: match (is_over, &target) {
+                (Some(over), _) => Outcome::Skipped(over),
+                (None, None) => Outcome::Failed(rules.no_target()),
+                (None, Some(target)) => rules
+                    .reached(&state, target)
+                    .map_or(Outcome::Done, Outcome::Skipped),
+            },
+            assigning: match is_over {
+                Some(over) => Outcome::Skipped(over),
+                None if is_mine => Outcome::Skipped(Skip::AlreadyMine),
+                None => Outcome::Done,
+            },
+            issue: task.clone().into_issue(state),
+        };
+        let mut parts = [&mut started.moving, &mut started.assigning];
+        let [moves, assigns] = parts.each_ref().map(|part| matches!(part, Outcome::Done));
+        if !moves && !assigns {
+            return Ok((started, false));
+        }
+        let assignees = task.assignee_ids.iter().chain([&me.user_id]);
+        let change = Change {
+            expected_version: task.version,
+            status_id: target.as_ref().filter(|_| moves).map(|state| &*state.id),
+            assignee_ids: assigns.then(|| assignees.map(String::as_str).collect()),
+        };
+        match self.change(me, key, &task.project_id, &change) {
+            Ok(issue) => {
+                started.issue = issue;
+                Ok((started, false))
+            }
+            Err(error) => {
+                let again = error.kind == Kind::Conflict;
+                for part in parts
+                    .iter_mut()
+                    .filter(|part| matches!(part, Outcome::Done))
+                {
+                    **part = Outcome::Failed(error.clone());
+                }
+                Ok((started, again))
+            }
+        }
+    }
+}
+
+fn task_path(me: &Me, key: &str) -> String {
+    format!("/workspaces/{}/tasks/{key}", me.workspace_id)
+}
+
+impl Task {
+    fn into_issue(self, state: State) -> Issue {
+        Issue {
+            key: self.identifier,
+            title: self.title,
+            url: self.url,
             state: state.name,
             native_kind: state.kind,
-        })
+        }
     }
 }
 
 impl Tracker for Orbit {
     fn get(&self, key: &str) -> Result<Issue, Error> {
         let me = self.me()?;
-        let path = format!("/workspaces/{}/tasks/{key}", me.workspace_id);
-        let task = self.read(&path, &[], &format!("Issue {key}"))?;
+        let task = self.task(&me, key)?;
         self.issue(&me, task)
     }
 
@@ -290,13 +406,22 @@ impl Tracker for Orbit {
         self.list(scope, false)
     }
 
+    fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {
+        let me = self.me()?;
+        let (started, again) = self.try_start(&me, key, rules)?;
+        if again {
+            return Ok(self.try_start(&me, key, rules)?.0);
+        }
+        Ok(started)
+    }
+
     fn facts(&self) -> Value {
         serde_json::to_value(&*self.lock_facts()).unwrap_or_default()
     }
 }
 
 impl Status {
-    fn into_state(self) -> (String, State) {
+    fn into_state(self) -> State {
         let kind = match self.category.as_str() {
             "started" => StateKind::Started,
             "completed" => StateKind::Done,
@@ -304,8 +429,12 @@ impl Status {
             // `unstarted`, or one a newer Orbit added.
             _ => StateKind::Open,
         };
-        let name = self.name;
-        (self.id, State { name, kind })
+        State {
+            id: self.id,
+            name: self.name,
+            kind,
+            position: self.position,
+        }
     }
 }
 

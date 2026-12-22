@@ -9,6 +9,7 @@ use std::process::Stdio;
 
 use serde_json::{Value, json};
 
+use crate::http::Orbit;
 use crate::sandbox::{Run, Sandbox, lookup};
 
 const APP: &str = "client:app";
@@ -675,4 +676,40 @@ fn a_pane_without_a_folder_and_a_session_elsewhere_are_errors() {
         scenario.run().error(),
         "moira: this session is on another machine, and moira only works with the local Rex"
     );
+}
+
+#[test]
+fn a_failed_start_is_a_warning_and_the_tab_is_made() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9_in("Todo", &[]);
+    orbit.fails(&Orbit::change("MOIRA-9"), 403, "insufficient_scope");
+    let mut scenario = Scenario::new().with_session("session:a");
+    let url = &orbit.server.url;
+    scenario.sandbox.bind_to_orbit("home/moira", url);
+    scenario.args = json!({"target": "MOIRA-9"});
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result["window_id"], "window:new");
+    let reason = "Orbit doesn't let the token do this: The token has no tasks:write.";
+    assert_eq!(
+        outcome.result["warnings"],
+        json!([format!("the Start of the Issue failed: {reason}")])
+    );
+}
+
+#[test]
+fn no_start_opens_an_issue_without_a_start() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let mut scenario = Scenario::new().with_session("session:a");
+    let url = &orbit.server.url;
+    scenario.sandbox.bind_to_orbit("home/moira", url);
+    scenario.args = json!({"target": "MOIRA-9", "no_start": true});
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert!(orbit.take_changes().is_empty());
 }

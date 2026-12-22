@@ -12,13 +12,7 @@ use crate::state::{State, Store};
 /// that Project's path, or None outside a repo.
 pub fn register_current(store: &Store) -> Result<(State, Option<String>), Error> {
     let state = store.read()?;
-    let current = env::current_dir()
-        .map_err(|error| error.to_string())
-        .and_then(|folder| main_worktree(&folder))
-        .unwrap_or_else(|message| {
-            eprintln!("warning: can't tell which Project this folder is in: {message}");
-            None
-        });
+    let current = current();
     let state = match &current {
         Some(path) if !state.projects.contains_key(path) => store.update(|state| {
             state.project_mut(path);
@@ -26,6 +20,17 @@ pub fn register_current(store: &Store) -> Result<(State, Option<String>), Error>
         _ => state,
     };
     Ok((state, current))
+}
+
+/// The path of the repo moira runs in, which doesn't have to be a Project yet.
+fn current() -> Option<String> {
+    env::current_dir()
+        .map_err(|error| error.to_string())
+        .and_then(|folder| main_worktree(&folder))
+        .unwrap_or_else(|message| {
+            eprintln!("warning: can't tell which Project this folder is in: {message}");
+            None
+        })
 }
 
 /// The path of the Project a command is about: the one its `--project` means, or
@@ -60,18 +65,40 @@ fn choose_or(
     fallback: impl FnOnce(&State) -> Result<Option<String>, Error>,
 ) -> Result<(State, String, bool), Error> {
     let (state, current) = register_current(store)?;
-    let path = match (argument, &current) {
-        (Some(argument), _) => find(config, &state, argument)?.to_owned(),
-        (None, Some(current)) => current.clone(),
-        (None, None) => fallback(&state)?.ok_or_else(|| {
+    let path = pick(config, &state, argument, current.as_deref(), fallback)?;
+    let is_current = current.as_ref() == Some(&path);
+    Ok((state, path, is_current))
+}
+
+/// The path `choose_for` returns, without adding a new Project to the state.
+pub fn find_for(
+    config: &Config,
+    state: &State,
+    argument: Option<&str>,
+    target: &str,
+) -> Result<String, Error> {
+    pick(config, state, argument, current().as_deref(), |state| {
+        find_by_key(config, state, target)
+    })
+}
+
+fn pick(
+    config: &Config,
+    state: &State,
+    argument: Option<&str>,
+    current: Option<&str>,
+    fallback: impl FnOnce(&State) -> Result<Option<String>, Error>,
+) -> Result<String, Error> {
+    match (argument, current) {
+        (Some(argument), _) => Ok(find(config, state, argument)?.to_owned()),
+        (None, Some(current)) => Ok(current.to_owned()),
+        (None, None) => fallback(state)?.ok_or_else(|| {
             Error::new(
                 Kind::NotAProject,
                 "this folder isn't in a Project: run moira inside a git repo, or use --project",
             )
-        })?,
-    };
-    let is_current = current.as_ref() == Some(&path);
-    Ok((state, path, is_current))
+        }),
+    }
 }
 
 /// The only Project whose Issues have keys such as this one.

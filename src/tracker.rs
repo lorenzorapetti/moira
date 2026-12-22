@@ -3,12 +3,14 @@
 mod orbit;
 
 use std::thread;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{Account, Config, StateKind, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
+use crate::start::{Rules, Started};
 
 /// How many Issues are read one by one at the same time.
 const AT_ONCE: usize = 8;
@@ -23,6 +25,17 @@ pub struct Issue {
     pub state: String,
     /// The kind the Tracker itself gives that state.
     pub native_kind: StateKind,
+}
+
+/// A state Issues can be in, as the Tracker has it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct State {
+    pub id: String,
+    pub name: String,
+    /// The kind the Tracker itself gives it.
+    pub kind: StateKind,
+    /// Its place in the Tracker's own order.
+    pub position: i64,
 }
 
 /// The intents of moira. Errors have one of the kinds `auth`, `not_found`,
@@ -77,6 +90,10 @@ pub trait Tracker: Send + Sync {
         Ok(None)
     }
 
+    /// Moves an Issue forward and assigns it to me, as far as the rules say. An
+    /// error means neither part could be tried.
+    fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error>;
+
     /// What the adapter wants to remember for the next run, such as my user ID.
     fn facts(&self) -> Value;
 }
@@ -109,13 +126,18 @@ fn is_supported(kind: TrackerKind) -> bool {
     }
 }
 
-/// The adapter for an account, with the facts of the run before.
-pub fn connect(account: &Account, facts: Option<Value>) -> Result<Box<dyn Tracker>, Error> {
+/// The adapter for an account, with the facts of the run before. All it asks
+/// for has to be over by `until`.
+pub fn connect(
+    account: &Account,
+    facts: Option<Value>,
+    until: Option<Instant>,
+) -> Result<Box<dyn Tracker>, Error> {
     let token = account
         .token()
         .map_err(|reason| Error::new(Kind::Auth, reason))?;
     match account.kind {
-        TrackerKind::Orbit => Ok(Box::new(orbit::Orbit::new(account, token, facts))),
+        TrackerKind::Orbit => Ok(Box::new(orbit::Orbit::new(account, token, facts, until))),
         TrackerKind::Linear | TrackerKind::Github => Err(Error::new(
             Kind::Unavailable,
             format!("moira can't read {} yet", account.kind.name()),

@@ -48,29 +48,38 @@ pub struct Linked {
 pub fn link(config: &Config, target: &Target, key: &str) -> Result<Linked, Error> {
     let store = Store::open()?;
     let (project, branch) = find(config, &store, target)?;
-    let usage = |message| Err(Error::new(Kind::Usage, message));
-    let Some(format) = config.key_format(&project) else {
-        return usage(format!(
-            "{} has no Tracker: give its [project] table in config.toml an account and a scope",
-            project::name(config, &project)
-        ));
-    };
-    let Some(key) = format.parse(key) else {
-        return usage(format!(
-            "{key} isn't an Issue key of this Project, such as {}",
-            format.example()
-        ));
-    };
+    let key = parse_key(config, &project, key)?;
     project::check_not_main(&project, &branch)?;
     // Otherwise the next `moira list` would drop the link again.
     if !project::find_branch(&project, &branch)?.here {
-        return usage(format!("there is no branch {branch}"));
+        return Err(Error::new(
+            Kind::Usage,
+            format!("there is no branch {branch}"),
+        ));
     }
     store.update(|state| {
         let worktrees = &mut state.project_mut(&project).worktrees;
         worktrees.entry(branch.clone()).or_default().issue = Some(key.clone());
     })?;
     Ok(linked(config, project, branch, Some(key)))
+}
+
+/// The key an argument means in the Project at this path, in the Tracker's own
+/// spelling.
+pub fn parse_key(config: &Config, project: &str, key: &str) -> Result<String, Error> {
+    let usage = |message| Error::new(Kind::Usage, message);
+    let format = config.key_format(project).ok_or_else(|| {
+        usage(format!(
+            "{} has no Tracker: give its [project] table in config.toml an account and a scope",
+            project::name(config, project)
+        ))
+    })?;
+    format.parse(key).ok_or_else(|| {
+        usage(format!(
+            "{key} isn't an Issue key of this Project, such as {}",
+            format.example()
+        ))
+    })
 }
 
 /// Stores that the Worktree moira just opened is for this Issue, unless its link

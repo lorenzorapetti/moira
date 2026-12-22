@@ -1,0 +1,101 @@
+---
+source: tests/cli/contract.rs
+expression: snapshot
+---
+$ moira start MOIRA-9 --json
+{
+  "key": "MOIRA-9",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "warnings": [],
+  "writes": [
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "moved",
+      "part": "move"
+    },
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "assigned",
+      "part": "assign"
+    }
+  ]
+}
+exit 0
+
+$ moira start MOIRA-3 --json
+{
+  "key": "MOIRA-3",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "warnings": [
+    "MOIRA-3 is already Done, so it stays as it is"
+  ],
+  "writes": [
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "skipped: already done",
+      "part": "move"
+    },
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "skipped: already done",
+      "part": "assign"
+    }
+  ]
+}
+exit 0
+
+$ moira open MOIRA-9 --no-tab --json
+{
+  "branch": "moira-9-write-the-guide",
+  "created": true,
+  "path": "[sandbox]/home/moira.moira-9-write-the-guide",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "session_id": null,
+  "tab": null,
+  "warnings": [],
+  "writes": [
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "moved",
+      "part": "move"
+    },
+    {
+      "error_kind": null,
+      "intent": "start",
+      "outcome": "assigned",
+      "part": "assign"
+    }
+  ]
+}
+exit 0
+
+$ moira start MOIRA-9 --json
+{
+  "key": "MOIRA-9",
+  "project": "moira",
+  "project_path": "[sandbox]/home/moira",
+  "warnings": [],
+  "writes": [
+    {
+      "error_kind": "conflict",
+      "intent": "start",
+      "outcome": "failed: Orbit had a conflict: The task changed since you read it.",
+      "part": "move"
+    },
+    {
+      "error_kind": "conflict",
+      "intent": "start",
+      "outcome": "failed: Orbit had a conflict: The task changed since you read it.",
+      "part": "assign"
+    }
+  ]
+}
+exit 1

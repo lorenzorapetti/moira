@@ -249,6 +249,28 @@ fn the_json_of_refresh_matches_its_snapshot() {
     insta::assert_snapshot!("refresh", snapshot);
 }
 
+/// The same for a Start, also of an Issue that gets a Worktree.
+#[test]
+fn the_json_of_start_matches_its_snapshot() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    orbit.has_issue_9_in("Todo", &[]);
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
+    sandbox.moira_in("home/moira", &["list"]);
+    let mut snapshot = String::new();
+
+    let mut add = |args| add_json(&sandbox, args, &mut snapshot);
+    add(&["start", "MOIRA-9"]);
+    add(&["start", "MOIRA-3"]);
+    add(&["open", "MOIRA-9", "--no-tab"]);
+    orbit.fails(&Orbit::change("MOIRA-9"), 409, "conflict");
+    add(&["start", "MOIRA-9"]);
+
+    insta::assert_snapshot!("start", snapshot);
+}
+
 /// Runs moira with these arguments and `--json`, and adds what it said.
 fn add_json(sandbox: &Sandbox, args: &[&str], snapshot: &mut String) {
     let args = [args, &["--json"]].concat();

@@ -13,5 +13,6 @@ mod records;
 mod refresh;
 mod rex;
 mod sandbox;
+mod start;
 mod state;
 mod version;

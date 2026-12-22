@@ -18,6 +18,7 @@ use crate::list::{self, Details, Issue, Listed, SourceRow, Worktree};
 use crate::open::{self, Request};
 use crate::records::{self, SessionRecorded};
 use crate::refresh;
+use crate::start;
 use crate::wt::{Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -90,9 +91,20 @@ enum Command {
         #[arg(long)]
         no_tab: bool,
 
-        /// Don't Start the Issue, which moira doesn't do yet
-        #[arg(long = "no-start")]
-        _no_start: bool,
+        /// Don't Start the Issue when its Worktree is new
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Move an Issue forward to its start state and assign it to me, without a Worktree
+    #[command(after_help = EXIT_CODES)]
+    Start {
+        /// The key of the Issue, such as ENG-12 or '#42'
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        key: String,
+
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
     },
     /// Store which Issue a Worktree is for
     #[command(after_help = EXIT_CODES)]
@@ -286,7 +298,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             approve_hooks,
             no_hooks,
             no_tab,
-            _no_start: _,
+            no_start,
         } => {
             let request = Request {
                 target,
@@ -297,6 +309,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
                     (_, true) => Hooks::Skip,
                     _ => Hooks::Approved,
                 },
+                start: !no_start,
                 // Without JSON, nothing would come of it.
                 ask_rex: cli.json && !no_tab,
             };
@@ -331,6 +344,9 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             }?;
             print_session(&recorded, cli.json);
             Ok(())
+        }
+        Command::Start { key, project } => {
+            return start(&config, project.as_deref(), key, cli.json);
         }
         Command::Refresh { project } => return refresh(&config, project.as_deref(), cli.json),
         Command::Config { .. } => unreachable!("handled above"),
@@ -485,6 +501,27 @@ fn refresh(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCod
     Ok(code)
 }
 
+/// Exits 1 if a part failed, after saying how each one went.
+fn start(config: &Config, project: Option<&str>, key: &str, json: bool) -> Result<ExitCode, Error> {
+    let report = start::start(config, project, key)?;
+    let failures = report.writes.failures();
+    let code = ExitCode::from(u8::from(!failures.is_empty()));
+    if json {
+        print(&json!(report));
+        return Ok(code);
+    }
+    for success in report.writes.successes() {
+        print(&success);
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for failure in failures {
+        eprintln!("error: {failure}");
+    }
+    Ok(code)
+}
+
 /// The Issue as the end of a Worktree's line.
 fn describe_issue(issue: &Issue) -> String {
     let notes: Vec<&str> = [(issue.guess, "guess"), (issue.shared, "several Worktrees")]
@@ -539,7 +576,11 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
             eprintln!("warning: {warning}");
         }
     };
+    for success in opened.writes.successes() {
+        print(&success);
+    }
     warn(&opened.warnings);
+    warn(&opened.writes.failures());
     if hand_off {
         warn(&open::hand_off(&opened)?);
     }

@@ -334,6 +334,19 @@ impl Config {
         })
     }
 
+    /// The state a Start moves the Issues of this Project to, if it was chosen.
+    pub fn start_state(&self, project: &str) -> Option<&Text> {
+        let own = self.binding(project)?.start_state.as_ref();
+        own.or_else(|| self.tracker(project)?.account.start_state.as_ref())
+    }
+
+    /// Whether making an Issue's Worktree in this Project Starts the Issue.
+    pub fn starts_on_open(&self, project: &str) -> bool {
+        let own = self.binding(project).and_then(|own| own.start_on_open);
+        let account = || self.tracker(project)?.account.start_on_open;
+        own.or_else(account).unwrap_or(true)
+    }
+
     /// The State category of a tracker's state, in the Project at this path.
     /// `native` is the kind the tracker itself gives the state.
     pub fn state_category(&self, project: &str, state: &str, native: StateKind) -> &StateCategory {
@@ -487,7 +500,7 @@ impl Text {
     }
 
     /// Whether it is this name, whatever the case.
-    fn is(&self, name: &str) -> bool {
+    pub fn is(&self, name: &str) -> bool {
         self.0.to_lowercase() == name.to_lowercase()
     }
 }
