@@ -24,16 +24,17 @@ pub enum Trigger<'a> {
     /// that nobody else asks and that can take it.
     Automatic {
         max_age: Time,
+        /// When the process started, if it refreshes again and again. A token rejected
+        /// before that gets one more try.
+        started: Option<Time>,
         /// Only for the refreshes of the daemon.
         daemon: Option<ByDaemon<'a>>,
     },
 }
 
-/// What is different when the daemon refreshes, which it does again and again.
+/// What is different when the daemon refreshes.
 #[derive(Clone, Copy)]
 pub struct ByDaemon<'a> {
-    /// When it started. A token rejected before that gets one more try.
-    pub started: Time,
     /// The sources to leave alone for now, whatever the cache says.
     pub resting: &'a [SourceId],
 }
@@ -79,8 +80,10 @@ impl Trigger<'_> {
         projects: &mut Vec<T>,
         last: impl Fn(&T) -> Option<&'l LastRefresh>,
     ) {
-        if let Self::Automatic { max_age, daemon } = self {
-            let started = daemon.map(|daemon| daemon.started);
+        if let Self::Automatic {
+            max_age, started, ..
+        } = self
+        {
             let now = clock::now();
             projects.retain(|project| standing.is_due(last(project), max_age, started, now));
         }

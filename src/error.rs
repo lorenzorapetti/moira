@@ -36,6 +36,8 @@ pub enum Kind {
     StateTooNew,
     /// The daemon can't use the file that keeps it the only one.
     LockFailed,
+    /// The dashboard lost its terminal.
+    TerminalFailed,
     /// A Tracker or Forge got no token, rejected it, or doesn't let it do this.
     Auth,
     /// The Tracker or Forge doesn't have it, or doesn't show it to this token.

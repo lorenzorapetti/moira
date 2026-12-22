@@ -52,6 +52,35 @@ impl Listing {
 pub struct Worktree {
     pub branch: String,
     pub path: String,
+    /// Nothing is known in a listing cached by an older moira.
+    #[serde(default)]
+    pub git: GitState,
+}
+
+/// How far the work in a Worktree is.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct GitState {
+    /// What isn't committed. None if wt couldn't tell.
+    pub changes: Option<Changes>,
+    /// None if there is nothing to compare with, or wt couldn't tell.
+    pub divergence: Option<Divergence>,
+    /// It has conflicts now, or merging it into the default branch would.
+    pub has_conflicts: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Changes {
+    pub is_any: bool,
+    /// In lines, which are none if only a file's name or mode changed.
+    pub added: u64,
+    pub deleted: u64,
+}
+
+/// In commits, seen from the default branch.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Divergence {
+    pub ahead: u64,
+    pub behind: u64,
 }
 
 /// A detached worktree, which moira doesn't manage.
@@ -68,12 +97,83 @@ struct Item {
     remote: Option<IgnoredAny>,
     /// Missing for a branch without one, which wt lists if its config says so.
     worktree: Option<ItemWorktree>,
+    default_branch: Option<ItemDefaultBranch>,
 }
 
 #[derive(Deserialize)]
 struct ItemWorktree {
     path: String,
     detached: bool,
+    changes: Option<ItemChanges>,
+}
+
+/// In all of these, null is what wt couldn't tell, such as when it took too long.
+#[derive(Deserialize)]
+struct ItemChanges {
+    staged: Option<bool>,
+    modified: Option<bool>,
+    untracked: Option<bool>,
+    renamed: Option<bool>,
+    deleted: Option<bool>,
+    conflicted: Option<bool>,
+    diff: Option<ItemDiff>,
+}
+
+#[derive(Deserialize)]
+struct ItemDiff {
+    added: u64,
+    deleted: u64,
+}
+
+/// How a branch compares with the default branch.
+#[derive(Deserialize)]
+struct ItemDefaultBranch {
+    ahead: Option<u64>,
+    behind: Option<u64>,
+    merge_conflicts: Option<bool>,
+}
+
+impl ItemChanges {
+    fn sum_up(&self) -> Option<Changes> {
+        let flags = [
+            self.staged,
+            self.modified,
+            self.untracked,
+            self.renamed,
+            self.deleted,
+            self.conflicted,
+        ];
+        let is_any = flags.contains(&Some(true));
+        if !is_any && flags.contains(&None) {
+            return None;
+        }
+        let diff = self.diff.as_ref();
+        Some(Changes {
+            is_any,
+            added: diff.map_or(0, |diff| diff.added),
+            deleted: diff.map_or(0, |diff| diff.deleted),
+        })
+    }
+}
+
+impl GitState {
+    fn of(changes: Option<&ItemChanges>, default_branch: Option<&ItemDefaultBranch>) -> Self {
+        let has_conflicts = [
+            changes.and_then(|changes| changes.conflicted),
+            default_branch.and_then(|compared| compared.merge_conflicts),
+        ]
+        .contains(&Some(true));
+        Self {
+            changes: changes.and_then(ItemChanges::sum_up),
+            divergence: default_branch.and_then(|compared| {
+                Some(Divergence {
+                    ahead: compared.ahead?,
+                    behind: compared.behind?,
+                })
+            }),
+            has_conflicts,
+        }
+    }
 }
 
 /// A project hook that nobody approved.
@@ -181,13 +281,18 @@ impl Wt {
             )
         })?;
         let wt = Self { version };
-        if !wt.is_supported() {
-            eprintln!(
-                "warning: wt {} is outside the supported range, {OLDEST} to {NEWEST_TESTED}",
-                wt.version
-            );
+        if let Some(warning) = wt.warning() {
+            eprintln!("warning: {warning}");
         }
         Ok(wt)
+    }
+
+    /// What to say about its version if that is unsupported.
+    pub fn warning(&self) -> Option<String> {
+        let version = &self.version;
+        (!self.is_supported()).then(|| {
+            format!("wt {version} is outside the supported range, {OLDEST} to {NEWEST_TESTED}")
+        })
     }
 
     /// Lists the Project at this path.
@@ -297,7 +402,10 @@ fn parse_items(json: &[u8]) -> Result<Vec<Item>, String> {
 fn parse_list(project: &str, json: &[u8]) -> Result<Listing, String> {
     let mut listing = Listing::default();
     for Item {
-        branch, worktree, ..
+        branch,
+        worktree,
+        default_branch,
+        ..
     } in parse_items(json)?
     {
         let Some(worktree) = worktree else {
@@ -313,7 +421,8 @@ fn parse_list(project: &str, json: &[u8]) -> Result<Listing, String> {
         if path == project {
             listing.branch = branch;
         } else if let Some(branch) = branch {
-            listing.worktrees.push(Worktree { branch, path });
+            let git = GitState::of(worktree.changes.as_ref(), default_branch.as_ref());
+            listing.worktrees.push(Worktree { branch, path, git });
         } else {
             listing.rebasing.extend(held);
             listing.unmanaged.push(Unmanaged { path });

@@ -49,13 +49,18 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     if projects.is_empty() {
         return None;
     }
+    let fetching: Vec<_> = projects
+        .iter()
+        .map(|(path, _)| context.fetching(path))
+        .collect();
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
     let mut github = None;
     let mut has_answered = false;
     let mut errors = Vec::new();
-    for ((path, forge), heads) in projects.into_iter().zip(heads) {
+    // Each Project counts as being fetched until the end of its turn, however it ends.
+    for (((path, forge), heads), _fetching) in projects.into_iter().zip(heads).zip(fetching) {
         let began = clock::now();
         let heads = match heads {
             Some(Ok(heads)) => heads,

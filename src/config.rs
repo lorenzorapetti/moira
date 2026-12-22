@@ -1,8 +1,4 @@
 //! `config.toml`: what the user chose. moira only reads it.
-#![expect(
-    dead_code,
-    reason = "everything is checked here, but the dashboard and the daemon aren't there yet to use it"
-)]
 
 mod files;
 
@@ -13,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
@@ -95,15 +92,17 @@ pub struct Dashboard {
     pub layout: Layout,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
+    /// One line for each Worktree
     #[default]
     Table,
+    /// A list with a pane about the selected Worktree
     Detail,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateCategory {
     pub name: Text,
@@ -773,7 +772,7 @@ mod tests {
     use super::*;
 
     impl Config {
-        fn parse(toml: &str) -> Result<Self, String> {
+        pub fn parse(toml: &str) -> Result<Self, String> {
             let files = Files::read(Path::new("config.toml"), toml);
             let config = files.and_then(|files| Self::of(&files));
             config.map_err(|error| error.message)

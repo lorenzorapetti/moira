@@ -21,7 +21,7 @@ use crate::parallel;
 use crate::project;
 pub use crate::refresh::turn::{ByDaemon, Trigger};
 use crate::refresh::turn::{LeftOut, Turn};
-use crate::state::{self, Store};
+use crate::state::{self, State, Store};
 use crate::tracker::{self, Tracker};
 use crate::worktrees::{self, Worktrees};
 use crate::wt::Wt;
@@ -61,11 +61,51 @@ struct Wanted<'a> {
     keys: Vec<String>,
 }
 
+/// What to refresh, for whom.
+pub struct Job<'a> {
+    pub config: &'a Config,
+    /// The paths of the Projects.
+    pub projects: &'a [&'a str],
+    pub sources: Sources,
+    pub trigger: Trigger<'a>,
+    /// Reads the state again, once a source's turn has come.
+    pub read_state: &'a (dyn Fn() -> Result<State, Error> + Sync),
+    pub on_progress: &'a (dyn Fn(Progress) + Sync),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sources {
+    All,
+    Forges,
+}
+
+/// What a refresh is at, with the path of a Project. Each of its sources says both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress<'a> {
+    /// The Project is among those whose turn it is with a source.
+    Began(&'a str),
+    /// What the source said about it is in the cache, or nothing came of it.
+    Ended(&'a str),
+}
+
+/// Says that a Project is being fetched, until it is dropped.
+struct Fetching<'a> {
+    project: &'a str,
+    on_progress: &'a (dyn Fn(Progress) + Sync),
+}
+
+impl Drop for Fetching<'_> {
+    fn drop(&mut self) {
+        (self.on_progress)(Progress::Ended(self.project));
+    }
+}
+
 /// What the refreshes of all sources share.
 struct Context<'a> {
     trigger: Trigger<'a>,
     config: &'a Config,
-    store: &'a Store,
+    read_state: &'a (dyn Fn() -> Result<State, Error> + Sync),
+    on_progress: &'a (dyn Fn(Progress) + Sync),
     /// Found only once a source is due.
     wt: LazyLock<Result<Wt, Error>>,
     /// The Projects whose `wt` failure was reported already.
@@ -73,6 +113,15 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Says that this Project is being fetched, for as long as the result lives.
+    fn fetching<'s>(&'s self, project: &'s str) -> Fetching<'s> {
+        (self.on_progress)(Progress::Began(project));
+        Fetching {
+            project,
+            on_progress: self.on_progress,
+        }
+    }
+
     /// Lists the Worktrees of the Project at this path, and warns once if `wt`
     /// failed.
     fn worktrees(&self, path: &str) -> Worktrees {
@@ -97,29 +146,45 @@ pub fn refresh(
     trigger: Trigger,
 ) -> Result<Vec<Refreshed>, Error> {
     let store = Store::open()?;
+    let read_state = || project::load_quietly(config, &store);
     let state = match trigger {
         Trigger::Typed { .. } => project::load(config, &store)?,
-        Trigger::Automatic { .. } => project::load_quietly(config, &store)?,
+        Trigger::Automatic { .. } => read_state()?,
     };
-    let paths = project::select(config, &state, project)?;
+    run(&Job {
+        config,
+        projects: &project::select(config, &state, project)?,
+        sources: Sources::All,
+        trigger,
+        read_state: &read_state,
+        on_progress: &|_| {},
+    })
+}
+
+/// The same for whoever shows what it is at.
+pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
+    let config = job.config;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    for (path, tracker) in tracker::of_projects(config, &paths) {
-        sources
-            .entry(tracker.name)
-            .or_default()
-            .push((path, tracker));
+    if job.sources == Sources::All {
+        for (path, tracker) in tracker::of_projects(config, job.projects) {
+            sources
+                .entry(tracker.name)
+                .or_default()
+                .push((path, tracker));
+        }
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
-    for (path, forge) in forge::of_projects(config, &paths) {
+    for (path, forge) in forge::of_projects(config, job.projects) {
         forges.entry(forge.host).or_default().push((path, forge));
     }
     if sources.is_empty() && forges.is_empty() {
         return Ok(Vec::new());
     }
     let context = &Context {
-        trigger,
+        trigger: job.trigger,
         config,
-        store: &store,
+        read_state: job.read_state,
+        on_progress: job.on_progress,
         wt: LazyLock::new(Wt::find),
         warned: Mutex::default(),
     };
@@ -144,7 +209,7 @@ fn read_wanted<'a>(
     context: &Context,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
-    let state = project::load_quietly(context.config, context.store)?;
+    let state = (context.read_state)()?;
     let known: Vec<_> = projects
         .iter()
         .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
@@ -216,6 +281,10 @@ fn refresh_tracker(
     if projects.is_empty() {
         return Ok(None);
     }
+    let mut fetching: BTreeMap<&str, Fetching> = projects
+        .iter()
+        .map(|(path, _)| (*path, context.fetching(path)))
+        .collect();
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
     let wanted = read_wanted(context, &projects)?;
@@ -227,6 +296,8 @@ fn refresh_tracker(
     // Why there is no use in asking for the next Project.
     let mut down: Option<Error> = None;
     for wanted in &wanted {
+        // Until the end of this turn, however it ends.
+        let _fetching = fetching.remove(wanted.path);
         let scope = wanted.tracker.scope;
         let fetched = cached.project(wanted.path, scope);
         if turn.was_done(fetched.map(|fetched| &fetched.last))

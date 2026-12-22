@@ -1,0 +1,159 @@
+//! What the tests of the dashboard show.
+
+use crate::cache::{LastRefresh, SourceId};
+use crate::clock::Time;
+use crate::config::{StateKind, TrackerKind};
+use crate::error::Error;
+use crate::forge::{Checks, Counts, Mergeability, PrState, PullRequest};
+use crate::list::{Details, Issue, PrLookup, Row, SourceRow, Worktree};
+use crate::wt::{Changes, Divergence, GitState};
+
+/// The Orbit account `lab`, which is due for a refresh or not.
+pub fn source(is_due: bool) -> SourceRow {
+    SourceRow {
+        source: SourceId {
+            name: "lab".to_owned(),
+            kind: crate::cache::SourceKind::Tracker(TrackerKind::Orbit),
+        },
+        age: Some(0),
+        never_fetched: Vec::new(),
+        error: None,
+        is_due,
+        low_budget_left: None,
+    }
+}
+
+/// An open PR that waits for nothing.
+pub fn pr() -> PullRequest {
+    PullRequest {
+        number: 51,
+        title: "Fix the login".to_owned(),
+        url: "https://github.com/acme/shop/pull/51".to_owned(),
+        state: PrState::Open,
+        draft: false,
+        base: "main".to_owned(),
+        head_commit: "1111111".to_owned(),
+        reviews: None,
+        mergeability: Mergeability::Mergeable,
+        checks: checks(Counts {
+            passed: 7,
+            ..Counts::default()
+        }),
+    }
+}
+
+pub fn checks(counts: Counts) -> Option<Checks> {
+    counts.sum_up()
+}
+
+pub fn pr_with_running_checks() -> PullRequest {
+    let counts = Counts {
+        passed: 5,
+        pending: 2,
+        ..Counts::default()
+    };
+    PullRequest {
+        checks: checks(counts),
+        ..pr()
+    }
+}
+
+/// The Forge still computes whether it can be merged.
+pub fn pr_being_merged() -> PullRequest {
+    PullRequest {
+        mergeability: Mergeability::Unknown,
+        ..pr()
+    }
+}
+
+pub fn last(at: Time) -> LastRefresh {
+    LastRefresh {
+        at: Some(at),
+        tried: Some(at),
+        error: None,
+    }
+}
+
+pub fn failed(at: Option<Time>, error: Error) -> LastRefresh {
+    LastRefresh {
+        at,
+        tried: at,
+        error: Some(error),
+    }
+}
+
+/// The Project `shop` with one Worktree, whose PR was looked up at this time.
+pub fn project_with_pr(pr: PullRequest, at: Time) -> Row {
+    let mut worktree = worktree("shop", "login");
+    worktree.pr = Some(pr);
+    let mut project = project("shop", vec![worktree]);
+    project.forge = Some(last(at));
+    project
+}
+
+pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
+    Row {
+        name: name.to_owned(),
+        path: format!("/code/{name}"),
+        missing: false,
+        old: false,
+        error: None,
+        session_id: None,
+        branch: Some("main".to_owned()),
+        worktrees,
+        unmanaged: Vec::new(),
+        issues: Vec::new(),
+        tracker: None,
+        forge: None,
+    }
+}
+
+/// A clean Worktree of this Project without an Issue, a PR or a Tab.
+pub fn worktree(project: &str, branch: &str) -> Worktree {
+    Worktree {
+        branch: branch.to_owned(),
+        path: format!("/code/{project}.{branch}"),
+        git: git(0, 0, None),
+        issue: None,
+        pr: None,
+        pr_lookup: PrLookup::Done,
+        tabs: Vec::new(),
+    }
+}
+
+/// The lines are those added and deleted.
+pub fn git(ahead: u64, behind: u64, lines: Option<(u64, u64)>) -> GitState {
+    let (added, deleted) = lines.unwrap_or_default();
+    GitState {
+        changes: Some(Changes {
+            is_any: lines.is_some(),
+            added,
+            deleted,
+        }),
+        divergence: Some(Divergence { ahead, behind }),
+        has_conflicts: false,
+    }
+}
+
+/// An Issue in the State category of its kind.
+pub fn issue(key: &str, title: &str, state: &str, kind: StateKind) -> Issue {
+    let category = match kind {
+        StateKind::Open => "Open",
+        StateKind::Started => "Started",
+        StateKind::Done => "Done",
+        StateKind::Cancelled => "Cancelled",
+    };
+    Issue {
+        key: key.to_owned(),
+        guess: false,
+        shared: false,
+        details: Some(Details {
+            title: title.to_owned(),
+            url: String::new(),
+            state: state.to_owned(),
+            category: category.to_owned(),
+            kind,
+        }),
+        error: None,
+    }
+}

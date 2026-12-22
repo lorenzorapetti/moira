@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it lists Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
+It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -91,7 +91,7 @@ With the home-manager module, leave out the first two lines: Rex finds the plugi
 
 Then run `rex config reload`, also after each upgrade of moira.
 
-`moira` without arguments will open a dashboard, which isn't built yet. This will bind a key that runs it in a new tab:
+This binds a key that runs the [dashboard](#dashboard) in a new tab:
 
 ```lua
 rex.action{
@@ -165,6 +165,32 @@ Each Project has a session where its new Tabs open. The first time it needs one,
 - moira can't tell where one of its panes is, such as one on another machine or one whose program has ended.
 
 moira keeps the session for as long as it exists. `moira session use <id>` changes it.
+
+## Dashboard
+
+`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. For now it only shows them: to open a Worktree, use the [picker](#the-picker) or `moira open`.
+
+To use it for the first time:
+
+1. Add your Projects, as in the first two steps for [the picker](#the-picker).
+2. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
+
+| Key | What it does |
+| --- | --- |
+| `↑` `↓` or `k` `j` | Move the selection |
+| `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
+| `g` | Group by Project or by the category of the Issue's state |
+| `r` | Fetch everything now |
+| `q` | Quit |
+
+`tab` and `v` are for the Issues view and the detail layout, which aren't built yet. The `[keys.dashboard]` and `[keys.common]` tables of the config change the keys, such as `refresh = "ctrl-r"`.
+
+- **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
+- **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
+- **Tabs:** `?` means that Rex can't answer.
+- **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only its own columns have a `⚠`, and a line at the bottom says why.
+
+While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`.
 
 ## Issue Links
 

@@ -3,6 +3,7 @@ mod cli;
 mod clock;
 mod config;
 mod daemon;
+mod dashboard;
 mod error;
 mod forge;
 mod github;

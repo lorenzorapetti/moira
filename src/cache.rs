@@ -195,7 +195,7 @@ pub struct TrackerSource {
 }
 
 /// How the last refresh of one Project went.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct LastRefresh {
     /// When the last one that got an answer began to ask. For a Tracker, only my
     /// Issues count.

@@ -107,13 +107,10 @@ impl Memory {
         self.started = self.started.min(clock::now());
         self.rests.retain(|rest| Instant::now() < rest.until);
         let resting: Vec<_> = self.rests.iter().map(|rest| rest.source.clone()).collect();
-        let daemon = ByDaemon {
-            started: self.started,
-            resting: &resting,
-        };
         let trigger = Trigger::Automatic {
             max_age,
-            daemon: Some(daemon),
+            started: Some(self.started),
+            daemon: Some(ByDaemon { resting: &resting }),
         };
         for refreshed in refresh::refresh(&config, None, trigger)? {
             let source = refreshed.source;

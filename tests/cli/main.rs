@@ -5,6 +5,7 @@ mod config;
 mod contract;
 mod daemon;
 mod daemon_refresh;
+mod dashboard;
 mod forge;
 mod github;
 mod guess;

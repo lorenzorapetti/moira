@@ -1,0 +1,367 @@
+//! When the dashboard reads and refreshes what it shows.
+
+use std::collections::HashMap;
+
+use crate::clock::Time;
+use crate::config;
+use crate::forge::{ChecksState, Mergeability, PrState, PullRequest};
+use crate::list::{Row, SourceRow};
+
+const SECOND: Time = 1000;
+/// How often to run `wt list` and to look for what other processes changed.
+const READ: Time = 5 * SECOND;
+/// How old a PR may get while its checks run or its mergeability is computed.
+const PENDING_MAX_AGE: Time = 15 * SECOND;
+/// How long to ask that often about the same commit.
+const PENDING_FOR: Time = 30 * 60 * SECOND;
+/// How long to leave the sources alone after an automatic refresh. Normally the cache
+/// knows when they are due, but it can be impossible to write.
+const REST: Time = 10 * SECOND;
+
+/// Where to read the Worktrees from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reading {
+    Cached,
+    Live,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    /// Everything, because the user wants it now.
+    Typed,
+    /// What is older than this.
+    Old { max_age: Time },
+    /// The PRs of the Projects at these paths, if they are older than this.
+    Pending {
+        projects: Vec<String>,
+        max_age: Time,
+    },
+}
+
+/// One kind of refresh, of which only one runs at a time.
+#[derive(Default)]
+struct Slot {
+    is_running: bool,
+    ended: Option<Time>,
+}
+
+impl Slot {
+    fn start(&mut self) {
+        self.is_running = true;
+    }
+
+    fn end(&mut self, now: Time) {
+        self.is_running = false;
+        self.ended = Some(now);
+    }
+
+    fn is_free(&self, now: Time) -> bool {
+        !self.is_running && is_over(self.ended, REST, now)
+    }
+}
+
+/// A commit whose PR isn't settled: the Project's path, the branch and the commit.
+type Unsettled = (String, String, String);
+
+pub struct Schedule {
+    max_age: Option<Time>,
+    max_age_unseen: Option<Time>,
+    is_focused: bool,
+    is_reading: bool,
+    /// What to read as soon as possible.
+    wanted: Option<Reading>,
+    /// When the last read began that wasn't only for a refresh.
+    read_at: Option<Time>,
+    typed: Slot,
+    old: Slot,
+    pending: Slot,
+    /// Since when each is known to be unsettled.
+    unsettled: HashMap<Unsettled, Time>,
+}
+
+impl Schedule {
+    /// A terminal that says nothing about its focus counts as focused.
+    pub fn new(refresh: &config::Refresh) -> Self {
+        Self {
+            max_age: refresh.max_age(),
+            max_age_unseen: refresh.max_age_unseen(),
+            is_focused: true,
+            is_reading: false,
+            wanted: Some(Reading::Live),
+            read_at: None,
+            typed: Slot::default(),
+            old: Slot::default(),
+            pending: Slot::default(),
+            unsettled: HashMap::new(),
+        }
+    }
+
+    /// How old something may get, or None if nothing is refreshed automatically.
+    pub fn max_age(&self) -> Option<Time> {
+        if self.is_focused {
+            self.max_age
+        } else {
+            self.max_age_unseen
+        }
+    }
+
+    pub fn set_focused(&mut self, is_focused: bool) {
+        if is_focused && !self.is_focused {
+            self.wanted = Some(Reading::Live);
+        }
+        self.is_focused = is_focused;
+    }
+
+    /// Something changed in the cache.
+    pub fn cache_changed(&mut self) {
+        self.wanted = self.wanted.max(Some(Reading::Cached));
+    }
+
+    /// The user wants everything now. None if that is being done already.
+    pub fn refresh_now(&mut self) -> Option<Refresh> {
+        self.wanted = Some(Reading::Live);
+        if self.typed.is_running {
+            return None;
+        }
+        self.typed.start();
+        Some(Refresh::Typed)
+    }
+
+    /// What to read now, if anything. Say `read` when that is done.
+    pub fn next_read(&mut self, now: Time) -> Option<Reading> {
+        if self.is_reading {
+            return None;
+        }
+        let regular = if self.is_focused {
+            Reading::Live
+        } else {
+            Reading::Cached
+        };
+        let is_due = is_over(self.read_at, READ, now);
+        let reading = self.wanted.take().max(is_due.then_some(regular))?;
+        if reading >= regular {
+            self.read_at = Some(now);
+        }
+        self.is_reading = true;
+        Some(reading)
+    }
+
+    pub fn read_ended(&mut self) {
+        self.is_reading = false;
+    }
+
+    /// What to refresh, now that this is known. Say `refresh_ended` when that is done.
+    pub fn next_refresh(
+        &mut self,
+        projects: &[Row],
+        sources: &[SourceRow],
+        now: Time,
+    ) -> Option<Refresh> {
+        let pending = self.find_pending(projects, now);
+        let max_age = self.max_age()?;
+        if sources.iter().any(|source| source.is_due) && self.old.is_free(now) {
+            self.old.start();
+            return Some(Refresh::Old { max_age });
+        }
+        if pending.is_empty() || !self.is_focused || !self.pending.is_free(now) {
+            return None;
+        }
+        self.pending.start();
+        Some(Refresh::Pending {
+            projects: pending,
+            max_age: PENDING_MAX_AGE,
+        })
+    }
+
+    pub fn refresh_ended(&mut self, refresh: &Refresh, now: Time) {
+        match refresh {
+            Refresh::Typed => &mut self.typed,
+            Refresh::Old { .. } => &mut self.old,
+            Refresh::Pending { .. } => &mut self.pending,
+        }
+        .end(now);
+        self.cache_changed();
+    }
+
+    /// The Projects whose PRs are worth another look already. Also notes which PRs are
+    /// unsettled, and since when.
+    fn find_pending(&mut self, projects: &[Row], now: Time) -> Vec<String> {
+        let mut unsettled = HashMap::new();
+        let mut pending = Vec::new();
+        for project in projects {
+            let mut is_pending = false;
+            for worktree in &project.worktrees {
+                let Some(pr) = worktree.pr.as_ref().filter(|pr| is_unsettled(pr)) else {
+                    continue;
+                };
+                let id = (
+                    project.path.clone(),
+                    worktree.branch.clone(),
+                    pr.head_commit.clone(),
+                );
+                let since = *self.unsettled.get(&id).unwrap_or(&now);
+                is_pending |= !is_over(Some(since), PENDING_FOR, now);
+                unsettled.insert(id, since);
+            }
+            let last = project.forge.as_ref();
+            let tried = last.and_then(|last| last.tried.max(last.at));
+            if is_pending && is_over(tried, PENDING_MAX_AGE, now) {
+                pending.push(project.path.clone());
+            }
+        }
+        self.unsettled = unsettled;
+        pending
+    }
+}
+
+/// Whether the Forge will soon say something else about a PR by itself.
+fn is_unsettled(pr: &PullRequest) -> bool {
+    let checks = pr.checks.as_ref().map(|checks| checks.state);
+    pr.state == PrState::Open
+        && (checks == Some(ChecksState::Pending) || pr.mergeability == Mergeability::Unknown)
+}
+
+/// Whether this much time passed since then. A time in the future comes from a clock
+/// that was wrong.
+fn is_over(since: Option<Time>, time: Time, now: Time) -> bool {
+    let passed = since.and_then(|since| now.checked_sub(since));
+    passed.is_none_or(|passed| passed >= time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dashboard::fixtures;
+
+    const MINUTE: Time = 60 * SECOND;
+    const NOW: Time = 1000 * MINUTE;
+
+    fn schedule() -> Schedule {
+        Schedule::new(&config::Refresh::default())
+    }
+
+    /// Reads at this time, if it is time for that.
+    fn read(schedule: &mut Schedule, now: Time) -> Option<Reading> {
+        let reading = schedule.next_read(now);
+        if reading.is_some() {
+            assert_eq!(schedule.next_read(now + MINUTE), None, "one at a time");
+            schedule.read_ended();
+        }
+        reading
+    }
+
+    #[test]
+    fn wt_runs_every_5_s_but_only_with_the_focus() {
+        let mut schedule = schedule();
+        assert_eq!(read(&mut schedule, NOW), Some(Reading::Live));
+        assert_eq!(read(&mut schedule, NOW + 5 * SECOND - 1), None);
+        assert_eq!(read(&mut schedule, NOW + 5 * SECOND), Some(Reading::Live));
+
+        schedule.set_focused(false);
+        assert_eq!(read(&mut schedule, NOW + 9 * SECOND), None);
+        let later = NOW + 10 * SECOND;
+        assert_eq!(read(&mut schedule, later), Some(Reading::Cached));
+
+        // At once, but only the first time the terminal says so.
+        schedule.set_focused(true);
+        assert_eq!(read(&mut schedule, later + 1), Some(Reading::Live));
+        schedule.set_focused(true);
+        assert_eq!(read(&mut schedule, later + 2), None);
+    }
+
+    #[test]
+    fn a_refresh_shows_at_once_and_does_not_put_off_wt() {
+        let mut schedule = schedule();
+        read(&mut schedule, NOW);
+        schedule.cache_changed();
+        assert_eq!(read(&mut schedule, NOW + 4 * SECOND), Some(Reading::Cached));
+        assert_eq!(read(&mut schedule, NOW + 5 * SECOND), Some(Reading::Live));
+    }
+
+    #[test]
+    fn what_is_old_is_refreshed_at_its_age_for_the_focus() {
+        let mut schedule = schedule();
+        let new = [fixtures::source(false)];
+        let old = [fixtures::source(true)];
+        assert_eq!(schedule.next_refresh(&[], &new, NOW), None);
+        let refresh = schedule.next_refresh(&[], &old, NOW).unwrap();
+        assert_eq!(refresh, Refresh::Old { max_age: MINUTE });
+
+        // One at a time, with a rest.
+        assert_eq!(schedule.next_refresh(&[], &old, NOW + MINUTE), None);
+        schedule.refresh_ended(&refresh, NOW + MINUTE);
+        assert_eq!(schedule.next_refresh(&[], &old, NOW + MINUTE + 1), None);
+
+        schedule.set_focused(false);
+        let max_age = 5 * MINUTE;
+        assert_eq!(
+            schedule.next_refresh(&[], &old, NOW + 2 * MINUTE),
+            Some(Refresh::Old { max_age })
+        );
+    }
+
+    #[test]
+    fn a_pr_that_is_not_settled_is_looked_up_every_15_s_for_30_min() {
+        for pr in [
+            fixtures::pr_with_running_checks(),
+            fixtures::pr_being_merged(),
+        ] {
+            let mut schedule = schedule();
+            let projects = |tried| [fixtures::project_with_pr(pr.clone(), tried)];
+            let pending = Some(Refresh::Pending {
+                projects: vec!["/code/shop".to_owned()],
+                max_age: 15 * SECOND,
+            });
+            let next = |schedule: &mut Schedule, age, now| {
+                let next = schedule.next_refresh(&projects(now - age), &[], now);
+                if let Some(refresh) = &next {
+                    schedule.refresh_ended(refresh, now);
+                }
+                next
+            };
+
+            assert_eq!(next(&mut schedule, 15 * SECOND - 1, NOW), None);
+            assert_eq!(next(&mut schedule, 15 * SECOND, NOW), pending);
+            let end = NOW + 30 * MINUTE;
+            assert_eq!(next(&mut schedule, MINUTE, end - 1), pending);
+            assert_eq!(next(&mut schedule, MINUTE, end + MINUTE), None);
+
+            // Another commit starts over.
+            let mut pushed = pr.clone();
+            pushed.head_commit = "2222222".to_owned();
+            let pushed = [fixtures::project_with_pr(pushed, end)];
+            let later = end + 2 * MINUTE;
+            assert_eq!(schedule.next_refresh(&pushed, &[], later), pending);
+        }
+    }
+
+    #[test]
+    fn a_settled_pr_and_one_nobody_sees_are_not_hurried() {
+        let mut schedule = schedule();
+        let settled = [fixtures::project_with_pr(fixtures::pr(), NOW - MINUTE)];
+        assert_eq!(schedule.next_refresh(&settled, &[], NOW), None);
+
+        let running = fixtures::pr_with_running_checks();
+        let running = [fixtures::project_with_pr(running, NOW - MINUTE)];
+        schedule.set_focused(false);
+        assert_eq!(schedule.next_refresh(&running, &[], NOW), None);
+    }
+
+    #[test]
+    fn without_an_interval_only_the_user_refreshes() {
+        let refresh = config::Refresh {
+            interval: config::Interval(None),
+        };
+        let mut schedule = Schedule::new(&refresh);
+        let running = fixtures::pr_with_running_checks();
+        let running = [fixtures::project_with_pr(running, NOW - MINUTE)];
+        assert_eq!(schedule.next_refresh(&running, &[], NOW), None);
+
+        read(&mut schedule, NOW);
+        assert_eq!(schedule.refresh_now(), Some(Refresh::Typed));
+        assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Live));
+        assert_eq!(schedule.refresh_now(), None);
+        schedule.refresh_ended(&Refresh::Typed, NOW);
+        assert_eq!(schedule.refresh_now(), Some(Refresh::Typed));
+    }
+}

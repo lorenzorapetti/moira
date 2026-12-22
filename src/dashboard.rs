@@ -1,0 +1,267 @@
+//! The dashboard: every Worktree of all Projects in the terminal, kept up to date.
+
+mod app;
+mod desk;
+mod draw;
+#[cfg(test)]
+mod fixtures;
+mod schedule;
+mod screen;
+mod search;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+use std::io::{self, IsTerminal};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::Duration;
+
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+use signal_hook::low_level::emulate_default_handler;
+
+use crate::clock;
+use crate::config::{Config, Layout};
+use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
+use crate::dashboard::desk::Desk;
+use crate::dashboard::schedule::{Reading, Refresh, Schedule};
+use crate::dashboard::screen::Screen;
+use crate::error::{Error, Kind};
+use crate::refresh::Progress;
+use crate::xdg;
+
+/// How often to look whether something is due, and to show how old the rows are.
+const TICK: Duration = Duration::from_secs(1);
+
+/// What the threads tell the one that draws.
+enum Message {
+    Input(Event),
+    /// The terminal can't be read any more.
+    NoInput(io::Error),
+    Signal(i32),
+    Read(Snapshot),
+    FetchBegan(String),
+    FetchEnded(String),
+    /// With what to tell the user if it failed.
+    Refreshed(Refresh, Option<String>),
+    Tabs(OpenTabs),
+}
+
+/// Why the dashboard ends.
+enum End {
+    Quit,
+    Signal(i32),
+}
+
+/// Runs until the user quits.
+pub fn run(config: Config, layout: Option<Layout>) -> Result<(), Error> {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        let message = "the dashboard needs a terminal: `moira list` works without one, and \
+                       `moira --help` shows the other commands";
+        return Err(Error::new(Kind::Usage, message));
+    }
+    let layout = layout.unwrap_or(config.dashboard.layout);
+    let home = xdg::home().and_then(|home| home.into_os_string().into_string().ok());
+    let app = App::new(&config, layout, home, clock::now());
+    let schedule = Schedule::new(&config.refresh);
+    let desk = Arc::new(Desk::new(config)?);
+    let (sender, messages) = mpsc::channel();
+    let mut dashboard = Dashboard {
+        app,
+        schedule,
+        desk,
+        sender,
+        is_asking_rex: false,
+    };
+    // What the last run left, so that there is something to see at once.
+    let snapshot = dashboard
+        .desk
+        .read(Reading::Cached, dashboard.schedule.max_age());
+    dashboard.show(snapshot);
+    let end = dashboard.run(&messages).map_err(|error| {
+        let message = format!("the terminal can't be used any more: {error}");
+        Error::new(Kind::TerminalFailed, message)
+    })?;
+    if let End::Signal(signal) = end {
+        // Ends the way it would have by itself, so that the caller can tell.
+        let _ = emulate_default_handler(signal);
+    }
+    Ok(())
+}
+
+struct Dashboard {
+    app: App,
+    schedule: Schedule,
+    desk: Arc<Desk>,
+    sender: Sender<Message>,
+    is_asking_rex: bool,
+}
+
+impl Dashboard {
+    /// Has the terminal until it returns. The threads that are still at work then end
+    /// with the process.
+    fn run(&mut self, messages: &Receiver<Message>) -> io::Result<End> {
+        let signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
+        let mut screen = Screen::open()?;
+        self.listen(signals);
+        loop {
+            let now = clock::now();
+            if let Some(reading) = self.schedule.next_read(now) {
+                self.read(reading);
+            }
+            screen.draw(|frame| draw::draw(frame, &mut self.app, now))?;
+            let timeout = if self.app.fetching() > 0 {
+                Duration::from_millis(draw::SPINNER_STEP)
+            } else {
+                TICK
+            };
+            let first = match messages.recv_timeout(timeout) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => unreachable!("it has a sender itself"),
+            };
+            for message in [first].into_iter().chain(messages.try_iter()) {
+                if let Some(end) = self.handle(message)? {
+                    return Ok(end);
+                }
+            }
+        }
+    }
+
+    /// Passes on the user's input and the signals.
+    fn listen(&self, mut signals: Signals) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            loop {
+                let message = event::read().map_or_else(Message::NoInput, Message::Input);
+                let is_over = matches!(message, Message::NoInput(_));
+                if sender.send(message).is_err() || is_over {
+                    return;
+                }
+            }
+        });
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            for signal in signals.forever() {
+                if sender.send(Message::Signal(signal)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn handle(&mut self, message: Message) -> io::Result<Option<End>> {
+        match message {
+            Message::Input(event) => return Ok(self.handle_input(event)),
+            Message::NoInput(error) => return Err(error),
+            Message::Signal(signal) => return Ok(Some(End::Signal(signal))),
+            Message::Read(snapshot) => {
+                self.schedule.read_ended();
+                self.show(snapshot);
+            }
+            Message::FetchBegan(project) => self.app.fetch_began(project),
+            Message::FetchEnded(project) => {
+                self.app.fetch_ended(&project);
+                self.schedule.cache_changed();
+            }
+            Message::Refreshed(refresh, failure) => {
+                let now = clock::now();
+                self.schedule.refresh_ended(&refresh, now);
+                // Of the others, the rows and notes say enough.
+                if refresh == Refresh::Typed
+                    && let Some(failure) = failure
+                {
+                    self.app.say(failure, now);
+                }
+            }
+            Message::Tabs(tabs) => {
+                self.is_asking_rex = false;
+                self.app.tabs = tabs;
+            }
+        }
+        Ok(None)
+    }
+
+    fn handle_input(&mut self, event: Event) -> Option<End> {
+        match event {
+            Event::FocusGained => self.schedule.set_focused(true),
+            Event::FocusLost => self.schedule.set_focused(false),
+            Event::Paste(text) => self.app.paste(&text),
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                // Whatever the terminal says, the user is here.
+                self.schedule.set_focused(true);
+                match self.app.press(&key, clock::now()) {
+                    Some(Effect::Quit) => return Some(End::Quit),
+                    Some(Effect::Refresh) => {
+                        if let Some(refresh) = self.schedule.refresh_now() {
+                            self.refresh(refresh);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Event::Key(_) | Event::Mouse(_) | Event::Resize(..) => {}
+        }
+        None
+    }
+
+    fn show(&mut self, snapshot: Snapshot) {
+        let Snapshot {
+            projects, sources, ..
+        } = &snapshot;
+        let refresh = self.schedule.next_refresh(projects, sources, clock::now());
+        self.app.show(snapshot);
+        if let Some(refresh) = refresh {
+            self.refresh(refresh);
+        }
+    }
+
+    fn read(&mut self, reading: Reading) {
+        let max_age = self.schedule.max_age();
+        self.work(move |desk, sender| {
+            let snapshot = desk.read(reading, max_age);
+            let _ = sender.send(Message::Read(snapshot));
+        });
+        if reading == Reading::Live {
+            self.ask_rex();
+        }
+    }
+
+    fn refresh(&self, refresh: Refresh) {
+        self.work(move |desk, sender| {
+            let failure = desk.refresh(&refresh, &|progress| {
+                let _ = sender.send(match progress {
+                    Progress::Began(project) => Message::FetchBegan(project.to_owned()),
+                    Progress::Ended(project) => Message::FetchEnded(project.to_owned()),
+                });
+            });
+            let _ = sender.send(Message::Refreshed(refresh, failure));
+        });
+    }
+
+    /// Asks which of the Tabs shown are open. Without any there is nothing to ask.
+    fn ask_rex(&mut self) {
+        let projects = self.app.snapshot.projects.iter();
+        let worktrees = projects.flat_map(|project| &project.worktrees);
+        let windows = worktrees.flat_map(|worktree| worktree.tabs.iter().cloned());
+        let windows: Vec<String> = windows.collect();
+        if windows.is_empty() {
+            self.app.tabs = OpenTabs::Known(HashSet::new());
+        } else if !self.is_asking_rex {
+            self.is_asking_rex = true;
+            self.work(move |_, sender| {
+                let _ = sender.send(Message::Tabs(desk::find_open(&windows)));
+            });
+        }
+    }
+
+    /// Does something slow in a thread of its own. When its messages can't be sent any
+    /// more, the dashboard is over.
+    fn work(&self, work: impl FnOnce(&Desk, &Sender<Message>) + Send + 'static) {
+        let (desk, sender) = (Arc::clone(&self.desk), self.sender.clone());
+        thread::spawn(move || work(&desk, &sender));
+    }
+}

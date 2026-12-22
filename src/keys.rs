@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
 
 use crate::config::{Place, Problem};
@@ -85,7 +86,7 @@ const NAMED_KEYS: [&str; 27] = [
 ];
 
 /// The user's own keys, by screen and action.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Keys(BTreeMap<String, BTreeMap<String, Key>>);
 
 /// A key such as `s`, `S`, `enter` or `ctrl-r`, in one spelling only.
@@ -169,6 +170,56 @@ fn actions(screen: &str) -> impl Iterator<Item = (&'static str, &'static [&'stat
         .into_iter()
         .filter(move |(name, _)| *name == COMMON || *name == screen)
         .flat_map(|(_, actions)| actions.iter().copied())
+}
+
+impl Key {
+    /// The key someone pressed. None for one that can't be in the config.
+    pub fn pressed(event: &KeyEvent) -> Option<Self> {
+        let mut modifiers = event.modifiers;
+        let name = match event.code {
+            KeyCode::Char(' ') => "space".to_owned(),
+            KeyCode::Char(character) => {
+                // The character says it already.
+                modifiers.remove(KeyModifiers::SHIFT);
+                character.to_string()
+            }
+            KeyCode::BackTab => {
+                modifiers.insert(KeyModifiers::SHIFT);
+                "tab".to_owned()
+            }
+            KeyCode::Enter => "enter".to_owned(),
+            KeyCode::Esc => "esc".to_owned(),
+            KeyCode::Tab => "tab".to_owned(),
+            KeyCode::Backspace => "backspace".to_owned(),
+            KeyCode::Delete => "delete".to_owned(),
+            KeyCode::Insert => "insert".to_owned(),
+            KeyCode::Home => "home".to_owned(),
+            KeyCode::End => "end".to_owned(),
+            KeyCode::PageUp => "pageup".to_owned(),
+            KeyCode::PageDown => "pagedown".to_owned(),
+            KeyCode::Up => "up".to_owned(),
+            KeyCode::Down => "down".to_owned(),
+            KeyCode::Left => "left".to_owned(),
+            KeyCode::Right => "right".to_owned(),
+            KeyCode::F(number) => format!("f{number}"),
+            _ => return None,
+        };
+        let prefixes = [
+            (KeyModifiers::CONTROL, "ctrl-"),
+            (KeyModifiers::ALT, "alt-"),
+            (KeyModifiers::SHIFT, "shift-"),
+        ];
+        let prefixes = prefixes
+            .into_iter()
+            .filter(|(modifier, _)| modifiers.contains(*modifier))
+            .map(|(_, prefix)| prefix);
+        let text: String = prefixes.chain([name.as_str()]).collect();
+        Self::try_from(text).ok()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl TryFrom<String> for Key {
@@ -259,6 +310,29 @@ mod tests {
         for text in ["", " ", "ctrl-", "shift-1", "Enter", "qq", "\n"] {
             Key::try_from(text.to_owned()).unwrap_err();
         }
+    }
+
+    #[test]
+    fn a_pressed_key_is_spelled_as_in_the_config() {
+        for (code, modifiers, key) in [
+            (KeyCode::Char('s'), KeyModifiers::NONE, "s"),
+            (KeyCode::Char('S'), KeyModifiers::SHIFT, "S"),
+            (KeyCode::Char('?'), KeyModifiers::SHIFT, "?"),
+            (KeyCode::Char(' '), KeyModifiers::NONE, "space"),
+            (KeyCode::Char('r'), KeyModifiers::CONTROL, "ctrl-r"),
+            (
+                KeyCode::Enter,
+                KeyModifiers::ALT | KeyModifiers::CONTROL,
+                "ctrl-alt-enter",
+            ),
+            (KeyCode::BackTab, KeyModifiers::SHIFT, "shift-tab"),
+            (KeyCode::F(5), KeyModifiers::NONE, "f5"),
+        ] {
+            let pressed = Key::pressed(&KeyEvent::new(code, modifiers));
+            assert_eq!(pressed, Some(Key(key.to_owned())));
+        }
+        let unknown = KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE);
+        assert_eq!(Key::pressed(&unknown), None);
     }
 
     #[test]

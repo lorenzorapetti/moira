@@ -12,8 +12,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::clock;
-use crate::config::Config;
+use crate::config::{Config, Layout};
 use crate::daemon::{self, AlreadyRunning};
+use crate::dashboard;
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::guess::{self, Guesses, Match, Named, Origin, Unmatched};
@@ -24,7 +25,7 @@ use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
 use crate::session_link;
 use crate::start;
-use crate::wt::{self, Hooks, Wt};
+use crate::wt::{Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
 const PROTOCOL: u32 = 1;
@@ -52,8 +53,9 @@ Exit codes:
 #[derive(Parser)]
 #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
 struct Cli {
+    /// Without one, it is the dashboard
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 
     /// Print JSON on stdout, errors included
     #[arg(long, global = true)]
@@ -67,6 +69,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show every Worktree with its changes, PR, checks, Issue and Tabs, and keep that up to date
+    #[command(after_help = EXIT_CODES)]
+    Dashboard {
+        /// How it looks at first, instead of what the config says
+        #[arg(long)]
+        layout: Option<Layout>,
+    },
     /// List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
     #[command(after_help = EXIT_CODES)]
     List {
@@ -325,18 +334,23 @@ fn asked_protocol() -> Option<u32> {
 }
 
 fn execute(cli: &Cli) -> Result<ExitCode, Error> {
+    let command = match &cli.command {
+        Some(Command::Dashboard { layout }) => return run_dashboard(*layout, cli.json),
+        None => return run_dashboard(None, cli.json),
+        Some(command) => command,
+    };
     // Without the user's own config, which can be broken or missing.
-    if let Command::Config { command } = &cli.command {
+    if let Command::Config { command } = command {
         let ConfigCommand::Check { file } = command;
         check_config(file, cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
     // A config from a newer moira must not hide that the state is too new.
-    if let Command::Daemon = &cli.command {
+    if let Command::Daemon = command {
         return Ok(run_daemon(cli.json));
     }
     let config = Config::load()?;
-    match &cli.command {
+    match command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
         Command::Open {
             target,
@@ -395,9 +409,20 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Refresh { project, if_old } => {
             return refresh(&config, project.as_deref(), *if_old, cli.json);
         }
-        Command::Daemon | Command::Config { .. } => unreachable!("handled above"),
+        Command::Dashboard { .. } | Command::Daemon | Command::Config { .. } => {
+            unreachable!("handled above")
+        }
         Command::Version => version(cli.json),
     }?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_dashboard(layout: Option<Layout>, json: bool) -> Result<ExitCode, Error> {
+    if json {
+        let message = "the dashboard has no JSON: use `moira list --json`";
+        return Err(Error::new(Kind::Usage, message));
+    }
+    dashboard::run(Config::load()?, layout)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -489,7 +514,7 @@ fn print_listed(listed: &Listed) {
         let old = if project.old { "  old" } else { "" };
         print(&format_args!("{}{old}", line.join("  ")));
         for row in &project.worktrees {
-            let wt::Worktree { branch, path } = &row.worktree;
+            let list::Worktree { branch, path, .. } = row;
             let issue = row.issue.as_ref().map(describe_issue).unwrap_or_default();
             let pr = describe_pr(row.pr.as_ref(), &row.pr_lookup);
             print(&format_args!("  {branch}  {path}{issue}{pr}{old}"));
@@ -520,15 +545,14 @@ fn print_listed(listed: &Listed) {
     for folder in folders {
         print(&format_args!("(no Project)  {}", folder.path));
     }
-    for SourceRow {
-        source,
-        age,
-        never_fetched,
-        error,
-        is_due,
-        low_budget_left,
-    } in sources
-    {
+    for row in sources {
+        let SourceRow {
+            source,
+            age,
+            never_fetched,
+            is_due,
+            ..
+        } = row;
         match age {
             Some(age) => {
                 let age = describe_age(*age);
@@ -544,15 +568,8 @@ fn print_listed(listed: &Listed) {
             )),
             None => print(&format_args!("{source}  never fetched, use moira refresh")),
         }
-        if let Some(seconds) = low_budget_left {
-            let minutes = seconds.div_ceil(60);
-            eprintln!(
-                "warning: {source}: little is left of its hourly budget, so for {minutes} min \
-                 only moira refresh fetches from it"
-            );
-        }
-        if let Some(error) = error {
-            eprintln!("warning: {source}: {}", error.message);
+        for warning in row.warnings() {
+            eprintln!("warning: {source}: {warning}");
         }
     }
 }
@@ -576,6 +593,7 @@ fn refresh(
         let max_age = config.refresh.max_age();
         max_age.map(|max_age| Trigger::Automatic {
             max_age,
+            started: None,
             daemon: None,
         })
     } else {

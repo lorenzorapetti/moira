@@ -19,6 +19,18 @@ pub struct Worktrees {
     pub failure: Option<Error>,
 }
 
+/// The same only from the cache, which doesn't have to be old: whoever listed them last
+/// saved them there.
+pub fn read_cached(path: &str) -> Worktrees {
+    let missing = !project::exists(Path::new(path));
+    let listing = (!missing).then(|| cache::load_listing(path)).flatten();
+    Worktrees {
+        listing: listing.unwrap_or_default(),
+        missing,
+        ..Worktrees::default()
+    }
+}
+
 /// Lists the Worktrees of the Project at this path, which can be missing.
 pub fn read(wt: &Result<Wt, Error>, path: &str) -> Worktrees {
     if !project::exists(Path::new(path)) {
