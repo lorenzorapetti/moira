@@ -41,6 +41,18 @@ pub struct Refreshed {
     pub lacks_token: bool,
 }
 
+impl Refreshed {
+    /// The daemon left this source out, for this reason.
+    fn without_token(source: SourceId, error: Error) -> Self {
+        Self {
+            source,
+            error: Some(error),
+            warnings: Vec::new(),
+            lacks_token: true,
+        }
+    }
+}
+
 /// What to fetch for one Project.
 struct Wanted<'a> {
     path: &'a str,
@@ -188,12 +200,7 @@ fn refresh_tracker(
     let token = || source.account.token();
     match context.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return Ok(None),
-        Some(LeftOut::NoToken(error)) => {
-            return Ok(Some(Refreshed {
-                lacks_token: true,
-                ..report(Some(error), Vec::new())
-            }));
-        }
+        Some(LeftOut::NoToken(error)) => return Ok(Some(Refreshed::without_token(id, error))),
         None => {}
     }
     let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {

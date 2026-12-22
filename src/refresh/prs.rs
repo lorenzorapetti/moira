@@ -37,12 +37,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     let token = || source.access.token(source.host);
     match context.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return None,
-        Some(LeftOut::NoToken(error)) => {
-            return Some(Refreshed {
-                lacks_token: true,
-                ..report(Some(error))
-            });
-        }
+        Some(LeftOut::NoToken(error)) => return Some(Refreshed::without_token(id, error)),
         None => {}
     }
     let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
