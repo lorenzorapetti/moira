@@ -41,6 +41,13 @@ pub struct Project {
 }
 
 impl State {
+    /// Whether a window is recorded as a Tab of any Worktree.
+    pub fn has_tab(&self, window: &str) -> bool {
+        let projects = self.projects.values();
+        let mut worktrees = projects.flat_map(|project| project.worktrees.values());
+        worktrees.any(|records| records.tabs.iter().any(|tab| tab == window))
+    }
+
     /// The Project at this path, added if it is new.
     pub fn project_mut(&mut self, path: &str) -> &mut Project {
         self.projects.entry(path.to_owned()).or_default()

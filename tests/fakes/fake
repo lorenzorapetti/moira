@@ -4,6 +4,11 @@
 # exactly that call. Any other call fails, and so does the test.
 fakes=${0%/bin/*}
 call="${0##*/} $*"
+# One line for each call, also with a script as an argument.
+case $call in
+  *'
+'*) call=$(printf '%s' "$call" | tr '\n' ' ') call=${call% } ;;
+esac
 printf '%s\n' "$call" >>"$fakes/calls"
 for reply in "$fakes"/replies/*; do
   if [ "$(cat "$reply/call" 2>/dev/null)" = "$call" ]; then

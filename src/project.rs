@@ -144,6 +144,24 @@ pub fn main_worktree(folder: &Path) -> Result<Option<String>, String> {
     Ok(Some(path.strip_suffix('\n').unwrap_or(&path).to_owned()))
 }
 
+/// The Worktree `folder` is in: the path of its Project, which moira doesn't have
+/// to know, and its branch. None in a main worktree, a detached one, or no repo.
+pub fn worktree_at(folder: &Path) -> Result<Option<(String, String)>, String> {
+    let Some(project) = main_worktree(folder)? else {
+        return Ok(None);
+    };
+    // It fails in the repo's own folder, such as `.git`, which is no worktree.
+    let Ok(root) = git(folder, &["rev-parse", "--show-toplevel"]) else {
+        return Ok(None);
+    };
+    if root.strip_suffix('\n').unwrap_or(&root) == project {
+        return Ok(None);
+    }
+    let branch = git(folder, &["branch", "--show-current"])?;
+    let branch = branch.trim_end();
+    Ok((!branch.is_empty()).then(|| (project, branch.to_owned())))
+}
+
 /// Whether the main worktree at `path` is still there. A folder left without
 /// its repo doesn't count: git would find a repo around it.
 pub fn exists(path: &Path) -> bool {

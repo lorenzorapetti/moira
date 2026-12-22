@@ -6,10 +6,12 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{Error, Kind};
@@ -19,6 +21,12 @@ use crate::xdg;
 /// For both calls of `systemctl` together.
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
 const REX_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a new event stream gets to show its first event, and how often moira
+/// causes one until then.
+const LIVE_TRIES: u32 = 25;
+const LIVE_RETRY: Duration = Duration::from_millis(200);
+/// Reads the folders of tabs.
+const TABS_SCRIPT: &str = include_str!("rex/tabs.lua");
 /// How `rex` exits when no server runs and it may not start one.
 const NO_SERVER: i32 = 4;
 
@@ -100,41 +108,151 @@ pub fn run_action(name: &str, args: &Value) -> Result<Vec<u8>, Unavailable> {
     run(&["do", name, "--json", "--args", &args.to_string()], None)
 }
 
-/// Hands over every event of every session, as long as Rex runs, and returns why
-/// that is over. It goes on after a line it can't read. What `rex` says on stderr
-/// goes to moira's own.
-pub fn follow(on_event: impl FnMut(Value)) -> Unavailable {
-    let mut command = match command(&["events", "--all", "--json"]) {
-        Ok(command) => command,
-        Err(unavailable) => return unavailable,
-    };
-    match stream(&mut command, on_event) {
-        Err(error) => failed("rex", &error.to_string()),
-        Ok(status) => status
-            .and_then(|status| rex_failure(status, b""))
-            .unwrap_or_else(|| Unavailable::CantTell("its event stream ended".to_owned())),
+/// A tab of Rex, which doesn't have to be a Tab.
+#[derive(Deserialize)]
+pub struct Window {
+    #[serde(rename = "window_id")]
+    pub id: String,
+    pub session_id: String,
+    /// Where the programs of its panes are, in the order of the layout. A pane
+    /// without a running program has none, and neither has one on another machine.
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
+}
+
+/// Reads every tab of Rex, or only what was just created and is still there.
+pub fn windows(only: Option<&Created>) -> Result<Vec<Window>, Unavailable> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        tabs: Vec<Window>,
+    }
+    let args = only
+        .map_or_else(|| json!({}), |created| json!(created))
+        .to_string();
+    let stdout = call(&["do", "--json", "--args", &args, "--eval", TABS_SCRIPT])?;
+    let answer: Answer = serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its tabs: {error}")))?;
+    Ok(answer.tabs)
+}
+
+/// A new tab, or a new session with all its tabs.
+#[derive(Serialize)]
+pub struct Created {
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_id: Option<String>,
+}
+
+impl Created {
+    /// What a line of `rex events` says was created. A new session has its first
+    /// tabs already, without an event for them.
+    fn read(line: &[u8]) -> Option<Self> {
+        let event: Value = serde_json::from_slice(line).ok()?;
+        let text = |pointer| event.pointer(pointer).and_then(Value::as_str);
+        let (session_id, window_id) = match (text("/type")?, text("/payload/event/type")) {
+            ("session_created", _) => (text("/payload/session/session_id")?, None),
+            ("session_event", Some("window_created")) => (
+                text("/payload/session_id")?,
+                Some(text("/payload/event/payload/window_id")?.to_owned()),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            session_id: session_id.to_owned(),
+            window_id,
+        })
     }
 }
 
-/// Runs a program to the end of its stdout and hands over each line that is JSON.
-/// Returns None if it had to be killed after that.
-fn stream(
-    command: &mut Command,
-    mut on_event: impl FnMut(Value),
-) -> io::Result<Option<ExitStatus>> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
-    let mut line = Vec::new();
-    while stdout.read_until(b'\n', &mut line)? > 0 {
-        if let Ok(event) = serde_json::from_slice(&line) {
-            on_event(event);
-        }
-        line.clear();
+/// The events of every session, as long as Rex runs. What `rex` says on stderr
+/// goes to moira's own.
+pub struct Events {
+    rex: Child,
+    /// One for each line, also for those moira can't read or has no use for.
+    lines: Receiver<io::Result<Option<Created>>>,
+}
+
+impl Events {
+    /// Returns once events arrive, so that everything created from then on has one.
+    pub fn open() -> Result<Self, Unavailable> {
+        let mut rex = command(&["events", "--all", "--json"])?
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| failed("rex", &error.to_string()))?;
+        let stdout = BufReader::new(rex.stdout.take().expect("stdout is piped"));
+        let (sender, lines) = mpsc::channel();
+        // Always reading, because Rex could drop a client that is slow.
+        thread::spawn(move || {
+            for line in stdout.split(b'\n') {
+                let is_over = line.is_err();
+                let line = line.map(|line| Created::read(&line));
+                if sender.send(line).is_err() || is_over {
+                    break;
+                }
+            }
+        });
+        let mut events = Self { rex, lines };
+        events.wait_until_live()?;
+        Ok(events)
     }
-    end_within(REX_TIMEOUT, &mut child)
+
+    /// Rex doesn't say when the stream starts. But any other client is an event, so
+    /// moira is one until the first event is there.
+    fn wait_until_live(&mut self) -> Result<(), Unavailable> {
+        for _ in 0..LIVE_TRIES {
+            // If this fails, the stream ends too and says why.
+            let _ = find(&[]);
+            match self.lines.recv_timeout(LIVE_RETRY) {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(error)) => return Err(failed("rex", &error.to_string())),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.end()),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        Err(Unavailable::CantTell("it sends no events".to_owned()))
+    }
+
+    /// Waits for the next thing created, or returns None at the timeout if there is
+    /// one. The error is why the stream is over.
+    pub fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Created>, Unavailable> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            let line = match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    self.lines.recv_timeout(left)
+                }
+                None => self.lines.recv().map_err(RecvTimeoutError::from),
+            };
+            match line {
+                Ok(Ok(None)) => {}
+                Ok(Ok(created)) => return Ok(created),
+                Ok(Err(error)) => return Err(failed("rex", &error.to_string())),
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.end()),
+            }
+        }
+    }
+
+    /// Why the stream ended.
+    fn end(&mut self) -> Unavailable {
+        match end_within(REX_TIMEOUT, &mut self.rex) {
+            Err(error) => failed("rex", &error.to_string()),
+            Ok(status) => status
+                .and_then(|status| rex_failure(status, b""))
+                .unwrap_or_else(|| Unavailable::CantTell("its event stream ended".to_owned())),
+        }
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        // It can have ended already.
+        let _ = self.rex.kill();
+        let _ = self.rex.wait();
+    }
 }
 
 /// Runs a `rex` command that answers at once.

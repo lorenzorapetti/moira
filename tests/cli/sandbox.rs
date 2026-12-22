@@ -163,12 +163,31 @@ impl Sandbox {
         self.reply(&lookup(&ids), &format!("echo '{reply}'"));
     }
 
+    /// Rex answers what tabs it has: each has an ID, a session, and the folders of
+    /// its panes. `only` is what moira asks about, or `{}` for all.
+    pub fn rex_windows(&self, only: &Value, windows: &[(&str, &str, &[&str])]) {
+        let tabs: Vec<Value> = windows
+            .iter()
+            .map(|(id, session, folders)| {
+                let folders: Vec<String> = folders.iter().map(|folder| self.path(folder)).collect();
+                json!({"window_id": id, "session_id": session, "folders": folders})
+            })
+            .collect();
+        let reply = json!({ "tabs": tabs });
+        self.reply(&read_windows(only), &format!("echo '{reply}'"));
+    }
+
     /// Rex runs, and `rex events` plays back what is sent to the returned stream.
     pub fn rex_events(&self) -> EventStream {
         self.rex_service("active");
         let events = self.dir("fakes/events");
         let open = self.dir("fakes/events-open");
-        let file = File::create(&events).expect("create the events");
+        let mut file = File::create(&events).expect("create the events");
+        // Any call of `rex` is an event, also the one that waits for the first.
+        self.reply(STATUS, "echo '{}'");
+        file.write_all(b"{\"type\":\"client_joined\",\"payload\":{}}\n")
+            .expect("send the first event");
+        self.rex_windows(&json!({}), &[]);
         File::create(&open).expect("open the event stream");
         // It looks whether the stream is open before it reads, so that it never
         // misses the last events. Without the sandbox it ends too.
@@ -532,6 +551,17 @@ impl Drop for EventStream {
 
 /// How the daemon listens to Rex.
 pub const EVENTS: &str = "rex --autostart=false events --all --json";
+
+/// How moira checks that Rex answers.
+pub const STATUS: &str = "rex --autostart=false api call server.status";
+
+/// How the daemon reads the tabs of Rex, or only these.
+pub fn read_windows(only: &Value) -> String {
+    let script = include_str!("../../src/rex/tabs.lua").replace('\n', " ");
+    let call = format!("rex --autostart=false do --json --args {only} --eval {script}");
+    // As the fake logs it.
+    call.trim_end().to_owned()
+}
 
 /// How moira asks for the systemd sockets.
 pub const LIST_SOCKETS: &str = "systemctl --user list-sockets --all --output=json";

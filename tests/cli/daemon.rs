@@ -1,23 +1,26 @@
-//! `moira daemon`: one copy, for as long as Rex runs.
+//! `moira daemon`: one copy, for as long as Rex runs, that records new Tabs.
 
-use std::fs;
+use std::fs::{self, File};
 use std::process::{Child, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::sandbox::{EVENTS, LIST_SOCKETS, Run, Sandbox, wait_until};
+use crate::sandbox::{
+    EVENTS, EventStream, LIST_SOCKETS, Run, STATUS, Sandbox, read_windows, wait_until,
+};
 
 /// A daemon in the background, killed at the end of the test.
 struct Daemon(Option<Child>);
 
 impl Daemon {
-    /// Starts it and waits until it listens to Rex.
+    /// Starts it and waits until it listens to Rex and checks the open tabs.
     fn start(sandbox: &Sandbox) -> Self {
+        let check = read_windows(&json!({}));
         let listening = |sandbox: &Sandbox| {
             let calls = sandbox.rex_calls();
-            calls.iter().filter(|call| *call == EVENTS).count()
+            calls.iter().filter(|call| **call == check).count()
         };
         let before = listening(sandbox);
         let child = sandbox
@@ -65,6 +68,11 @@ impl Drop for Daemon {
     }
 }
 
+/// What a daemon calls when nothing is created.
+fn listening() -> [String; 3] {
+    [EVENTS.into(), STATUS.into(), read_windows(&json!({}))]
+}
+
 #[test]
 fn it_ends_with_an_error_when_the_event_stream_ends_and_does_not_reconnect() {
     let sandbox = Sandbox::new();
@@ -80,7 +88,7 @@ fn it_ends_with_an_error_when_the_event_stream_ends_and_does_not_reconnect() {
         "error: can't reach Rex: its event stream ended\n"
     );
     assert_eq!(run.code, Some(1));
-    assert_eq!(sandbox.rex_calls(), [EVENTS]);
+    assert_eq!(sandbox.rex_calls(), listening());
 }
 
 #[test]
@@ -122,7 +130,7 @@ fn a_second_daemon_says_so_and_exits_0() {
     assert_eq!(run.json(), json!({"already_running": true}));
     assert_eq!(run.code, Some(0));
 
-    assert_eq!(sandbox.rex_calls(), [EVENTS]);
+    assert_eq!(sandbox.rex_calls(), listening());
     assert!(daemon.is_running());
 }
 
@@ -182,6 +190,7 @@ fn without_systemd_it_learns_from_rex_that_it_is_not_running() {
     let sandbox = Sandbox::new();
     sandbox.reply(LIST_SOCKETS, "echo '[]'");
     sandbox.reply(EVENTS, "exit 4");
+    sandbox.reply(STATUS, "exit 4");
 
     let run = sandbox.moira(&["daemon"]);
 
@@ -194,6 +203,7 @@ fn a_failing_rex_is_an_error_with_its_own_message_in_the_log() {
     let sandbox = Sandbox::new();
     sandbox.rex_service("active");
     sandbox.reply(EVENTS, "echo 'Error: boom' >&2; exit 1");
+    sandbox.reply(STATUS, "exit 1");
 
     let run = sandbox.moira(&["daemon"]);
 
@@ -231,4 +241,284 @@ fn a_state_from_a_newer_moira_exits_7() {
     );
     assert_eq!(sandbox.moira(&["daemon"]).code, Some(7));
     assert!(sandbox.rex_calls().is_empty());
+}
+
+/// A running Rex, and the Project `home/moira` with the Worktree `feature` in
+/// `home/moira.feature`.
+fn sandbox() -> (Sandbox, EventStream) {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira_in("home/moira", &["list"]);
+    let events = sandbox.rex_events();
+    (sandbox, events)
+}
+
+/// Rex creates a tab with panes in these folders.
+fn create(
+    sandbox: &Sandbox,
+    events: &mut EventStream,
+    window: &str,
+    session: &str,
+    folders: &[&str],
+) {
+    let only = json!({"session_id": session, "window_id": window});
+    sandbox.rex_windows(&only, &[(window, session, folders)]);
+    let event = json!({"type": "session_event", "payload": {
+        "session_id": session,
+        "event": {"type": "window_created", "payload": {"window_id": window, "label": "Tab"}},
+    }});
+    events.send(format!("{event}\n").as_bytes());
+}
+
+/// The Tabs of the Worktree `feature`.
+fn tabs(sandbox: &Sandbox) -> Value {
+    sandbox.state_of("home/moira")["worktrees"]["feature"]["tabs"].clone()
+}
+
+/// Creates one more tab in the Worktree and waits until it is recorded, so that the
+/// daemon is done with everything before it. `recorded` are its other living Tabs.
+fn create_last(sandbox: &Sandbox, events: &mut EventStream, recorded: &[&str]) {
+    let mut found = vec![("window:last", Some("session:a"))];
+    found.extend(recorded.iter().map(|tab| (*tab, Some("session:a"))));
+    sandbox.rex_finds(&found);
+    let folders = ["home/moira.feature"];
+    create(sandbox, events, "window:last", "session:a", &folders);
+    let tabs_then: Vec<&str> = recorded.iter().copied().chain(["window:last"]).collect();
+    wait_until("the last tab is recorded", || {
+        tabs(sandbox) == json!(tabs_then)
+    });
+}
+
+#[test]
+fn a_tab_created_in_a_worktree_becomes_its_tab() {
+    let (sandbox, mut events) = sandbox();
+    fs::create_dir(sandbox.dir("home/moira.feature/src")).unwrap();
+    let mut daemon = Daemon::start(&sandbox);
+
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    // One of its panes is enough, also in a subfolder.
+    let folders = ["home", "home/moira.feature/src"];
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+    wait_until("the Tab is recorded", || {
+        tabs(&sandbox) == json!(["window:1"])
+    });
+
+    let run = sandbox.moira_in("home/moira", &["open", "feature", "--json"]);
+    assert_eq!(
+        run.json()["tab"],
+        json!({"window_id": "window:1", "session_id": "session:a"})
+    );
+    drop(events);
+    assert_eq!(
+        daemon.end().stderr,
+        "error: can't reach Rex: its event stream ended\n"
+    );
+}
+
+#[test]
+fn tabs_open_before_the_daemon_are_recorded_at_startup() {
+    let (sandbox, _events) = sandbox();
+    sandbox.rex_windows(
+        &json!({}),
+        &[
+            ("window:1", "session:a", &["home/moira.feature"]),
+            ("window:2", "session:b", &["home"]),
+            ("window:3", "session:b", &["home/moira.feature"]),
+        ],
+    );
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    sandbox.rex_finds(&[
+        ("window:3", Some("session:b")),
+        ("window:1", Some("session:a")),
+    ]);
+
+    let _daemon = Daemon::start(&sandbox);
+
+    wait_until("the Tabs are recorded", || {
+        tabs(&sandbox) == json!(["window:1", "window:3"])
+    });
+}
+
+#[test]
+fn the_first_tab_of_a_new_session_is_recorded() {
+    let (sandbox, mut events) = sandbox();
+    let _daemon = Daemon::start(&sandbox);
+
+    // Rex sends no `window_created` for it.
+    let folders: &[&str] = &["home/moira.feature"];
+    let only = json!({"session_id": "session:new"});
+    sandbox.rex_windows(&only, &[("window:1", "session:new", folders)]);
+    sandbox.rex_finds(&[("window:1", Some("session:new"))]);
+    let session = json!({"session_id": "session:new", "label": "New"});
+    let event = json!({"type": "session_created", "payload": {"session": session}});
+    events.send(format!("{event}\n").as_bytes());
+
+    wait_until("the Tab is recorded", || {
+        tabs(&sandbox) == json!(["window:1"])
+    });
+}
+
+#[test]
+fn tabs_that_are_in_no_worktree_of_a_known_project_are_not_recorded() {
+    let (sandbox, mut events) = sandbox();
+    sandbox.repo("home/unknown");
+    sandbox.worktree("home/unknown", "other");
+    let detach = ["worktree", "add", "--quiet", "--detach", "../detached"];
+    sandbox.run_in("home/moira", "git", &detach);
+    let mut daemon = Daemon::start(&sandbox);
+
+    let folders = [
+        "home",
+        "home/moira",
+        "home/moira/.git",
+        "home/detached",
+        "home/unknown.other",
+        "home/deleted",
+    ];
+    for (number, folder) in folders.into_iter().enumerate() {
+        let window = format!("window:{number}");
+        create(&sandbox, &mut events, &window, "session:a", &[folder]);
+    }
+    // A pane can have no folder at all.
+    create(&sandbox, &mut events, "window:none", "session:a", &[]);
+    create_last(&sandbox, &mut events, &[]);
+
+    let state = fs::read(sandbox.dir("state/moira/state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    let project = json!({"worktrees": {"feature": {"tabs": ["window:last"]}}});
+    assert_eq!(
+        state["projects"],
+        json!({ sandbox.path("home/moira"): project })
+    );
+    drop(events);
+    assert_eq!(
+        daemon.end().stderr,
+        "error: can't reach Rex: its event stream ended\n"
+    );
+}
+
+#[test]
+fn a_tab_that_went_to_a_worktree_later_is_not_recorded() {
+    let (sandbox, mut events) = sandbox();
+    let _daemon = Daemon::start(&sandbox);
+
+    create(&sandbox, &mut events, "window:1", "session:a", &["home"]);
+    wait_until("the tab is checked", || {
+        let calls = sandbox.rex_calls();
+        calls.iter().any(|call| call.contains("window:1"))
+    });
+    let changed = json!({"type": "session_event", "payload": {
+        "session_id": "session:a",
+        "event": {"type": "block_event", "payload": {
+            "block_id": "block:1",
+            "name": "pwd_changed",
+            "payload": {"pwd": sandbox.path("home/moira.feature")},
+        }},
+    }});
+    events.send(format!("{changed}\n").as_bytes());
+    // Moving it to another session creates it there again.
+    let folders = ["home/moira.feature"];
+    create(&sandbox, &mut events, "window:1", "session:b", &folders);
+
+    create_last(&sandbox, &mut events, &[]);
+}
+
+#[test]
+fn a_reopened_tab_is_recorded_again() {
+    let (sandbox, mut events) = sandbox();
+    let _daemon = Daemon::start(&sandbox);
+    let folders = ["home/moira.feature"];
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+    wait_until("the Tab is recorded", || {
+        tabs(&sandbox) == json!(["window:1"])
+    });
+    // It is closed, so another one replaces it.
+    sandbox.rex_finds(&[("window:2", Some("session:a")), ("window:1", None)]);
+    create(&sandbox, &mut events, "window:2", "session:a", &folders);
+    wait_until("the closed Tab is dropped", || {
+        tabs(&sandbox) == json!(["window:2"])
+    });
+
+    sandbox.rex_finds(&[
+        ("window:1", Some("session:a")),
+        ("window:2", Some("session:a")),
+    ]);
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+
+    wait_until("the Tab is recorded again", || {
+        tabs(&sandbox) == json!(["window:2", "window:1"])
+    });
+}
+
+#[test]
+fn a_tab_stays_with_its_worktree_and_the_records_beside_it_stay_too() {
+    let (sandbox, mut events) = sandbox();
+    sandbox.worktree("home/moira", "other");
+    let records = |tabs: &[&str]| {
+        json!({
+            "session_id": "session:a",
+            "worktrees": {"feature": {"issue": "ENG-12", "tabs": tabs}},
+        })
+    };
+    let path = sandbox.path("home/moira");
+    let state = json!({"version": 1, "projects": { path: records(&["window:1", "window:2"]) }});
+    fs::write(sandbox.dir("state/moira/state.json"), state.to_string()).unwrap();
+    // Its pane is in another Worktree now.
+    let folders: &[&str] = &["home/moira.other"];
+    sandbox.rex_windows(&json!({}), &[("window:1", "session:a", folders)]);
+    let _daemon = Daemon::start(&sandbox);
+
+    sandbox.rex_finds(&[
+        ("window:3", Some("session:b")),
+        ("window:1", Some("session:a")),
+        ("window:2", None),
+    ]);
+    let folders = ["home/moira.feature"];
+    create(&sandbox, &mut events, "window:3", "session:b", &folders);
+
+    wait_until("the new Tab is recorded", || {
+        sandbox.state_of("home/moira") == records(&["window:1", "window:3"])
+    });
+}
+
+#[test]
+fn a_tab_noticed_while_the_state_is_locked_is_recorded_later() {
+    let (sandbox, mut events) = sandbox();
+    let mut daemon = Daemon::start(&sandbox);
+    let lock = File::open(sandbox.dir("state/moira/state.lock")).unwrap();
+    lock.lock().unwrap();
+
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    let folders = ["home/moira.feature"];
+    create(&sandbox, &mut events, "window:1", "session:a", &folders);
+    // Longer than the 2 s one attempt waits.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(daemon.is_running());
+    assert_eq!(tabs(&sandbox), Value::Null);
+
+    lock.unlock().unwrap();
+    wait_until("the Tab is recorded", || {
+        tabs(&sandbox) == json!(["window:1"])
+    });
+    drop(events);
+    let run = daemon.end();
+    let warnings = run.stderr.matches("new Tabs are recorded later").count();
+    assert_eq!(warnings, 1, "{run:?}");
+}
+
+#[test]
+fn a_state_that_becomes_too_new_ends_it_with_7() {
+    let (sandbox, mut events) = sandbox();
+    let mut daemon = Daemon::start(&sandbox);
+    let state = r#"{"version": 2, "projects": []}"#;
+    fs::write(sandbox.dir("state/moira/state.json"), state).unwrap();
+
+    // Any new tab makes it look.
+    create(&sandbox, &mut events, "window:1", "session:a", &["home"]);
+    let run = daemon.end();
+
+    assert!(run.stderr.contains("from a newer moira"), "{run:?}");
+    assert_eq!(run.code, Some(7));
 }
