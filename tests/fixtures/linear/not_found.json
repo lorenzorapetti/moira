@@ -1,0 +1,19 @@
+{
+  "errors": [
+    {
+      "message": "Entity not found: Issue",
+      "extensions": {
+        "type": "invalid input",
+        "code": "INPUT_ERROR",
+        "statusCode": 400,
+        "userError": true,
+        "userPresentableMessage": "Could not find referenced Issue.",
+        "meta": {},
+        "http": {
+          "status": 400
+        }
+      }
+    }
+  ],
+  "data": null
+}

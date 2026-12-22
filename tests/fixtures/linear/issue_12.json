@@ -1,0 +1,15 @@
+{
+  "data": {
+    "issue": {
+      "identifier": "ENG-12",
+      "title": "Fix the login",
+      "url": "https://linear.app/lab/issue/ENG-12/fix-the-login",
+      "state": {
+        "id": "01b00000-0000-4000-8000-000000000012",
+        "name": "Todo",
+        "type": "unstarted",
+        "position": 2000
+      }
+    }
+  }
+}

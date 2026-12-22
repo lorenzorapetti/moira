@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, RequestBuilder};
 
 use crate::error::{Error, Kind};
-use crate::token::Token;
 
 /// How long one request may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,17 +30,43 @@ pub struct Client {
 /// How much of the time has to be left for the request after a wait.
 const TIME_TO_ANSWER: Duration = Duration::from_secs(1);
 
-/// Why a request failed.
-struct Failure {
-    error: Error,
-    /// How long the service wants moira to wait, if it wants fewer requests.
-    wait: Option<Duration>,
+/// Why a service didn't do what it was asked for.
+#[derive(Clone, Copy)]
+pub enum Reason {
+    BadToken,
+    /// The token is fine, but not for this.
+    NoAccess,
+    Missing,
+    Conflict,
+    TooManyRequests,
+    /// It read the change and can't make it, such as to a state that is gone.
+    BadChange,
+    /// Another HTTP status.
+    Status(u16),
+    /// The service only says so in words.
+    Unknown,
 }
 
-impl From<Error> for Failure {
-    fn from(error: Error) -> Self {
-        Self { error, wait: None }
+impl Reason {
+    fn of_status(status: u16, is_change: bool) -> Self {
+        match status {
+            401 => Self::BadToken,
+            403 => Self::NoAccess,
+            404 => Self::Missing,
+            409 => Self::Conflict,
+            429 => Self::TooManyRequests,
+            422 if is_change => Self::BadChange,
+            _ => Self::Status(status),
+        }
     }
+}
+
+/// What a service sent back, whatever it says.
+struct Answer {
+    status: u16,
+    /// The seconds in `Retry-After`.
+    retry_after: Option<u64>,
+    body: Vec<u8>,
 }
 
 /// The part of an RFC 9457 error moira shows.
@@ -49,13 +75,56 @@ struct Problem {
     detail: String,
 }
 
+/// What to ask a GraphQL API.
+pub struct Query {
+    /// The one in the text.
+    pub name: &'static str,
+    pub text: &'static str,
+    /// Whether it is a mutation.
+    pub is_change: bool,
+}
+
+/// A query as it is sent.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Operation<'a> {
+    operation_name: &'a str,
+    query: &'a str,
+    variables: Value,
+}
+
+#[derive(Deserialize)]
+struct GraphqlReply {
+    #[serde(default)]
+    data: Value,
+    /// With any of these, the data is incomplete.
+    #[serde(default)]
+    errors: Vec<GraphqlError>,
+}
+
+#[derive(Deserialize)]
+pub struct GraphqlError {
+    pub message: String,
+    /// What the service adds, in its own format.
+    #[serde(default)]
+    pub extensions: Value,
+}
+
+/// What an error of a GraphQL API means.
+pub struct Refusal {
+    /// None if only the answer's HTTP status can tell.
+    pub reason: Option<Reason>,
+    pub detail: String,
+}
+
 impl Client {
-    /// With `until`, no request goes on for longer, and if the service wants
-    /// fewer requests, moira waits as told, once, if that is over by then.
+    /// `authorization` is the whole header, with the token. With `until`, no
+    /// request goes on for longer, and if the service wants fewer requests, moira
+    /// waits as told, once, if that is over by then.
     pub fn new(
         service: &'static str,
         base_url: String,
-        token: &Token,
+        authorization: String,
         until: Option<Instant>,
     ) -> Self {
         let config = Agent::config_builder()
@@ -71,7 +140,7 @@ impl Client {
             agent: config.into(),
             service,
             base_url,
-            authorization: format!("Bearer {}", token.secret()),
+            authorization,
             until,
             has_waited: AtomicBool::new(false),
         }
@@ -79,25 +148,91 @@ impl Client {
 
     /// Reads what is at this path below the base URL.
     pub fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Error> {
-        self.ask(false, |time| {
+        let send = |time| {
             let request = self.agent.get(format!("{}{path}", self.base_url));
             let request = request.query_pairs(query.iter().copied());
             self.prepare(request, time).call()
-        })
+        };
+        self.ask(send, true, |answer| self.read(answer, false))
     }
 
-    /// Changes what is at this path, and reads what it is now.
+    /// Changes what is at this path, and reads what it is now. After a wait it
+    /// sends the same change again, so the service has to refuse one that is
+    /// out of date.
     pub fn patch<T: DeserializeOwned>(
         &self,
         path: &str,
         change: &impl Serialize,
     ) -> Result<T, Error> {
         let change = serde_json::to_vec(change).expect("a change is JSON");
-        self.ask(true, |time| {
+        let send = |time| {
             let request = self.agent.patch(format!("{}{path}", self.base_url));
             let request = request.header("Content-Type", "application/json");
             self.prepare(request, time).send(&change)
+        };
+        self.ask(send, true, |answer| self.read(answer, true))
+    }
+
+    /// Asks a GraphQL API, which is at the base URL itself. `explain` tells what
+    /// an error means, since the answer's own status is often 200. A change is
+    /// never sent again: its caller can look at `waits_out`.
+    pub fn graphql<T: DeserializeOwned>(
+        &self,
+        query: &Query,
+        variables: Value,
+        explain: impl Fn(&GraphqlError) -> Refusal,
+    ) -> Result<T, Error> {
+        let is_change = query.is_change;
+        let operation = Operation {
+            operation_name: query.name,
+            query: query.text,
+            variables,
+        };
+        let body = serde_json::to_vec(&operation).expect("an operation is JSON");
+        let send = |time| {
+            let request = self.agent.post(&self.base_url);
+            let request = request.header("Content-Type", "application/json");
+            self.prepare(request, time).send(&body)
+        };
+        self.ask(send, !is_change, |answer| {
+            let reply = serde_json::from_slice::<GraphqlReply>(&answer.body);
+            let error = reply.as_ref().ok().and_then(|reply| reply.errors.first());
+            if let Some(error) = error {
+                let Refusal { reason, detail } = explain(error);
+                let reason = reason.unwrap_or_else(|| match answer.status {
+                    200 => Reason::Unknown,
+                    status => Reason::of_status(status, is_change),
+                });
+                return Err(self.refused(reason, &detail, answer.retry_after));
+            }
+            if answer.status != 200 {
+                return self.read(answer, is_change).map_err(|error| Error {
+                    // What is missing is the API, and not something in it.
+                    kind: match error.kind {
+                        Kind::NotFound => Kind::Unavailable,
+                        kind => kind,
+                    },
+                    ..error
+                });
+            }
+            let data = reply.and_then(|reply| serde_json::from_value(reply.data));
+            data.map_err(|error| self.unreadable(&error))
         })
+    }
+
+    /// Waits as long as the service wanted in this error, if it did, that is
+    /// over in time and moira hasn't waited before. Returns whether it waited.
+    pub fn waits_out(&self, error: &Error) -> bool {
+        let Some(wait) = error.retry_after else {
+            return false;
+        };
+        let needed = wait.saturating_add(TIME_TO_ANSWER);
+        let fits = self.left().is_some_and(|left| needed < left);
+        if !fits || self.has_waited.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        thread::sleep(wait);
+        true
     }
 
     /// Adds what every request needs.
@@ -109,24 +244,18 @@ impl Client {
             .build()
     }
 
-    /// Sends a request, which may take as long as `send` is told.
-    fn ask<T: DeserializeOwned>(
+    /// Sends a request, which may take as long as `send` is told, and reads its
+    /// answer. `can_repeat` is whether to send it again after a wait.
+    fn ask<T>(
         &self,
-        is_change: bool,
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
+        can_repeat: bool,
+        read: impl Fn(&Answer) -> Result<T, Error>,
     ) -> Result<T, Error> {
         loop {
-            let Failure { error, wait } = match self.ask_once(is_change, &send) {
-                Ok(answer) => return Ok(answer),
-                Err(failure) => failure,
-            };
-            let fits = |wait: &Duration| {
-                let left = self.left();
-                left.is_some_and(|left| *wait + TIME_TO_ANSWER < left)
-            };
-            match wait.filter(fits) {
-                Some(wait) if !self.has_waited.swap(true, Ordering::Relaxed) => thread::sleep(wait),
-                _ => return Err(error),
+            match read(&self.ask_once(&send)?) {
+                Err(error) if can_repeat && self.waits_out(&error) => {}
+                answer => return answer,
             }
         }
     }
@@ -137,11 +266,10 @@ impl Client {
         Some(until.saturating_duration_since(Instant::now()))
     }
 
-    fn ask_once<T: DeserializeOwned>(
+    fn ask_once(
         &self,
-        is_change: bool,
         send: impl Fn(Duration) -> Result<Response<Body>, ureq::Error>,
-    ) -> Result<T, Failure> {
+    ) -> Result<Answer, Error> {
         let service = self.service;
         let unreachable = |error: ureq::Error| {
             let message = format!("can't reach {service}: {error}");
@@ -150,55 +278,72 @@ impl Client {
         let time = self.left().map_or(TIMEOUT, |left| left.min(TIMEOUT));
         if time.is_zero() {
             let message = format!("{service} took too long to answer");
-            return Err(Error::new(Kind::Unavailable, message).into());
+            return Err(Error::new(Kind::Unavailable, message));
         }
         let mut response = send(time).map_err(unreachable)?;
-        let status = response.status().as_u16();
-        let wait = response.headers().get("Retry-After");
-        let wait = wait.and_then(|wait| wait.to_str().ok()?.parse::<u64>().ok());
-        let body = response.body_mut().read_to_vec().map_err(unreachable)?;
-        if status == 200 {
-            return serde_json::from_slice(&body).map_err(|error| {
-                let message = format!("can't read the answer of {service}: {error}");
-                Error::new(Kind::Unavailable, message).into()
-            });
+        let retry_after = response.headers().get("Retry-After");
+        let retry_after = retry_after.and_then(|wait| wait.to_str().ok()?.parse().ok());
+        Ok(Answer {
+            status: response.status().as_u16(),
+            retry_after,
+            body: response.body_mut().read_to_vec().map_err(unreachable)?,
+        })
+    }
+
+    /// Reads the answer of a REST API.
+    fn read<T: DeserializeOwned>(&self, answer: &Answer, is_change: bool) -> Result<T, Error> {
+        if answer.status == 200 {
+            let read = serde_json::from_slice(&answer.body);
+            return read.map_err(|error| self.unreadable(&error));
         }
-        let detail = serde_json::from_slice(&body).map_or_else(
+        let detail = serde_json::from_slice(&answer.body).map_or_else(
             |_| format!("is its base_url right? ({})", self.base_url),
             |problem: Problem| problem.detail,
         );
-        let (kind, message) = match status {
-            401 => (
+        let reason = Reason::of_status(answer.status, is_change);
+        Err(self.refused(reason, &detail, answer.retry_after))
+    }
+
+    fn unreadable(&self, error: &serde_json::Error) -> Error {
+        let message = format!("can't read the answer of {}: {error}", self.service);
+        Error::new(Kind::Unavailable, message)
+    }
+
+    /// The error for a request the service refused.
+    fn refused(&self, reason: Reason, detail: &str, retry_after: Option<u64>) -> Error {
+        let service = self.service;
+        let (kind, message) = match reason {
+            Reason::BadToken => (
                 Kind::Auth,
                 format!("{service} rejected the token: {detail}"),
             ),
-            403 => (
+            Reason::NoAccess => (
                 Kind::Auth,
                 format!("{service} doesn't let the token do this: {detail}"),
             ),
-            404 => (Kind::NotFound, format!("{service} answered 404: {detail}")),
-            409 => (
+            Reason::Missing => (Kind::NotFound, format!("{service} answered 404: {detail}")),
+            Reason::Conflict => (
                 Kind::Conflict,
                 format!("{service} had a conflict: {detail}"),
             ),
-            429 => {
-                let time = wait.map_or_else(|| "a while".to_owned(), |wait| format!("{wait} s"));
+            Reason::TooManyRequests => {
+                let time = retry_after.map_or("a while".to_owned(), |wait| format!("{wait} s"));
                 let message = format!("{service} allows no more requests for {time}");
-                return Err(Failure {
-                    error: Error::new(Kind::RateLimited, message),
-                    wait: wait.map(Duration::from_secs),
-                });
+                return Error {
+                    retry_after: retry_after.map(Duration::from_secs),
+                    ..Error::new(Kind::RateLimited, message)
+                };
             }
-            // It read the change and can't make it, such as to a state that is gone.
-            422 if is_change => (
+            Reason::BadChange => (
                 Kind::Conflict,
                 format!("{service} rejected the change: {detail}"),
             ),
-            _ => (
+            Reason::Status(status) => (
                 Kind::Unavailable,
                 format!("{service} answered {status}: {detail}"),
             ),
+            Reason::Unknown => (Kind::Unavailable, format!("{service} failed: {detail}")),
         };
-        Err(Error::new(kind, message).into())
+        Error::new(kind, message)
     }
 }

@@ -1,5 +1,6 @@
 //! What moira asks of any Tracker. Each kind of Tracker has an adapter.
 
+mod linear;
 mod orbit;
 
 use std::thread;
@@ -87,7 +88,7 @@ pub trait Tracker: Send + Sync {
     fn list_all(&self, scope: &[Text]) -> Result<Vec<Issue>, Error>;
 
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.
-    #[expect(dead_code, reason = "only Linear has it")]
+    #[expect(dead_code, reason = "guesses come from the branch's name alone")]
     fn find_by_branch(&self, _branch: &str) -> Result<Option<Issue>, Error> {
         Ok(None)
     }
@@ -116,6 +117,11 @@ fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Erro
     errors.next().filter(|_| all_failed)
 }
 
+fn not_found(service: &str, what: &str) -> Error {
+    let message = format!("{service} has no {what}, or the token has no access to it");
+    Error::new(Kind::NotFound, message)
+}
+
 /// The Projects at these paths that have a Tracker moira can read.
 pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, TrackerOf<'a>)> {
     paths
@@ -128,8 +134,8 @@ pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, T
 /// Whether `connect` has an adapter for this kind of Tracker.
 fn is_supported(kind: TrackerKind) -> bool {
     match kind {
-        TrackerKind::Orbit => true,
-        TrackerKind::Linear | TrackerKind::Github => false,
+        TrackerKind::Orbit | TrackerKind::Linear => true,
+        TrackerKind::Github => false,
     }
 }
 
@@ -145,7 +151,8 @@ pub fn connect(
         .map_err(|reason| Error::new(Kind::Auth, reason))?;
     match account.kind {
         TrackerKind::Orbit => Ok(Box::new(orbit::Orbit::new(account, token, facts, until))),
-        TrackerKind::Linear | TrackerKind::Github => Err(Error::new(
+        TrackerKind::Linear => Ok(Box::new(linear::Linear::new(account, token, until))),
+        TrackerKind::Github => Err(Error::new(
             Kind::Unavailable,
             format!("moira can't read {} yet", account.kind.name()),
         )),

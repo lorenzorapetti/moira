@@ -1,0 +1,18 @@
+{
+  "errors": [
+    {
+      "message": "Rate limit exceeded",
+      "extensions": {
+        "type": "ratelimited",
+        "code": "RATELIMITED",
+        "statusCode": 429,
+        "userError": true,
+        "userPresentableMessage": "Try again later.",
+        "meta": {},
+        "http": {
+          "status": 429
+        }
+      }
+    }
+  ]
+}

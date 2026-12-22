@@ -1,0 +1,19 @@
+{
+  "errors": [
+    {
+      "message": "Argument Validation Error",
+      "extensions": {
+        "type": "invalid input",
+        "code": "INVALID_INPUT",
+        "statusCode": 400,
+        "userError": true,
+        "userPresentableMessage": "stateId must be a state of the Issue's team.",
+        "meta": {},
+        "http": {
+          "status": 400
+        }
+      }
+    }
+  ],
+  "data": null
+}

@@ -4,6 +4,7 @@ mod config;
 mod contract;
 mod hand_off;
 mod http;
+mod linear;
 mod links;
 mod list;
 mod open;

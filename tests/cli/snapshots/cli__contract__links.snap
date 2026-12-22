@@ -51,7 +51,17 @@ $ moira list --json
       ]
     }
   ],
-  "sources": []
+  "sources": [
+    {
+      "age": null,
+      "error": null,
+      "kind": "linear",
+      "name": "work",
+      "never_fetched": [
+        "moira"
+      ]
+    }
+  ]
 }
 exit 0
 

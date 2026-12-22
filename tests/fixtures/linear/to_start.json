@@ -1,0 +1,73 @@
+{
+  "data": {
+    "viewer": {
+      "id": "01b00000-0000-4000-8000-000000000001"
+    },
+    "issue": {
+      "identifier": "ENG-12",
+      "title": "Fix the login",
+      "url": "https://linear.app/lab/issue/ENG-12/fix-the-login",
+      "state": {
+        "id": "01b00000-0000-4000-8000-000000000012",
+        "name": "Todo",
+        "type": "unstarted",
+        "position": 2000
+      },
+      "assignee": null,
+      "team": {
+        "states": {
+          "nodes": [
+            {
+              "id": "01b00000-0000-4000-8000-000000000015",
+              "name": "Done",
+              "type": "completed",
+              "position": 3
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000014",
+              "name": "In Review",
+              "type": "started",
+              "position": 1002
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000012",
+              "name": "Todo",
+              "type": "unstarted",
+              "position": 2000
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000017",
+              "name": "Duplicate",
+              "type": "duplicate",
+              "position": 5
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000013",
+              "name": "In Progress",
+              "type": "started",
+              "position": 2.5
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000016",
+              "name": "Canceled",
+              "type": "canceled",
+              "position": 4
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000011",
+              "name": "Backlog",
+              "type": "backlog",
+              "position": 0
+            },
+            {
+              "id": "01b00000-0000-4000-8000-000000000010",
+              "name": "Triage",
+              "type": "triage",
+              "position": 0
+            }
+          ]
+        }
+      }
+    }
+  }
+}

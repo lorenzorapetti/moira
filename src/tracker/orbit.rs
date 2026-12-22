@@ -12,9 +12,9 @@ use crate::clock::{self, Time};
 use crate::config::{Account, BaseUrl, StateKind, Text};
 use crate::error::{Error, Kind};
 use crate::http::Client;
-use crate::start::{Outcome, Rules, Started};
+use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{Issue, State, Tracker};
+use crate::tracker::{self, Issue, State, Tracker};
 
 /// How long the facts below are used before Orbit is asked again.
 const FACTS_LAST: Time = 24 * 60 * 60 * 1000;
@@ -125,10 +125,11 @@ impl Orbit {
     ) -> Self {
         let origin = account.base_url.as_ref().map_or("", BaseUrl::as_str);
         let base_url = format!("{}/api/public/v1", origin.trim_end_matches('/'));
+        let authorization = format!("Bearer {}", token.secret());
         // Facts it can't read are only read again.
         let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Self {
-            client: Client::new("Orbit", base_url, token, until),
+            client: Client::new("Orbit", base_url, authorization, until),
             facts: Mutex::new(facts.unwrap_or_default()),
         }
     }
@@ -317,43 +318,26 @@ impl Orbit {
         })
     }
 
-    /// Reads the Issue and Starts it once. The flag tells whether it has to be
-    /// read again, because it changed in the meantime or Orbit rejected what
-    /// moira remembered.
-    fn try_start(&self, me: &Me, key: &str, rules: &Rules) -> Result<(Started, bool), Error> {
+    /// Reads the Issue and Starts it once.
+    fn try_start(&self, me: &Me, key: &str, rules: &Rules) -> Result<Started, Error> {
         let task = self.task(me, key)?;
         let state = self.state(me, &task.project_id, &task.status_id)?;
         let is_mine = task.assignee_ids.contains(&me.user_id);
-        let plan = rules.plan(&state, is_mine, || {
+        let stays_assigned = is_mine.then_some(Skip::AlreadyMine);
+        let plan = rules.plan(&state, stays_assigned, || {
             self.find_state(me, &task.project_id, |states| rules.target(states))
         })?;
-        let mut issue = task.clone().into_issue(state);
-        let target = plan.moving.needed();
-        let assigns = plan.assigning.needed().is_some();
-        let answer = if target.is_some() || assigns {
+        let issue = task.clone().into_issue(state);
+        Ok(plan.follow(issue, |target, assigns| {
             let assignees = task.assignee_ids.iter().chain([&me.user_id]);
             let change = Change {
                 expected_version: task.version,
                 status_id: target.map(|state| &*state.id),
                 assignee_ids: assigns.then(|| assignees.map(String::as_str).collect()),
             };
-            let changed = self.change(me, key, &task.project_id, &change);
-            changed.map(|task| match (self.issue(me, task), target) {
-                (Ok(changed), _) => issue = changed,
-                // The change is made, even if Orbit can't say to what.
-                (Err(_), Some(target)) => issue.set_state(target.clone()),
-                (Err(_), None) => {}
-            })
-        } else {
-            Ok(())
-        };
-        let again = matches!(&answer, Err(error) if error.kind == Kind::Conflict);
-        let started = Started {
-            issue,
-            moving: plan.moving.outcome(&answer),
-            assigning: plan.assigning.outcome(&answer),
-        };
-        Ok((started, again))
+            let task = self.change(me, key, &task.project_id, &change)?;
+            Ok(self.issue(me, task).ok())
+        }))
     }
 }
 
@@ -390,22 +374,7 @@ impl Tracker for Orbit {
 
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {
         let me = self.me()?;
-        let (mut started, again) = self.try_start(&me, key, rules)?;
-        if !again {
-            return Ok(started);
-        }
-        match self.try_start(&me, key, rules) {
-            Ok((started, _)) => Ok(started),
-            Err(error) => {
-                // What was skipped the first time stays that.
-                for part in [&mut started.moving, &mut started.assigning] {
-                    if matches!(part, Outcome::Failed(old) if old.kind == Kind::Conflict) {
-                        *part = Outcome::Failed(error.clone());
-                    }
-                }
-                Ok(started)
-            }
-        }
+        start::retry_conflict(|| self.try_start(&me, key, rules))
     }
 
     fn facts(&self) -> Value {
@@ -440,6 +409,5 @@ fn forget_wrong(facts: &mut Facts, error: &Error) {
 }
 
 fn not_found(what: &str) -> Error {
-    let message = format!("Orbit has no {what}, or the token has no access to it");
-    Error::new(Kind::NotFound, message)
+    tracker::not_found("Orbit", what)
 }

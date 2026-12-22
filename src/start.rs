@@ -1,6 +1,7 @@
 //! Start: moving an Issue forward and assigning it to me. It is moira's only
 //! write to a Tracker.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use serde::ser::SerializeStruct;
@@ -36,7 +37,7 @@ pub enum Outcome {
 }
 
 /// Why there was nothing to do.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Skip {
     /// The Issue is done.
     Done,
@@ -45,6 +46,8 @@ pub enum Skip {
     AlreadyThere,
     AlreadyFurther,
     AlreadyMine,
+    /// It is this user's, and the Tracker has room for only one.
+    AssignedTo(String),
 }
 
 /// One part of a Start, before the Tracker is asked for it.
@@ -110,17 +113,18 @@ impl<'a> Rules<'a> {
         Self { config, project }
     }
 
-    /// What to change in an Issue in this state. `find_target` looks for the
-    /// `target` among the Tracker's states, if it matters.
+    /// What to change in an Issue in this state. `stays_assigned` is why not to
+    /// assign it to me. `find_target` looks for the `target` among the Tracker's
+    /// states, if it matters.
     pub fn plan(
         &self,
         state: &State,
-        is_mine: bool,
+        stays_assigned: Option<Skip>,
         find_target: impl FnOnce() -> Result<Option<State>, Error>,
     ) -> Result<Plan, Error> {
         if let Some(over) = self.over(state) {
             return Ok(Plan {
-                moving: Step::Settled(Outcome::Skipped(over)),
+                moving: Step::Settled(Outcome::Skipped(over.clone())),
                 assigning: Step::Settled(Outcome::Skipped(over)),
             });
         }
@@ -131,9 +135,9 @@ impl<'a> Rules<'a> {
                 None => Step::Needed(target),
             },
         };
-        let assigning = match is_mine {
-            true => Step::Settled(Outcome::Skipped(Skip::AlreadyMine)),
-            false => Step::Needed(()),
+        let assigning = match stays_assigned {
+            Some(skip) => Step::Settled(Outcome::Skipped(skip)),
+            None => Step::Needed(()),
         };
         Ok(Plan { moving, assigning })
     }
@@ -193,8 +197,75 @@ impl<'a> Rules<'a> {
     }
 }
 
+impl Plan {
+    /// Has the Tracker change what is needed, if anything. `change` gets the
+    /// state to move to, if any, and whether to assign the Issue to me. It
+    /// returns the Issue as it is then, if the Tracker can say.
+    pub fn follow(
+        self,
+        mut issue: Issue,
+        change: impl FnOnce(Option<&State>, bool) -> Result<Option<Issue>, Error>,
+    ) -> Started {
+        let target = self.moving.needed();
+        let assigns = self.assigning.needed().is_some();
+        let answer = if target.is_some() || assigns {
+            change(target, assigns).map(|changed| match (changed, target) {
+                (Some(changed), _) => issue = changed,
+                // The change is made, even if the Tracker can't say to what.
+                (None, Some(target)) => issue.set_state(target.clone()),
+                (None, None) => {}
+            })
+        } else {
+            Ok(())
+        };
+        Started {
+            issue,
+            moving: self.moving.outcome(&answer),
+            assigning: self.assigning.outcome(&answer),
+        }
+    }
+}
+
+/// Starts an Issue, and once more if it changed in the meantime or the Tracker
+/// rejected the change. `attempt` reads the Issue each time.
+pub fn retry_conflict(attempt: impl Fn() -> Result<Started, Error>) -> Result<Started, Error> {
+    retry_if(|error| error.kind == Kind::Conflict, attempt)
+}
+
+/// Starts an Issue, and once more if a part failed with an error like this.
+/// `attempt` reads the Issue each time.
+pub fn retry_if(
+    is_worth_it: impl Fn(&Error) -> bool,
+    attempt: impl Fn() -> Result<Started, Error>,
+) -> Result<Started, Error> {
+    let mut started = attempt()?;
+    let parts = started.parts();
+    let mut errors = parts.iter().filter_map(|part| part.error());
+    let Some(kind) = errors
+        .find(|error| is_worth_it(error))
+        .map(|error| error.kind)
+    else {
+        return Ok(started);
+    };
+    attempt().or_else(|error| {
+        // What was skipped the first time stays that.
+        for part in started.parts() {
+            if part.error().is_some_and(|old| old.kind == kind) {
+                *part = Outcome::Failed(error.clone());
+            }
+        }
+        Ok(started)
+    })
+}
+
+impl Started {
+    fn parts(&mut self) -> [&mut Outcome; 2] {
+        [&mut self.moving, &mut self.assigning]
+    }
+}
+
 impl<T> Step<T> {
-    pub fn needed(&self) -> Option<&T> {
+    fn needed(&self) -> Option<&T> {
         match self {
             Self::Needed(what) => Some(what),
             Self::Settled(_) => None,
@@ -202,7 +273,7 @@ impl<T> Step<T> {
     }
 
     /// How the part went, once the Tracker answered.
-    pub fn outcome(self, answer: &Result<(), Error>) -> Outcome {
+    fn outcome(self, answer: &Result<(), Error>) -> Outcome {
         match (self, answer) {
             (Self::Settled(outcome), _) => outcome,
             (Self::Needed(_), Ok(())) => Outcome::Done,
@@ -212,6 +283,13 @@ impl<T> Step<T> {
 }
 
 impl Outcome {
+    fn error(&self) -> Option<&Error> {
+        match self {
+            Self::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
     /// Whether the Issue was left alone because it is done or cancelled.
     fn is_over(&self) -> bool {
         matches!(self, Self::Skipped(Skip::Done | Skip::Cancelled))
@@ -219,22 +297,14 @@ impl Outcome {
 }
 
 impl Skip {
-    fn text(self) -> &'static str {
+    fn text(&self) -> Cow<'static, str> {
         match self {
-            Self::Done => "already done",
-            Self::Cancelled => "already cancelled",
-            Self::AlreadyThere => "already there",
-            Self::AlreadyFurther => "already further",
-            Self::AlreadyMine => "already mine",
-        }
-    }
-}
-
-impl Write {
-    fn error(&self) -> Option<&Error> {
-        match &self.outcome {
-            Outcome::Failed(error) => Some(error),
-            _ => None,
+            Self::Done => "already done".into(),
+            Self::Cancelled => "already cancelled".into(),
+            Self::AlreadyThere => "already there".into(),
+            Self::AlreadyFurther => "already further".into(),
+            Self::AlreadyMine => "already mine".into(),
+            Self::AssignedTo(name) => format!("assigned to {name}").into(),
         }
     }
 }
@@ -252,6 +322,9 @@ impl Writes {
                 (Part::Move, Outcome::Done) => format!("Moved {key} to {state}"),
                 (Part::Move, Outcome::Skipped(_)) => format!("{key} is already {state}"),
                 (Part::Assign, Outcome::Done) => format!("Assigned {key} to you"),
+                (Part::Assign, Outcome::Skipped(Skip::AssignedTo(name))) => {
+                    format!("{key} stays assigned to {name}")
+                }
                 (Part::Assign, Outcome::Skipped(_)) => format!("{key} is already assigned to you"),
             })
         };
@@ -263,7 +336,7 @@ impl Writes {
         let key = &self.key;
         let parts = self.parts.iter();
         let failed: Vec<(Part, &str)> = parts
-            .filter_map(|write| Some((write.part, write.error()?.message.as_str())))
+            .filter_map(|write| Some((write.part, write.outcome.error()?.message.as_str())))
             .collect();
         if let [(_, first), (_, second)] = failed[..]
             && first == second
@@ -298,7 +371,7 @@ impl Serialize for Write {
         write.serialize_field("intent", "start")?;
         write.serialize_field("part", &self.part)?;
         write.serialize_field("outcome", &outcome)?;
-        write.serialize_field("error_kind", &self.error().map(|error| error.kind))?;
+        write.serialize_field("error_kind", &self.outcome.error().map(|error| error.kind))?;
         write.end()
     }
 }

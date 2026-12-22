@@ -32,7 +32,8 @@ struct Reply {
 
 #[derive(Clone, Debug)]
 pub struct Request {
-    /// With the method in front, unless it is `GET`.
+    /// With the method in front, unless it is `GET`, and the name of the
+    /// GraphQL operation at the end, if it is one.
     pub path: String,
     pub authorization: Option<String>,
     /// Null without one.
@@ -134,9 +135,12 @@ fn answer(mut stream: TcpStream, shared: &Mutex<Shared>) {
     if reader.read_exact(&mut body).is_err() {
         return;
     }
-    let body = serde_json::from_slice(&body).unwrap_or_default();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let first = first.strip_suffix(" HTTP/1.1").unwrap_or(&first);
-    let path = first.strip_prefix("GET ").unwrap_or(first).to_owned();
+    let mut path = first.strip_prefix("GET ").unwrap_or(first).to_owned();
+    if let Some(operation) = body["operationName"].as_str() {
+        path = format!("{path} {operation}");
+    }
     let reply = {
         let mut shared = shared.lock().unwrap();
         let reply = shared.replies.get_mut(&path).and_then(|replies| {
@@ -284,6 +288,51 @@ impl Orbit {
 
 /// A reply of Orbit's, from `tests/fixtures/orbit`.
 pub fn fixture(name: &str) -> String {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/orbit");
-    fs::read_to_string(format!("{folder}/{name}.json")).expect("read the fixture")
+    read_fixture("orbit", name)
+}
+
+fn read_fixture(service: &str, name: &str) -> String {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    fs::read_to_string(format!("{folder}/{service}/{name}.json")).expect("read the fixture")
+}
+
+/// Linear's GraphQL API with the teams `ENG` and `OPS`. My Issues there are
+/// ENG-12 (Todo), OPS-7 (In Progress), ENG-3 (Done) and ENG-4 (Duplicate). Its
+/// replies follow Linear's public schema.
+pub struct Linear {
+    pub server: Server,
+}
+
+impl Linear {
+    pub fn start() -> Self {
+        let linear = Self {
+            server: Server::start(),
+        };
+        linear.replies("Issues", "mine");
+        linear
+    }
+
+    /// A request for this operation.
+    pub fn operation(name: &str) -> String {
+        format!("POST /graphql {name}")
+    }
+
+    /// Linear answers this operation with this fixture.
+    pub fn replies(&self, operation: &str, reply: &str) {
+        let reply = Self::fixture(reply).to_string();
+        self.server.reply(&Self::operation(operation), 200, &reply);
+    }
+
+    pub fn fixture(name: &str) -> Value {
+        serde_json::from_str(&read_fixture("linear", name)).expect("the fixture is JSON")
+    }
+
+    /// The variables of the requests for this operation since they were last taken.
+    pub fn take_variables(&self, operation: &str) -> Vec<Value> {
+        let requests = self.server.take_requests().into_iter();
+        requests
+            .filter(|request| request.path == Self::operation(operation))
+            .map(|request| request.body["variables"].clone())
+            .collect()
+    }
 }

@@ -1,0 +1,66 @@
+{
+  "data": {
+    "teams": {
+      "nodes": [
+        {
+          "key": "OPS"
+        },
+        {
+          "key": "ENG"
+        }
+      ]
+    },
+    "issues": {
+      "nodes": [
+        {
+          "identifier": "ENG-12",
+          "title": "Fix the login",
+          "url": "https://linear.app/lab/issue/ENG-12/fix-the-login",
+          "state": {
+            "id": "01b00000-0000-4000-8000-000000000012",
+            "name": "Todo",
+            "type": "unstarted",
+            "position": 2000
+          }
+        },
+        {
+          "identifier": "OPS-7",
+          "title": "Rotate the keys",
+          "url": "https://linear.app/lab/issue/OPS-7/rotate-the-keys",
+          "state": {
+            "id": "01b00000-0000-4000-8000-000000000013",
+            "name": "In Progress",
+            "type": "started",
+            "position": 2.5
+          }
+        },
+        {
+          "identifier": "ENG-3",
+          "title": "An old Issue",
+          "url": "https://linear.app/lab/issue/ENG-3/an-old-issue",
+          "state": {
+            "id": "01b00000-0000-4000-8000-000000000015",
+            "name": "Done",
+            "type": "completed",
+            "position": 3
+          }
+        },
+        {
+          "identifier": "ENG-4",
+          "title": "The same Issue",
+          "url": "https://linear.app/lab/issue/ENG-4/the-same-issue",
+          "state": {
+            "id": "01b00000-0000-4000-8000-000000000017",
+            "name": "Duplicate",
+            "type": "duplicate",
+            "position": 5
+          }
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "cursor-1"
+      }
+    }
+  }
+}

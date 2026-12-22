@@ -231,6 +231,7 @@ moira  main  {home}/moira
   eng-7  {home}/moira.eng-7  ENG-8
   feature  {home}/moira.feature  ENG-12
   me/ops-3-login  {home}/moira.me-ops-3-login  OPS-3 (guess)
+work (Linear)  never fetched, use moira refresh
 "
         )
     );

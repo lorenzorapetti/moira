@@ -1,5 +1,7 @@
 //! The errors every command reports the same way.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::wt::Hook;
@@ -54,6 +56,9 @@ pub struct Error {
     pub hooks: Vec<Hook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
+    /// How long the service wants moira to wait, if it wants fewer requests.
+    #[serde(skip)]
+    pub retry_after: Option<Duration>,
 }
 
 impl Error {
@@ -63,6 +68,7 @@ impl Error {
             message: message.into(),
             hooks: Vec::new(),
             protocol: None,
+            retry_after: None,
         }
     }
 

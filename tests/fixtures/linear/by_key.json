@@ -1,0 +1,20 @@
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {
+          "identifier": "ENG-5",
+          "title": "Research the API",
+          "url": "https://linear.app/lab/issue/ENG-5/research-the-api",
+          "state": {
+            "id": "01b00000-0000-4000-8000-000000000015",
+            "name": "Done",
+            "type": "completed",
+            "position": 3
+          },
+          "previousIdentifiers": []
+        }
+      ]
+    }
+  }
+}

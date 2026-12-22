@@ -107,7 +107,7 @@ fn refresh_fetches_my_issues_that_are_not_done_for_list() {
     assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
 
     for request in orbit.server.take_requests() {
-        assert_eq!(request.authorization.as_deref(), Some("Bearer orb_test"));
+        assert_eq!(request.authorization.as_deref(), Some("Bearer orbit_test"));
     }
     let after = list(&sandbox, &orbit);
     assert_eq!(after["projects"][0]["issues"], my_issues());

@@ -198,9 +198,19 @@ scope = [\"ENG\", \"OPS\"]
 
     /// Binds the Project at this folder to `MOIRA` of the Orbit at this URL.
     pub fn bind_to_orbit(&self, folder: &str, url: &str) {
+        self.bind(folder, "orbit", url, &["MOIRA"]);
+    }
+
+    /// Binds the Project at this folder to `ENG` and `OPS` of the Linear at
+    /// this URL.
+    pub fn bind_to_linear_at(&self, folder: &str, url: &str) {
+        self.bind(folder, "linear", url, &["ENG", "OPS"]);
+    }
+
+    fn bind(&self, folder: &str, kind: &str, url: &str, scope: &[&str]) {
         let path = self.path(folder);
         let token = self.path("home/token");
-        fs::write(&token, "orb_test\n").expect("write the token");
+        fs::write(&token, format!("{kind}_test\n")).expect("write the token");
         self.config(&format!(
             "\
 [[state_category]]
@@ -209,22 +219,22 @@ kind = \"started\"
 [state_map]
 \"In Progress\" = \"Review\"
 [tracker.lab]
-kind = \"orbit\"
+kind = {kind:?}
 base_url = {url:?}
 token_file = {token:?}
 [project.{path:?}]
 account = \"lab\"
-scope = [\"MOIRA\"]
+scope = {scope:?}
 "
         ));
     }
 
-    /// Adds a line to the account of `bind_to_orbit`, and one to its Project.
+    /// Adds a line to the account of `bind`, and one to its Project.
     pub fn configure_start(&self, account: &str, project: &str) {
         let file = self.dir("config/moira/config.toml");
         let config = fs::read_to_string(&file).expect("read the config");
-        let kind = "kind = \"orbit\"\n";
-        let config = config.replace(kind, &format!("{kind}{account}\n"));
+        let table = "[tracker.lab]\n";
+        let config = config.replace(table, &format!("{table}{account}\n"));
         self.config(&format!("{config}{project}\n"));
     }
 
