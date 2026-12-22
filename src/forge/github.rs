@@ -302,12 +302,13 @@ impl Github {
         lookups
     }
 
-    /// Reads the descriptions of these PRs, by their numbers.
+    /// Reads the descriptions of these PRs, by their numbers, until it fails. Then it
+    /// also returns why.
     pub fn bodies(
         &self,
         repository: &Repository,
         numbers: &[u64],
-    ) -> Result<BTreeMap<u64, String>, Error> {
+    ) -> (BTreeMap<u64, String>, Option<Error>) {
         let mut bodies = BTreeMap::new();
         for numbers in numbers.chunks(AT_ONCE) {
             let mut fields = String::new();
@@ -329,11 +330,14 @@ impl Github {
                 is_change: false,
             };
             let what = "the descriptions of its PRs";
-            let reply: BTreeMap<String, WithBody> =
-                self.read(repository, what, &query, json!({}))?;
-            bodies.extend(reply.into_values().map(|pr| (pr.number, pr.body)));
+            let reply: Result<BTreeMap<String, WithBody>, Error> =
+                self.read(repository, what, &query, json!({}));
+            match reply {
+                Ok(reply) => bodies.extend(reply.into_values().map(|pr| (pr.number, pr.body))),
+                Err(error) => return (bodies, Some(error)),
+            }
         }
-        Ok(bodies)
+        (bodies, None)
     }
 
     fn find(&self, repository: &Repository, heads: &[Head]) -> Result<Vec<PrResult>, Error> {

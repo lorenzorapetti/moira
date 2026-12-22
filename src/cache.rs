@@ -557,6 +557,11 @@ impl TrackerFile {
         });
     }
 
+    /// Saves only what the adapter remembers.
+    pub fn save_facts(&self, facts: Value) {
+        self.change(Some(facts), |_| {});
+    }
+
     fn change(&self, facts: Option<Value>, change: impl FnOnce(&mut TrackerSource)) {
         self.file.change(|source: &mut TrackerSource| {
             source.facts = facts.or(source.facts.take());

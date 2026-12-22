@@ -34,9 +34,8 @@ impl KeyFormat<'_> {
     }
 
     /// The keys a text mentions, each once, in the order they come. `is_ours` says
-    /// whether a number is of an Issue of this Project, from the repository in front
-    /// of it, such as `owner/name#42`, or None if there is only `#42`.
-    pub fn mentions(self, text: &str, is_ours: impl Fn(Option<&str>) -> bool) -> Vec<Mention> {
+    /// whether a number from this place is of an Issue of this Project.
+    pub fn mentions(self, text: &str, is_ours: impl Fn(Place) -> bool) -> Vec<Mention> {
         let mut found: Vec<Mention> = Vec::new();
         // Whether the mention before this one closes, and where it ends.
         let mut last = (false, 0);
@@ -54,15 +53,10 @@ impl KeyFormat<'_> {
                     (at, key, rest)
                 }
                 Self::Number => {
-                    let Some((key, rest)) = text[at..].strip_prefix('#').and_then(numbered) else {
+                    let Some((start, place, key, rest)) = placed(text, at) else {
                         continue;
                     };
-                    let start = text[..at].trim_end_matches(is_of_repository).len();
-                    let repository = &text[start..at];
-                    // `&#42;` is a character in HTML.
-                    if before == Some('&')
-                        || !is_ours((!repository.is_empty()).then_some(repository))
-                    {
+                    if !is_ours(place) {
                         continue;
                     }
                     (start, key, rest)
@@ -104,6 +98,15 @@ impl KeyFormat<'_> {
     }
 }
 
+/// Where the number of a GitHub Issue in a text is from. What the text leaves out is
+/// that of the PR.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub host: Option<&'a str>,
+    /// As in `owner/name#42`.
+    pub repository: Option<&'a str>,
+}
+
 /// A key in the text of a PR.
 #[derive(Debug, PartialEq)]
 pub struct Mention {
@@ -139,6 +142,33 @@ fn is_and(text: &str) -> bool {
     let words = text.split(|character: char| character.is_whitespace() || character == ',');
     let mut words = words.filter(|word| !word.is_empty());
     !text.is_empty() && words.all(|word| word == "and" || word == "&")
+}
+
+/// The GitHub Issue whose number comes after the `#` or the `/issues/` here. Returns
+/// where all of it starts, its place, its key and the rest of the text.
+fn placed(text: &str, at: usize) -> Option<(usize, Place<'_>, String, &str)> {
+    let before = &text[..at];
+    let start = before.trim_end_matches(is_of_repository).len();
+    let named = &before[start..];
+    if let Some(number) = text[at..].strip_prefix('#') {
+        // `&#42;` is a character in HTML.
+        if before.ends_with('&') {
+            return None;
+        }
+        let (key, rest) = numbered(number)?;
+        let repository = (!named.is_empty()).then_some(named);
+        let host = None;
+        return Some((start, Place { host, repository }, key, rest));
+    }
+    let (key, rest) = numbered(text[at..].strip_prefix("/issues/")?)?;
+    let (host, repository) = named.strip_prefix("//")?.split_once('/')?;
+    let mut schemes = ["https:", "http:"].into_iter();
+    let scheme = schemes.find(|scheme| before[..start].ends_with(scheme))?;
+    let place = Place {
+        host: Some(host),
+        repository: Some(repository),
+    };
+    Some((start - scheme.len(), place, key, rest))
 }
 
 /// Whether the character can be in `owner/name`.
@@ -271,7 +301,10 @@ mod tests {
 
     /// The keys, with a `!` if the text closes them.
     fn mentions(format: KeyFormat, text: &str) -> String {
-        let is_ours = |repository: Option<&str>| repository.is_none_or(|name| name == "acme/shop");
+        let is_ours = |place: Place| {
+            place.host.is_none_or(|host| host == "github.com")
+                && place.repository.is_none_or(|name| name == "acme/shop")
+        };
         let found = format.mentions(text, is_ours).into_iter();
         let found: Vec<String> = found
             .map(|Mention { key, closes }| format!("{key}{}", if closes { "!" } else { "" }))
@@ -312,6 +345,14 @@ mod tests {
             ("Fixes acme/shop#42", "#42!"),
             ("Fixes acme/other#42", ""),
             ("&#42; and #0 and #12a", ""),
+            ("Closes https://github.com/acme/shop/issues/42", "#42!"),
+            (
+                "Fixes [it](x), <https://github.com/acme/shop/issues/7#issuecomment-1>",
+                "#7",
+            ),
+            ("Closes https://github.com/acme/other/issues/42", ""),
+            ("Closes https://example.com/acme/shop/issues/42", ""),
+            ("Closes https://github.com/acme/shop/pull/42", ""),
         ] {
             assert_eq!(mentions(KeyFormat::Number, text), keys, "{text}");
         }

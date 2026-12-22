@@ -227,6 +227,11 @@ pub struct Repository {
 }
 
 impl Repository {
+    /// GitHub ignores the case.
+    pub fn is(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let is_part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
         let (owner, name) = text.split_once('/')?;

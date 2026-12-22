@@ -149,15 +149,9 @@ fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<Strin
 /// Fetches the Issue from its Tracker, and caches it.
 fn fetch(config: &Config, project: &str, key: &str) -> Result<(Box<dyn Tracker>, Issue), Error> {
     let source = config.tracker(project).expect("a key is of a Tracker");
-    let file = TrackerFile::of(&source);
-    let cached = file.load();
-    let service = source.account.kind().name();
-    if let Some(error) = cached.standing.refusal(service, clock::now()) {
-        return Err(error);
-    }
-    let tracker = tracker::connect(&source, cached.facts, None)?;
+    let tracker = tracker::connect_if_allowed(&source, None)?;
     let began = clock::now();
     let issue = tracker.get(key);
-    file.save_issue(key, began, issue.clone(), tracker.facts());
+    TrackerFile::of(&source).save_issue(key, began, issue.clone(), tracker.facts());
     Ok((tracker, issue?))
 }

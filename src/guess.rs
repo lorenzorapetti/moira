@@ -1,7 +1,7 @@
 //! `moira link --guess`: looks for the Issues of the Worktrees without a stored Issue
-//! Link. It stores nothing itself and only reads from the Tracker and the Forge.
+//! Link. It stores no link itself and only reads from the Tracker and the Forge.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -9,14 +9,13 @@ use serde::Serialize;
 use crate::cache::TrackerFile;
 use crate::cache::forge::ForgeFile;
 use crate::clock;
-use crate::config::{Config, TrackerKind, TrackerOf};
+use crate::config::{Config, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::github::Github;
-use crate::forge::{ForgeOf, PullRequest};
+use crate::forge::{ForgeOf, PullRequest, Repository};
 use crate::http::Limit;
-use crate::issue_key::KeyFormat;
+use crate::issue_key::{KeyFormat, Place};
 use crate::links;
-use crate::parallel;
 use crate::project;
 use crate::state::Store;
 use crate::tracker::{self, Issue, Tracker};
@@ -24,8 +23,6 @@ use crate::wt::Wt;
 
 /// How long the Tracker, and then the Forge, may be asked.
 const TIME: Duration = Duration::from_secs(60);
-/// How many branches the Tracker is asked about at the same time.
-const AT_ONCE: usize = 8;
 
 /// What came of looking. Every branch is in `matches` or in `unmatched`.
 #[derive(Serialize)]
@@ -97,10 +94,11 @@ pub fn find(config: &Config, project: Option<&str>) -> Result<Guesses, Error> {
     let format = links::key_format(config, &path)?;
     let source = config.tracker(&path).expect("keys are of a Tracker");
     let records = &state.projects[&path];
-    let worktrees = Wt::find()?.list(&path)?.worktrees.into_iter();
-    let branches: Vec<String> = worktrees
-        .map(|worktree| worktree.branch)
+    let listing = Wt::find()?.list(&path)?;
+    let branches: Vec<String> = listing
+        .branches()
         .filter(|branch| records.issue_key(branch).is_none())
+        .map(str::to_owned)
         .collect();
     let mut search = Search {
         format,
@@ -115,6 +113,7 @@ pub fn find(config: &Config, project: Option<&str>) -> Result<Guesses, Error> {
     search.by_name();
     search.by_tracker();
     search.by_pr(config, &path);
+    search.issues.disconnect();
     let Search {
         issues,
         left,
@@ -198,33 +197,36 @@ impl Search<'_> {
         let Some(forge) = ForgeOf::find(config, path) else {
             return;
         };
+        self.issues.disconnect();
         let (prs, errors) = read_prs(&forge, path, &self.left);
         self.errors.extend(errors);
         let candidates = prs
             .into_iter()
-            .map(|(branch, pr, body)| (branch, self.candidates_of_pr(&forge, &pr, &body)))
+            .map(|found| {
+                let candidates = self.candidates_of_pr(&forge, &found);
+                (found.branch, candidates)
+            })
             .collect();
         self.choose(candidates);
     }
 
     /// The keys in the title and then in the body, each time those first that the PR
     /// closes.
-    fn candidates_of_pr(
-        &self,
-        forge: &ForgeOf,
-        pr: &PullRequest,
-        body: &str,
-    ) -> VecDeque<Candidates> {
-        let is_ours = |repository: Option<&str>| {
-            let scope = self.source.scope.first();
-            // The PRs can be in another repository than the Issues.
-            let is_here = || {
-                self.source.account.kind() == TrackerKind::Github
-                    && (self.source.account.github_host()).eq_ignore_ascii_case(forge.host)
-            };
-            let own = forge.repository.to_string();
-            let repository = repository.unwrap_or(&own);
-            is_here() && scope.is_some_and(|scope| scope.as_str().eq_ignore_ascii_case(repository))
+    fn candidates_of_pr(&self, forge: &ForgeOf, found: &Found) -> VecDeque<Candidates> {
+        let Found { pr, body, .. } = found;
+        // Only GitHub has numbers, whose scope is one repository. The PRs can be in
+        // another one.
+        let scope = self.source.scope.first();
+        let scope = scope.and_then(|scope| Repository::parse(scope.as_str()));
+        let is_ours = |place: Place| {
+            let host = place.host.unwrap_or(forge.host);
+            let is_scope =
+                |repository: &Repository| scope.as_ref().is_some_and(|scope| scope.is(repository));
+            host.eq_ignore_ascii_case(self.source.account.github_host())
+                && match place.repository {
+                    Some(name) => Repository::parse(name).is_some_and(|named| is_scope(&named)),
+                    None => is_scope(&forge.repository),
+                }
         };
         let number = pr.number;
         let texts = [
@@ -324,12 +326,20 @@ impl<'a> Issues<'a> {
     /// Connects the first time. None if there is no use in asking.
     fn connect(&mut self) -> Option<&dyn Tracker> {
         if self.tracker.is_none() {
-            let tracker = connect(&self.source);
+            let tracker = tracker::connect_if_allowed(&self.source, Some(limit()));
             self.errors.extend(tracker.as_ref().err().cloned());
             self.tracker = Some(tracker);
         }
         let tracker = self.tracker.as_ref()?.as_ref().ok()?;
         Some(tracker.as_ref())
+    }
+
+    /// Keeps what the adapter wants to remember. The next question connects again, so
+    /// that its time doesn't run while moira does something else.
+    fn disconnect(&mut self) {
+        if let Some(Ok(tracker)) = self.tracker.take_if(|tracker| tracker.is_ok()) {
+            TrackerFile::of(&self.source).save_facts(tracker.facts());
+        }
     }
 
     /// Reads the Issues with these keys, unless it did already.
@@ -366,20 +376,20 @@ impl<'a> Issues<'a> {
 
     /// The Issues the Tracker itself ties to these branches.
     fn find_by_branch(&mut self, branches: &[String]) -> Vec<(String, Issue)> {
-        let mut found = Vec::new();
-        for branches in branches.chunks(AT_ONCE) {
-            let Some(tracker) = self.connect() else {
-                break;
-            };
-            let issues = parallel::map(branches, |branch| tracker.find_by_branch(branch));
-            let errors = issues.iter().filter_map(|issue| issue.as_ref().err());
-            let errors: Vec<Error> = errors.cloned().collect();
-            let down = errors.iter().find(|error| error.is_of_source()).cloned();
-            self.failed(errors, down);
-            let issues = branches.iter().zip(issues);
-            found.extend(issues.filter_map(|(branch, issue)| Some((branch.clone(), issue.ok()??))));
+        if branches.is_empty() {
+            return Vec::new();
         }
-        found
+        let Some(tracker) = self.connect() else {
+            return Vec::new();
+        };
+        let issues = tracker.find_by_branches(branches);
+        let down = tracker::failure_of_tracker(&issues).cloned();
+        let errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
+        self.failed(errors.cloned().collect(), down);
+        let issues = issues.into_iter();
+        issues
+            .filter_map(|(branch, issue)| Some((branch, issue.ok()??)))
+            .collect()
     }
 
     /// Keeps what went wrong, and why there is no use in asking again, if so.
@@ -390,17 +400,9 @@ impl<'a> Issues<'a> {
         }
         self.errors.extend(errors);
         if let Some(error) = down {
+            self.disconnect();
             self.tracker = Some(Err(error));
         }
-    }
-}
-
-fn connect(source: &TrackerOf) -> Result<Box<dyn Tracker>, Error> {
-    let cached = TrackerFile::of(source).load();
-    let service = source.account.kind().name();
-    match cached.standing.refusal(service, clock::now()) {
-        Some(error) => Err(error),
-        None => tracker::connect(source, cached.facts, Some(limit())),
     }
 }
 
@@ -411,12 +413,16 @@ fn limit() -> Limit {
     }
 }
 
-/// The PRs of these branches with their bodies, and what went wrong.
-fn read_prs(
-    forge: &ForgeOf,
-    path: &str,
-    branches: &[String],
-) -> (Vec<(String, PullRequest, String)>, Vec<Error>) {
+/// The PR of a branch.
+struct Found {
+    branch: String,
+    pr: PullRequest,
+    /// Empty if it couldn't be read.
+    body: String,
+}
+
+/// The PRs of these branches, and what went wrong.
+fn read_prs(forge: &ForgeOf, path: &str, branches: &[String]) -> (Vec<Found>, Vec<Error>) {
     let file = ForgeFile::of(forge);
     let refusal = file.load().standing.refusal("GitHub", clock::now());
     let connect = || Github::connect(forge.host, forge.access, limit());
@@ -436,18 +442,15 @@ fn read_prs(
     }
     let numbers: Vec<u64> = prs.iter().map(|(_, pr)| pr.number).collect();
     // Without the bodies there are still the titles.
-    let bodies = github
-        .bodies(&forge.repository, &numbers)
-        .unwrap_or_else(|error| {
-            errors.push(error);
-            BTreeMap::new()
-        });
+    let (bodies, error) = github.bodies(&forge.repository, &numbers);
+    errors.extend(error);
     for error in &errors {
         file.source_file().record_rate_limit(error);
     }
-    let prs = prs.into_iter().map(|(branch, pr)| {
-        let body = bodies.get(&pr.number).cloned().unwrap_or_default();
-        (branch, pr, body)
+    let prs = prs.into_iter().map(|(branch, pr)| Found {
+        body: bodies.get(&pr.number).cloned().unwrap_or_default(),
+        branch,
+        pr,
     });
     (prs.collect(), errors)
 }

@@ -7,6 +7,7 @@ use std::process::{Child, Stdio};
 use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use serde_json::{Value, json};
 
+use crate::forge::{forge_config, set_origin};
 use crate::http::{Github, Linear, Orbit};
 use crate::sandbox::{Run, Sandbox, sandbox as orbit_sandbox};
 
@@ -29,11 +30,7 @@ pub fn sandbox(linear: &Linear, github: &Github, branches: &[&str]) -> Sandbox {
     sandbox.repo("home/moira");
     sandbox.bind_to_linear_at("home/moira", &linear.server.url);
     let config = sandbox.read_config();
-    let url = &github.server.url;
-    let token = sandbox.path("home/token");
-    let forge = format!("[forge.\"127.0.0.1\"]\nbase_url = {url:?}\ntoken_file = {token:?}\n");
-    sandbox.config(&format!("{config}{forge}"));
-    set_origin(&sandbox);
+    add_forge(&sandbox, github, &config);
     for branch in branches {
         sandbox.worktree("home/moira", branch);
     }
@@ -43,9 +40,11 @@ pub fn sandbox(linear: &Linear, github: &Github, branches: &[&str]) -> Sandbox {
     sandbox
 }
 
-fn set_origin(sandbox: &Sandbox) {
-    let url = "git@127.0.0.1:acme/shop.git";
-    sandbox.run_in("home/moira", "git", &["config", "remote.origin.url", url]);
+/// Adds this GitHub to the config, with the PRs of `home/moira` in `acme/shop`.
+fn add_forge(sandbox: &Sandbox, github: &Github, config: &str) {
+    let forge = forge_config(sandbox, &github.server.url);
+    sandbox.config(&format!("{config}{forge}"));
+    set_origin(sandbox, "git@127.0.0.1:acme/shop.git");
 }
 
 fn linear_issue(key: &str, title: &str) -> Value {
@@ -280,6 +279,54 @@ fn without_the_tracker_the_name_and_the_pr_still_count() {
 }
 
 #[test]
+fn one_failed_lookup_by_branch_does_not_stop_the_others() {
+    let linear = Linear::start();
+    let github = Github::start();
+    let sandbox = sandbox(&linear, &github, &["a", "b"]);
+    prs(&github, &[("ENG-1", ""), ("ENG-404", "")]);
+    let operation = Linear::operation("IssueByBranch");
+    linear.server.reply_once(&operation, 502, "", "{}");
+
+    let run = sandbox.moira_in("home/moira", &GUESS);
+
+    assert_eq!(run.code, Some(1));
+    let json = run.json();
+    let origin = json!({"from": "pr_title", "pr": 1});
+    let matches = json!([found("a", "ENG-1", "First", &origin)]);
+    assert_eq!(json["matches"], matches);
+    assert_eq!(json["not_found"][0]["key"], "ENG-404");
+    assert_eq!(json["errors"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_worktree_in_the_middle_of_a_rebase_is_not_left_out() {
+    let linear = Linear::start();
+    let github = Github::start();
+    let sandbox = sandbox(&linear, &github, &["eng-1"]);
+    sandbox.commit("home/moira.eng-1", "Second");
+    let args = [
+        "rebase",
+        "--quiet",
+        "--force-rebase",
+        "--exec=false",
+        "HEAD~1",
+    ];
+    let output = sandbox
+        .command("git")
+        .current_dir(sandbox.dir("home/moira.eng-1"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "the rebase stops at `false`");
+
+    let json = guess(&sandbox);
+
+    let origin = json!({"from": "branch_name"});
+    let matches = json!([found("eng-1", "ENG-1", "First", &origin)]);
+    assert_eq!(json["matches"], matches);
+}
+
+#[test]
 fn without_the_forge_the_other_lookups_still_run() {
     let linear = Linear::start();
     let github = Github::start();
@@ -308,19 +355,22 @@ plain  no Issue found
 /// A bare number is of the repository the PR is in.
 #[test]
 fn a_github_key_has_to_be_of_the_repository_of_the_issues() {
-    for (scope, matched) in [("acme/shop", true), ("acme/other", false)] {
+    let url = "Closes https://127.0.0.1/acme/shop/issues/42";
+    for (scope, body, matched) in [
+        ("acme/shop", "Closes #42", true),
+        ("Acme/Shop", url, true),
+        ("acme/other", "Closes #42", false),
+        ("acme/other", url, false),
+        ("acme/other", "Closes acme/other#42", true),
+    ] {
         let github = Github::start();
         let sandbox = Sandbox::new();
         sandbox.repo("home/moira");
         sandbox.bind_to_github_at("home/moira", &github.server.url);
         let config = sandbox.read_config().replace("acme/shop", scope);
-        let url = &github.server.url;
-        let token = sandbox.path("home/token");
-        let forge = format!("[forge.\"127.0.0.1\"]\nbase_url = {url:?}\ntoken_file = {token:?}\n");
-        sandbox.config(&format!("{config}{forge}"));
-        set_origin(&sandbox);
+        add_forge(&sandbox, &github, &config);
         sandbox.worktree("home/moira", "login");
-        prs(&github, &[("Login", "Closes #42")]);
+        prs(&github, &[("Login", body)]);
         github.replies("Issue", "issue_42");
 
         let json = guess(&sandbox);
@@ -328,7 +378,7 @@ fn a_github_key_has_to_be_of_the_repository_of_the_issues() {
         let origin = json!({"from": "pr_body", "pr": 1});
         let matches = [found("login", "#42", "Fix the login", &origin)];
         let expected = if matched { &matches[..] } else { &[] };
-        assert_eq!(json["matches"], json!(expected), "{scope}");
+        assert_eq!(json["matches"], json!(expected), "{scope}: {body}");
     }
 }
 
@@ -413,10 +463,14 @@ impl Terminal {
     }
 
     /// Everything it showed, once it ended well.
-    fn finish(mut self) -> String {
+    fn finish(self) -> String {
+        self.finish_with(0)
+    }
+
+    fn finish_with(mut self, code: i32) -> String {
         while self.read() {}
         let status = self.child.wait().unwrap();
-        assert_eq!(status.code(), Some(0), "{}", self.shown);
+        assert_eq!(status.code(), Some(code), "{}", self.shown);
         self.shown
     }
 }
@@ -471,6 +525,52 @@ plain  no Issue found
 }
 
 #[test]
+fn a_branch_deleted_while_deciding_is_not_linked() {
+    let linear = Linear::start();
+    let github = Github::start();
+    let sandbox = sandbox(&linear, &github, &["eng-1"]);
+
+    let mut terminal = Terminal::start(&sandbox, "home/moira", &["link", "--guess"]);
+    terminal.wait_for("Link eng-1 to ENG-1?");
+    let folder = sandbox.path("home/moira.eng-1");
+    sandbox.run_in("home/moira", "git", &["worktree", "remove", &folder]);
+    sandbox.run_in("home/moira", "git", &["branch", "--quiet", "-D", "eng-1"]);
+    terminal.answer("Link eng-1 to ENG-1?", "y\n");
+
+    let shown = terminal.finish();
+    assert!(
+        shown.contains("there is no branch eng-1 any more"),
+        "{shown}"
+    );
+    assert_eq!(sandbox.state_of("home/moira"), json!({}));
+}
+
+#[test]
+fn a_link_that_cannot_be_stored_does_not_end_the_rest() {
+    let linear = Linear::start();
+    let github = Github::start();
+    let sandbox = sandbox(&linear, &github, &["eng-1", "eng-2", "plain"]);
+
+    let mut terminal = Terminal::start(&sandbox, "home/moira", &["link", "--guess"]);
+    terminal.wait_for("Link eng-1 to ENG-1?");
+    let lock = File::open(sandbox.dir("state/moira/state.lock")).unwrap();
+    lock.lock().unwrap();
+    terminal.answer("Link eng-1 to ENG-1?", "y\n");
+    terminal.wait_for("Link eng-2 to ENG-2?");
+    drop(lock);
+    terminal.answer("Link eng-2 to ENG-2?", "y\n");
+
+    let shown = terminal.finish_with(1);
+    assert!(
+        shown.contains("error: the Worktree isn't linked to ENG-1"),
+        "{shown}"
+    );
+    assert!(shown.contains("plain  no Issue found"), "{shown}");
+    let stored = json!({"worktrees": {"eng-2": {"issue": "ENG-2"}}});
+    assert_eq!(sandbox.state_of("home/moira"), stored);
+}
+
+#[test]
 fn the_end_of_the_input_confirms_nothing() {
     let linear = Linear::start();
     let github = Github::start();
@@ -500,4 +600,10 @@ fn a_tracker_without_branches_is_only_asked_for_the_keys() {
     assert_eq!(json["matches"][0]["key"], "MOIRA-9");
     assert_eq!(json["unmatched"], json!([no_match("plain")]));
     assert_eq!(run.code, Some(0), "{run:?}");
+
+    // What Orbit said about itself is remembered.
+    let first = orbit.server.take_paths();
+    guess(&sandbox);
+    let second = orbit.server.take_paths();
+    assert!(second.len() < first.len(), "{first:?} {second:?}");
 }

@@ -89,7 +89,7 @@ pub fn key_format<'a>(config: &'a Config, project: &str) -> Result<KeyFormat<'a>
 
 /// Stores the Issue Link of a branch, unless its link changed since moira saw it as
 /// `seen`. Returns the link it has then, if that is to another Issue.
-pub fn store_unless_changed(
+fn store_unless_changed(
     store: &Store,
     project: &str,
     branch: &str,
@@ -108,8 +108,31 @@ pub fn store_unless_changed(
 }
 
 /// What to say when a branch got this other link while moira was busy.
-pub fn linked_meanwhile(branch: &str, other: &str) -> String {
+fn linked_meanwhile(branch: &str, other: &str) -> String {
     format!("{branch} was linked to {other} in the meantime, so it stays that")
+}
+
+/// What to say when this error kept moira from storing a link.
+pub fn not_linked(error: &Error, project: &str, branch: &str, key: &str) -> String {
+    format!(
+        "the Worktree isn't linked to {key}: {}. To link it, run `moira link {} --branch {} \
+         --project {}`",
+        error.message,
+        quoted(key),
+        quoted(branch),
+        quoted(project)
+    )
+}
+
+/// Stores a match the user confirmed for a branch that had no link. Returns why it
+/// didn't, if that changed while they were deciding.
+pub fn store_confirmed(project: &str, branch: &str, key: &str) -> Result<Option<String>, Error> {
+    if !project::find_branch(project, branch)?.here {
+        let message = format!("there is no branch {branch} any more, so it isn't linked");
+        return Ok(Some(message));
+    }
+    let other = store_unless_changed(&Store::open()?, project, branch, key, None)?;
+    Ok(other.map(|other| linked_meanwhile(branch, &other)))
 }
 
 /// Stores that the Worktree moira just opened is for this Issue, unless its link
@@ -127,14 +150,7 @@ pub fn store_opened(
     }
     match store_unless_changed(store, project, branch, key, seen) {
         Ok(other) => other.map(|other| linked_meanwhile(branch, &other)),
-        Err(error) => Some(format!(
-            "the Worktree isn't linked to {key}: {}. To link it, run `moira link {} \
-             --branch {} --project {}`",
-            error.message,
-            quoted(key),
-            quoted(branch),
-            quoted(project)
-        )),
+        Err(error) => Some(not_linked(&error, project, branch, key)),
     }
 }
 

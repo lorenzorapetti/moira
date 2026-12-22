@@ -8,6 +8,8 @@ mod orbit;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cache::TrackerFile;
+use crate::clock;
 use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::{Budget, Limit};
@@ -55,18 +57,7 @@ pub trait Tracker: Send + Sync {
     /// Reads several Issues. Once the Tracker itself fails, it doesn't ask for
     /// the rest, which then have the same error.
     fn get_many(&self, keys: &[String]) -> Vec<(String, Result<Issue, Error>)> {
-        let mut found = Vec::new();
-        let mut down: Option<Error> = None;
-        for keys in keys.chunks(AT_ONCE) {
-            if let Some(error) = &down {
-                found.extend(keys.iter().map(|key| (key.clone(), Err(error.clone()))));
-                continue;
-            }
-            let issues = parallel::map(keys, |key| (key.clone(), self.get(key)));
-            down = failure_of_tracker(&issues).cloned();
-            found.extend(issues);
-        }
-        found
+        ask_each(keys, |key| self.get(key))
     }
 
     /// The Issues assigned to me in its scope, done and cancelled ones included.
@@ -79,6 +70,12 @@ pub trait Tracker: Send + Sync {
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.
     fn find_by_branch(&self, _branch: &str) -> Result<Option<Issue>, Error> {
         Ok(None)
+    }
+
+    /// The same for several branches. Once the Tracker itself fails, it doesn't ask
+    /// for the rest, which then have the same error.
+    fn find_by_branches(&self, branches: &[String]) -> Vec<(String, Result<Option<Issue>, Error>)> {
+        ask_each(branches, |branch| self.find_by_branch(branch))
     }
 
     /// The branch name the Tracker suggests for an Issue, if it does that.
@@ -97,14 +94,35 @@ pub trait Tracker: Send + Sync {
     fn facts(&self) -> Value;
 }
 
-/// Why the Tracker failed, and not just some of these Issues.
-pub fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Error> {
-    let mut errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
+/// Asks about each of these, some at the same time, until the Tracker itself fails.
+fn ask_each<T: Send>(
+    asked: &[String],
+    ask: impl Fn(&str) -> Result<T, Error> + Sync,
+) -> Vec<(String, Result<T, Error>)> {
+    let mut answers = Vec::new();
+    let mut down: Option<Error> = None;
+    for asked in asked.chunks(AT_ONCE) {
+        if let Some(error) = &down {
+            answers.extend(asked.iter().map(|one| (one.clone(), Err(error.clone()))));
+            continue;
+        }
+        let some = parallel::map(asked, |one| (one.clone(), ask(one)));
+        down = failure_of_tracker(&some).cloned();
+        answers.extend(some);
+    }
+    answers
+}
+
+/// Why the Tracker failed, and not just some of these questions.
+pub fn failure_of_tracker<T>(answers: &[(String, Result<T, Error>)]) -> Option<&Error> {
+    let mut errors = answers
+        .iter()
+        .filter_map(|(_, answer)| answer.as_ref().err());
     if let Some(error) = errors.clone().find(|error| error.is_of_account()) {
         return Some(error);
     }
-    // One Issue can be what the Tracker fails on, but hardly all of them.
-    let all_failed = errors.clone().filter(|error| error.is_of_source()).count() == issues.len();
+    // One question can be what the Tracker fails on, but hardly all of them.
+    let all_failed = errors.clone().filter(|error| error.is_of_source()).count() == answers.len();
     errors.next().filter(|_| all_failed)
 }
 
@@ -114,6 +132,20 @@ pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, T
         .iter()
         .filter_map(|path| Some((*path, config.tracker(path)?)))
         .collect()
+}
+
+/// The adapter for a Project's Tracker with what the cache knows, unless the Tracker
+/// said not to ask it for now.
+pub fn connect_if_allowed(
+    tracker: &TrackerOf,
+    limit: Option<Limit>,
+) -> Result<Box<dyn Tracker>, Error> {
+    let cached = TrackerFile::of(tracker).load();
+    let service = tracker.account.kind().name();
+    match cached.standing.refusal(service, clock::now()) {
+        Some(error) => Err(error),
+        None => connect(tracker, cached.facts, limit),
+    }
 }
 
 /// The adapter for a Project's Tracker, with the facts of the run before.

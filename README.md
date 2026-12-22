@@ -189,7 +189,7 @@ Run `moira link --guess` in the Project's repo. For each Worktree without a stor
 
 1. The key in the branch's name, as in `moira list`.
 2. The Issue the Tracker itself ties to the branch. Only Linear does that.
-3. A key in the title, or else in the body, of the branch's [PR](#prs). If there are several, the one after a word such as `Closes` or `Fixes` wins. If that leaves several, moira shows them and you choose.
+3. A key in the title, or else in the body, of the branch's [PR](#prs). If the title has several, or the body does, the one after a word such as `Closes` or `Fixes` wins. A key in the title still comes before one the body closes. If several are left, moira shows them and you choose.
 
 It shows each match with the Issue's title and where it comes from, and asks before it stores the link:
 
@@ -198,9 +198,9 @@ login  ENG-12  Fix the login  (from the title of PR #51)
 Link login to ENG-12? [y/N]
 ```
 
-Only keys in the Project's `scope` count. In a PR, `#42` is an Issue of the PR's own repository, and `owner/name#42` one of another. A key the Tracker doesn't have is reported and not offered. For Worktrees without a match, it prints the `moira link KEY --branch BRANCH` to run yourself.
+Only keys in the Project's `scope` count. In a PR, `#42` is an Issue of the PR's own repository, and `owner/name#42` or the URL of an Issue can be of another. A key the Tracker doesn't have is reported and not offered. For Worktrees without a match, it prints the `moira link KEY --branch BRANCH` to run yourself.
 
-Unlike `moira list`, it asks the Tracker and the Forge right away. If one of them fails, it says so, goes on with what it can still find, and exits 1. A match it couldn't check with the Tracker has the title "title unknown". It never Starts an Issue or changes anything in the Tracker or the Forge. With `--json`, or without a terminal, it only shows the matches and stores nothing.
+Unlike `moira list`, it asks the Tracker and the Forge right away. If one of them fails, it says so, goes on with what it can still find, and exits 1. It also exits 1 if it couldn't store a link you confirmed. A match it couldn't check with the Tracker has the title "title unknown". It never Starts an Issue or changes anything in the Tracker or the Forge. With `--json`, or without a terminal, it only shows the matches and stores nothing.
 
 ### How long a link lasts
 

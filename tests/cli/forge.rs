@@ -20,13 +20,13 @@ pub fn sandbox(github: &Github) -> Sandbox {
     sandbox
 }
 
-fn forge_config(sandbox: &Sandbox, url: &str) -> String {
+pub fn forge_config(sandbox: &Sandbox, url: &str) -> String {
     let token = sandbox.path("home/forge-token");
     std::fs::write(&token, "forge_test\n").unwrap();
     format!("[forge.\"127.0.0.1\"]\nbase_url = {url:?}\ntoken_file = {token:?}\n")
 }
 
-fn set_origin(sandbox: &Sandbox, url: &str) {
+pub fn set_origin(sandbox: &Sandbox, url: &str) {
     sandbox.run_in("home/moira", "git", &["config", "remote.origin.url", url]);
 }
 

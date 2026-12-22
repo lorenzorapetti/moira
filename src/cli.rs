@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
-use crate::guess::{self, Match, Named, Origin, Unmatched};
+use crate::guess::{self, Guesses, Match, Named, Origin, Unmatched};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
@@ -24,7 +24,6 @@ use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
 use crate::session_link;
 use crate::start;
-use crate::state::Store;
 use crate::wt::{self, Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
@@ -701,13 +700,15 @@ fn print_linked(linked: &Linked, json: bool) {
 }
 
 /// Asks about each Issue found for a Worktree without a stored link, if somebody is
-/// there to answer. Exits 1 if the Tracker or the Forge failed, after the rest.
+/// there to answer. Exits 1 if the Tracker or the Forge failed or a link couldn't be
+/// stored, after the rest.
 fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode, Error> {
     let guesses = guess::find(config, project)?;
-    let code = ExitCode::from(u8::from(!guesses.errors.is_empty()));
+    let code = |has_failed| ExitCode::from(u8::from(has_failed));
+    let has_failed = !guesses.errors.is_empty();
     if json {
         print(&json!(guesses));
-        return Ok(code);
+        return Ok(code(has_failed));
     }
     for error in &guesses.errors {
         eprintln!("error: {}", error.message);
@@ -722,11 +723,20 @@ fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode,
     if guesses.matches.is_empty() && guesses.unmatched.is_empty() {
         print(&"No Worktree is without a stored Issue Link");
     }
+    let all_stored = offer_matches(&guesses);
+    print_unmatched(&guesses);
+    Ok(code(has_failed || !all_stored))
+}
+
+/// Shows each match, and stores those the user confirms. False if one of these
+/// couldn't be stored.
+fn offer_matches(guesses: &Guesses) -> bool {
     let mut asks = io::stdin().is_terminal() && io::stdout().is_terminal();
     if !asks && !guesses.matches.is_empty() {
         eprintln!("warning: this only shows the matches: run it in a terminal to store them");
     }
     let path = &guesses.project_path;
+    let mut all_stored = true;
     for found in &guesses.matches {
         let Match {
             branch,
@@ -741,19 +751,28 @@ fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode,
             continue;
         }
         match confirm(&format!("Link {branch} to {key}?")) {
-            Some(true) => {
-                match links::store_unless_changed(&Store::open()?, path, branch, key, None)? {
-                    None => print(&format_args!("{branch} is for {key}")),
-                    Some(other) => {
-                        eprintln!("warning: {}", links::linked_meanwhile(branch, &other));
-                    }
+            Some(true) => match links::store_confirmed(path, branch, key) {
+                Ok(None) => print(&format_args!("{branch} is for {key}")),
+                Ok(Some(reason)) => eprintln!("warning: {reason}"),
+                Err(error) => {
+                    all_stored = false;
+                    let message = links::not_linked(&error, path, branch, key);
+                    eprintln!("error: {message}");
                 }
-            }
+            },
             Some(false) => {}
             // Nobody answers the others either.
             None => asks = false,
         }
     }
+    all_stored
+}
+
+fn print_unmatched(guesses: &Guesses) {
+    let project = match guesses.is_current {
+        true => String::new(),
+        false => format!(" --project {}", links::quoted(&guesses.project_path)),
+    };
     for Unmatched { branch, several } in &guesses.unmatched {
         if several.is_empty() {
             print(&format_args!("{branch}  no Issue found"));
@@ -764,16 +783,11 @@ fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode,
                 print(&format_args!("  {key}  {title}"));
             }
         }
-        let project = match guesses.is_current {
-            true => String::new(),
-            false => format!(" --project {}", links::quoted(path)),
-        };
         let branch = links::quoted(branch);
         print(&format_args!(
             "  to link it: moira link KEY --branch {branch}{project}"
         ));
     }
-    Ok(code)
 }
 
 fn describe_title(title: Option<&str>) -> &str {
