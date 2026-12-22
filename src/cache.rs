@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::clock::{self, Time};
 use crate::config::{BaseUrl, Text, TrackerOf};
-use crate::error::Error;
+use crate::error::{Error, Kind};
 use crate::tracker::Issue;
 use crate::wt::Listing;
 use crate::xdg;
@@ -38,7 +38,8 @@ pub fn load_listing(project: &str) -> Option<Listing> {
     (entry.project == project).then_some(entry.listing)
 }
 
-/// Saves the `wt list` of a Project. A failure is only worth a warning.
+/// Saves the `wt list` of a Project, without a lock: the last writer wins. A
+/// failure is only worth a warning.
 pub fn save_listing(project: &str, listing: &Listing) {
     let Some(file) = listing_file(project) else {
         return;
@@ -48,7 +49,7 @@ pub fn save_listing(project: &str, listing: &Listing) {
     }
 }
 
-/// Replaces the file in one step and without a lock: the last writer wins.
+/// Replaces the file in one step, so that readers need no lock.
 fn replace(file: &Path, entry: &impl Serialize) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
@@ -63,11 +64,18 @@ fn listing_file(project: &str) -> Option<PathBuf> {
     Some(xdg::cache_dir()?.join(VERSION).join("wt-list").join(name))
 }
 
+/// Which Tracker account a file is about.
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
+struct Identity {
+    account: String,
+    base_url: String,
+}
+
 /// What the cache has of one network source: a Tracker account.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Source {
-    /// The account's name and server. A file about another one counts as missing.
-    identity: (String, String),
+    /// A file about another account or server counts as missing.
+    identity: Identity,
     /// What its adapter remembers.
     pub facts: Option<Value>,
     /// By the path of the Project's main worktree.
@@ -80,9 +88,9 @@ pub struct Source {
 #[derive(Default, Deserialize, Serialize)]
 pub struct Fetched {
     scope: Vec<Text>,
-    /// When the last refresh that worked began.
+    /// When the last refresh that got my Issues began to ask for them.
     pub at: Option<Time>,
-    /// Why the last refresh failed, if it did.
+    /// What failed in the last refresh. It can be only some Issues of Worktrees.
     pub error: Option<Error>,
     /// The keys of my Issues, in the Tracker's order.
     pub mine: Vec<String>,
@@ -97,11 +105,44 @@ struct Dated {
     issue: Result<Issue, Error>,
 }
 
+/// How the refresh of one Project went.
+pub struct Refresh<'a> {
+    /// The path of its main worktree.
+    pub project: &'a str,
+    pub scope: &'a [Text],
+    /// When it began to ask the source.
+    pub began: Time,
+    pub result: Result<Found, Error>,
+}
+
 /// What a refresh found for one Project.
 pub struct Found {
     pub mine: Vec<Issue>,
     /// The other Issues of its Worktrees, by the key moira asked for.
     pub others: Vec<(String, Result<Issue, Error>)>,
+}
+
+impl Found {
+    /// Why some of the other Issues couldn't be read. One the Tracker doesn't
+    /// have is no failure, since a guess can be wrong.
+    pub fn failure(&self) -> Option<Error> {
+        let mut failures: Vec<(&Error, Vec<&str>)> = Vec::new();
+        for (key, issue) in &self.others {
+            let Err(error) = issue else { continue };
+            if error.kind == Kind::NotFound {
+                continue;
+            }
+            let mut known = failures.iter_mut();
+            match known.find(|(known, _)| known.message == error.message) {
+                Some((_, keys)) => keys.push(key),
+                None => failures.push((error, vec![key])),
+            }
+        }
+        Error::join(failures.into_iter().map(|(error, keys)| {
+            let message = format!("{}: {}", keys.join(", "), error.message);
+            Error::new(error.kind, message)
+        }))
+    }
 }
 
 impl Source {
@@ -116,16 +157,16 @@ impl Source {
         self.issues.get(key).map(|dated| &dated.issue)
     }
 
-    /// Adds what a refresh that began at `began` got for a Project. Whatever is
-    /// newer than that stays, such as the result of a Start in the meantime.
-    fn add(
-        &mut self,
-        path: &str,
-        scope: &[Text],
-        began: Time,
-        result: Result<Found, Error>,
-        now: Time,
-    ) {
+    /// Adds what a refresh got for a Project. Whatever is newer than its
+    /// beginning stays, such as the result of a Start in the meantime. So does an
+    /// Issue it couldn't read.
+    fn add(&mut self, refresh: Refresh, now: Time) {
+        let Refresh {
+            project: path,
+            scope,
+            began,
+            result,
+        } = refresh;
         // A time in the future comes from a clock that was wrong.
         let is_newer = |at: Time| began < at && at <= now;
         let project = self.projects.entry(path.to_owned()).or_default();
@@ -138,7 +179,7 @@ impl Source {
         if project.at.is_some_and(is_newer) {
             return;
         }
-        let Found { mine, others } = match result {
+        let found = match result {
             Ok(found) => found,
             Err(error) => {
                 project.error = Some(error);
@@ -146,11 +187,16 @@ impl Source {
             }
         };
         project.at = Some(began);
-        project.error = None;
+        project.error = found.failure();
+        let Found { mine, others } = found;
         project.mine = mine.iter().map(|issue| issue.key.clone()).collect();
         project.others = others.iter().map(|(key, _)| key.clone()).collect();
         let mine = mine.into_iter().map(|issue| (issue.key.clone(), Ok(issue)));
         for (key, issue) in mine.chain(others) {
+            let unread = matches!(&issue, Err(error) if error.kind != Kind::NotFound);
+            if unread {
+                continue;
+            }
             if !self.issues.get(&key).is_some_and(|old| is_newer(old.at)) {
                 self.issues.insert(key, Dated { at: began, issue });
             }
@@ -169,7 +215,7 @@ impl Source {
 pub struct SourceFile {
     /// Without its extension. None if there is no place for a cache.
     path: Option<PathBuf>,
-    identity: (String, String),
+    identity: Identity,
 }
 
 impl SourceFile {
@@ -179,7 +225,10 @@ impl SourceFile {
         let file = format!("tracker-{:016x}", hash(name));
         Self {
             path: xdg::cache_dir().map(|dir| dir.join(VERSION).join("sources").join(file)),
-            identity: (name.to_owned(), url.map_or("", BaseUrl::as_str).to_owned()),
+            identity: Identity {
+                account: name.to_owned(),
+                base_url: url.map_or("", BaseUrl::as_str).to_owned(),
+            },
         }
     }
 
@@ -205,14 +254,7 @@ impl SourceFile {
 
     /// Saves what a refresh got for one Project. A failure is only worth a
     /// warning.
-    pub fn save(
-        &self,
-        project: &str,
-        scope: &[Text],
-        began: Time,
-        result: Result<Found, Error>,
-        facts: Option<Value>,
-    ) {
+    pub fn save(&self, refresh: Refresh, facts: Option<Value>) {
         let Some(path) = &self.path else {
             return;
         };
@@ -222,7 +264,7 @@ impl SourceFile {
             let _lock = self.lock("write.lock").transpose()?;
             let mut source = self.load();
             source.facts = facts.or(source.facts);
-            source.add(project, scope, began, result, clock::now());
+            source.add(refresh, clock::now());
             replace(&file, &source)
         };
         if let Err(error) = save() {
@@ -278,6 +320,16 @@ mod tests {
         })
     }
 
+    /// The refresh of a Project without a scope.
+    fn refresh(project: &str, began: Time, result: Result<Found, Error>) -> Refresh<'_> {
+        Refresh {
+            project,
+            scope: &[],
+            began,
+            result,
+        }
+    }
+
     fn state<'a>(source: &'a Source, key: &str) -> Option<&'a str> {
         let issue = source.issue(key)?.as_ref().unwrap();
         Some(&issue.state)
@@ -286,11 +338,11 @@ mod tests {
     #[test]
     fn an_older_refresh_does_not_overwrite_a_newer_one() {
         let mut source = Source::default();
-        source.add(PROJECT, &[], 200, found(&[issue("A-1", "new")]), 300);
+        source.add(refresh(PROJECT, 200, found(&[issue("A-1", "new")])), 300);
 
-        source.add(PROJECT, &[], 100, found(&[issue("A-1", "old")]), 300);
+        source.add(refresh(PROJECT, 100, found(&[issue("A-1", "old")])), 300);
         let failure = Err(Error::new(Kind::Unavailable, "down"));
-        source.add(PROJECT, &[], 100, failure, 300);
+        source.add(refresh(PROJECT, 100, failure), 300);
 
         assert_eq!(state(&source, "A-1"), Some("new"));
         let project = source.project(PROJECT, &[]).unwrap();
@@ -303,10 +355,10 @@ mod tests {
     #[test]
     fn an_issue_updated_since_the_refresh_began_stays() {
         let mut source = Source::default();
-        source.add("/other", &[], 200, found(&[issue("A-1", "new")]), 300);
+        source.add(refresh("/other", 200, found(&[issue("A-1", "new")])), 300);
 
         let both = [issue("A-1", "old"), issue("A-2", "old")];
-        source.add(PROJECT, &[], 100, found(&both), 300);
+        source.add(refresh(PROJECT, 100, found(&both)), 300);
 
         assert_eq!(state(&source, "A-1"), Some("new"));
         assert_eq!(state(&source, "A-2"), Some("old"));
@@ -315,15 +367,10 @@ mod tests {
     #[test]
     fn a_time_in_the_future_is_overwritten() {
         let mut source = Source::default();
-        source.add(
-            PROJECT,
-            &[],
-            900,
-            found(&[issue("A-1", "wrong clock")]),
-            900,
-        );
+        let wrong = found(&[issue("A-1", "wrong clock")]);
+        source.add(refresh(PROJECT, 900, wrong), 900);
 
-        source.add(PROJECT, &[], 100, found(&[issue("A-1", "right")]), 200);
+        source.add(refresh(PROJECT, 100, found(&[issue("A-1", "right")])), 200);
 
         assert_eq!(state(&source, "A-1"), Some("right"));
     }
@@ -331,10 +378,10 @@ mod tests {
     #[test]
     fn issues_no_project_has_any_more_are_dropped() {
         let mut source = Source::default();
-        source.add(PROJECT, &[], 100, found(&[issue("A-1", "")]), 100);
-        source.add("/other", &[], 100, found(&[issue("A-2", "")]), 100);
+        source.add(refresh(PROJECT, 100, found(&[issue("A-1", "")])), 100);
+        source.add(refresh("/other", 100, found(&[issue("A-2", "")])), 100);
 
-        source.add(PROJECT, &[], 200, found(&[]), 200);
+        source.add(refresh(PROJECT, 200, found(&[])), 200);
 
         assert_eq!(state(&source, "A-1"), None);
         assert_eq!(state(&source, "A-2"), Some(""));

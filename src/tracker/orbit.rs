@@ -196,7 +196,7 @@ impl Orbit {
             facts.states.insert(project.to_owned(), Dated::new(states));
             state.ok_or_else(|| {
                 let message = "Orbit has an Issue in a state it doesn't list, try again";
-                Error::new(Kind::Unavailable, message)
+                Error::new(Kind::Conflict, message)
             })
         })
     }

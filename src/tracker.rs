@@ -7,7 +7,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{Account, StateKind, Text, TrackerKind};
+use crate::config::{Account, Config, StateKind, Text, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 
 /// How many Issues are read one by one at the same time.
@@ -30,24 +30,31 @@ pub struct Issue {
 pub trait Tracker: Send + Sync {
     fn get(&self, key: &str) -> Result<Issue, Error>;
 
-    /// Reads several Issues. It stops early, without the rest, once the
-    /// Tracker itself fails.
+    /// Reads several Issues. Once the Tracker itself fails, it doesn't ask for
+    /// the rest, which then have the same error.
     fn get_many(&self, keys: &[String]) -> Vec<(String, Result<Issue, Error>)> {
         let mut found = Vec::new();
+        let mut down: Option<Error> = None;
         for keys in keys.chunks(AT_ONCE) {
-            thread::scope(|scope| {
+            if let Some(error) = &down {
+                found.extend(keys.iter().map(|key| (key.clone(), Err(error.clone()))));
+                continue;
+            }
+            let issues: Vec<_> = thread::scope(|scope| {
                 let threads: Vec<_> = keys
                     .iter()
                     .map(|key| (key, scope.spawn(|| self.get(key))))
                     .collect();
-                found.extend(threads.into_iter().map(|(key, thread)| {
-                    let issue = thread.join().expect("reading an Issue doesn't panic");
-                    (key.clone(), issue)
-                }));
+                threads
+                    .into_iter()
+                    .map(|(key, thread)| {
+                        let issue = thread.join().expect("reading an Issue doesn't panic");
+                        (key.clone(), issue)
+                    })
+                    .collect()
             });
-            if found.iter().any(|(_, issue)| failed(issue)) {
-                break;
-            }
+            down = failure_of_tracker(&issues).cloned();
+            found.extend(issues);
         }
         found
     }
@@ -75,14 +82,32 @@ pub trait Tracker: Send + Sync {
     fn facts(&self) -> Value;
 }
 
-/// Whether the Tracker failed, and not just this Issue.
-fn failed(issue: &Result<Issue, Error>) -> bool {
-    issue.as_ref().is_err_and(Error::is_of_source)
+/// Why the Tracker failed, and not just some of these Issues.
+fn failure_of_tracker(issues: &[(String, Result<Issue, Error>)]) -> Option<&Error> {
+    let mut errors = issues.iter().filter_map(|(_, issue)| issue.as_ref().err());
+    if let Some(error) = errors.clone().find(|error| error.is_of_account()) {
+        return Some(error);
+    }
+    // One Issue can be what the Tracker fails on, but hardly all of them.
+    let all_failed = errors.clone().filter(|error| error.is_of_source()).count() == issues.len();
+    errors.next().filter(|_| all_failed)
 }
 
-/// Whether moira has an adapter for this kind of Tracker.
-pub fn is_supported(kind: TrackerKind) -> bool {
-    kind == TrackerKind::Orbit
+/// The Projects at these paths that have a Tracker moira can read.
+pub fn of_projects<'a>(config: &'a Config, paths: &[&'a str]) -> Vec<(&'a str, TrackerOf<'a>)> {
+    paths
+        .iter()
+        .filter_map(|path| Some((*path, config.tracker(path)?)))
+        .filter(|(_, tracker)| is_supported(tracker.account.kind))
+        .collect()
+}
+
+/// Whether `connect` has an adapter for this kind of Tracker.
+fn is_supported(kind: TrackerKind) -> bool {
+    match kind {
+        TrackerKind::Orbit => true,
+        TrackerKind::Linear | TrackerKind::Github => false,
+    }
 }
 
 /// The adapter for an account, with the facts of the run before.

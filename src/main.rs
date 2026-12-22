@@ -18,6 +18,7 @@ mod rex;
 mod state;
 mod token;
 mod tracker;
+mod worktrees;
 mod wt;
 mod xdg;
 

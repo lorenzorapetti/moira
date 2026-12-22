@@ -1,13 +1,12 @@
 //! `moira list`: every Project with its Worktrees and my Issues.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::thread;
 
 use serde::Serialize;
 
-use crate::cache::{self, Source, SourceFile};
-use crate::clock;
+use crate::cache::{Source, SourceFile};
+use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerKind, TrackerOf};
 use crate::error::Error;
 use crate::links::{self, Link};
@@ -15,7 +14,8 @@ use crate::project;
 use crate::reconcile::{self, Stale};
 use crate::state::{self, Store};
 use crate::tracker;
-use crate::wt::{self, Listing, Unmanaged, Wt};
+use crate::worktrees::{self, Worktrees};
+use crate::wt::{self, Unmanaged, Wt};
 
 #[derive(Serialize)]
 pub struct Listed {
@@ -31,9 +31,11 @@ pub struct SourceRow {
     pub name: String,
     pub kind: TrackerKind,
     /// Seconds since it was fetched for the Project where that is the longest
-    /// ago. None if it never was for one of them.
+    /// ago. None if it never was for any of them.
     pub age: Option<u64>,
-    /// Why the last refresh failed, if it did.
+    /// The names of the Projects it was never fetched for.
+    pub never_fetched: Vec<String>,
+    /// What failed in the last refresh, for any of them.
     pub error: Option<Error>,
 }
 
@@ -120,11 +122,7 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let store = Store::open()?;
     let (state, _) = project::register_current(&store)?;
     let paths = project::select(config, &state, project)?;
-    let trackers: Vec<(&str, TrackerOf)> = paths
-        .iter()
-        .filter_map(|path| Some((*path, config.tracker(path)?)))
-        .filter(|(_, tracker)| tracker::is_supported(tracker.account.kind))
-        .collect();
+    let trackers = tracker::of_projects(config, &paths);
     let mut sources = Sources::new();
     for (_, tracker) in &trackers {
         let load = || SourceFile::of(tracker).load();
@@ -152,69 +150,39 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     rows.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
     Ok(Listed {
         projects: rows,
-        sources: source_rows(&trackers, &sources),
+        sources: source_rows(config, &trackers, &sources),
     })
 }
 
-fn source_rows(trackers: &[(&str, TrackerOf)], sources: &Sources) -> Vec<SourceRow> {
+fn source_rows(
+    config: &Config,
+    trackers: &[(&str, TrackerOf)],
+    sources: &Sources,
+) -> Vec<SourceRow> {
     let now = clock::now();
     let row = |(name, source): (&&Text, &Source)| {
         let trackers = trackers.iter().filter(|(_, tracker)| tracker.name == *name);
         let kind = trackers.clone().next()?.1.account.kind;
-        let fetched: Vec<_> = trackers
-            .map(|(path, tracker)| source.project(path, tracker.scope))
-            .collect();
-        // None sorts first, so one Project without a time is enough.
-        let oldest = fetched.iter().map(|fetched| fetched.as_ref()?.at).min();
-        let mut errors = fetched
-            .iter()
-            .filter_map(|fetched| fetched.as_ref()?.error.clone());
+        let mut oldest: Option<Time> = None;
+        let mut never_fetched = Vec::new();
+        let mut errors = Vec::new();
+        for (path, tracker) in trackers {
+            let fetched = source.project(path, tracker.scope);
+            match fetched.and_then(|fetched| fetched.at) {
+                Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
+                None => never_fetched.push(project::name(config, path).to_owned()),
+            }
+            errors.extend(fetched.and_then(|fetched| fetched.error.clone()));
+        }
         Some(SourceRow {
             name: name.as_str().to_owned(),
             kind,
-            age: oldest.flatten().map(|at| now.saturating_sub(at) / 1000),
-            error: errors.next(),
+            age: oldest.map(|at| now.saturating_sub(at) / 1000),
+            never_fetched,
+            error: Error::join(errors),
         })
     };
     sources.iter().filter_map(row).collect()
-}
-
-/// What `wt` or else the cache says about a Project.
-#[derive(Default)]
-pub struct Read {
-    pub listing: Listing,
-    /// It is from the cache, because `wt` failed.
-    pub old: bool,
-    /// Why `wt` failed.
-    pub failure: Option<Error>,
-}
-
-/// Lists the Project at this path, which can be missing.
-pub fn read(wt: &Result<Wt, Error>, path: &str) -> Read {
-    if !project::exists(Path::new(path)) {
-        return Read::default();
-    }
-    match wt
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|wt| wt.list(path))
-    {
-        Ok(listing) => {
-            cache::save_listing(path, &listing);
-            Read {
-                listing,
-                ..Read::default()
-            }
-        }
-        Err(error) => {
-            let cached = cache::load_listing(path);
-            Read {
-                old: cached.is_some(),
-                listing: cached.unwrap_or_default(),
-                failure: Some(error),
-            }
-        }
-    }
 }
 
 fn row(
@@ -224,12 +192,12 @@ fn row(
     path: &str,
     records: &state::Project,
 ) -> (Row, Vec<Stale>) {
-    let missing = !project::exists(Path::new(path));
-    let Read {
+    let Worktrees {
         listing,
+        missing,
         old,
         failure,
-    } = read(wt, path);
+    } = worktrees::read(wt, path);
     let stale = match wt {
         Ok(wt) if !missing && failure.is_none() => {
             reconcile::find_stale(wt, path, records, &listing)

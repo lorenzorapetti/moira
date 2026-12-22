@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::config::Config;
+use crate::config::{Config, TrackerKind};
 use crate::error::{Error, Kind};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, SourceRow, Worktree};
@@ -423,12 +423,21 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         name,
         kind,
         age,
+        never_fetched,
         error,
     } in &sources
     {
-        let name = format!("{name} ({})", kind.name());
+        let name = describe_source(name, *kind);
         match age {
-            Some(age) => print(&format_args!("{name}  fetched {}", describe_age(*age))),
+            Some(age) => {
+                let age = describe_age(*age);
+                let never = if never_fetched.is_empty() {
+                    String::new()
+                } else {
+                    format!(", never for {}", never_fetched.join(", "))
+                };
+                print(&format_args!("{name}  fetched {age}{never}"));
+            }
             None => print(&format_args!("{name}  never fetched, use moira refresh")),
         }
         if let Some(error) = error {
@@ -436,6 +445,11 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
     }
     Ok(())
+}
+
+/// A network source, by its account's name and kind.
+fn describe_source(name: &str, kind: TrackerKind) -> String {
+    format!("{name} ({})", kind.name())
 }
 
 fn describe_age(seconds: u64) -> String {
@@ -459,7 +473,7 @@ fn refresh(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCod
         print(&"No Project has a Tracker moira can read.");
     }
     for source in &sources {
-        let name = format!("{} ({})", source.name, source.kind.name());
+        let name = describe_source(&source.name, source.kind);
         match &source.error {
             Some(error) => eprintln!("error: {name}: {}", error.message),
             None => print(&format_args!("{name}  refreshed")),

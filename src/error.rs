@@ -82,10 +82,30 @@ impl Error {
         }
     }
 
-    /// Whether this is about a whole Tracker or Forge, and not only about what
-    /// moira asked it for.
+    /// Several failures as one, of the first one's kind. None without any.
+    pub fn join(errors: impl IntoIterator<Item = Self>) -> Option<Self> {
+        let mut errors = errors.into_iter();
+        let mut first = errors.next()?;
+        let mut messages = vec![first.message.clone()];
+        for error in errors {
+            // Projects of one source often fail for the same reason.
+            if !messages.contains(&error.message) {
+                messages.push(error.message);
+            }
+        }
+        first.message = messages.join("; ");
+        Some(first)
+    }
+
+    /// Whether the account can't ask for anything else now either.
+    pub fn is_of_account(&self) -> bool {
+        matches!(self.kind, Kind::Auth | Kind::RateLimited)
+    }
+
+    /// Whether the Tracker or Forge itself failed, and not only what moira
+    /// asked it for.
     pub fn is_of_source(&self) -> bool {
-        self.kind != Kind::NotFound
+        self.is_of_account() || self.kind == Kind::Unavailable
     }
 
     pub fn exit_code(&self) -> u8 {

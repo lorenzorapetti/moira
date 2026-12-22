@@ -27,6 +27,9 @@ _Avoid_: Issue source, provider
 Where a Project's PRs and their checks live, found from the Project's git remote. Today only GitHub. A Project's Forge is independent of its Tracker: an Orbit-tracked Project still has its PRs on GitHub.
 _Avoid_: Host, remote
 
+**Source**:
+A Tracker account or a Forge's host, as something moira fetches from over the network. Several Projects can share one. Each source is fetched, and can fail, on its own.
+
 **State category**:
 A user-defined, ordered stage of an Issue (such as backlog, in progress, review, done), shared by every Project. Every tracker state maps to exactly one State category; the tracker's own state name is kept for display.
 _Avoid_: Status (that is the tracker's own name)

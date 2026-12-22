@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -17,6 +17,18 @@ fn sandbox(orbit: &Orbit) -> Sandbox {
     sandbox.bind_to_orbit("home/moira", &orbit.server.url);
     sandbox.moira_in("home/moira", &["list"]);
     sandbox
+}
+
+/// Adds a Project in this folder of `home`, bound to a project of the same Orbit.
+fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
+    let folder = format!("home/{name}");
+    sandbox.repo(&folder);
+    sandbox.moira_in(&folder, &["list"]);
+    let file = sandbox.dir("config/moira/config.toml");
+    let config = fs::read_to_string(&file).unwrap();
+    let path = sandbox.path(&folder);
+    let binding = format!("[project.{path:?}]\naccount = \"lab\"\nscope = [{key:?}]\n");
+    fs::write(&file, config + &binding).unwrap();
 }
 
 /// What a refresh says when nothing went wrong.
@@ -92,7 +104,13 @@ fn refresh_fetches_my_issues_that_are_not_done_for_list() {
     assert_eq!(before["projects"][0]["issues"], json!([]));
     assert_eq!(
         before["sources"],
-        json!([{"name": "lab", "kind": "orbit", "age": null, "error": null}])
+        json!([{
+            "name": "lab",
+            "kind": "orbit",
+            "age": null,
+            "never_fetched": ["moira"],
+            "error": null,
+        }])
     );
 
     assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
@@ -294,13 +312,7 @@ fn an_issue_that_is_not_found_does_not_stop_the_others() {
 fn a_scope_the_token_cannot_see_fails_only_its_own_project() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
-    sandbox.repo("home/fates");
-    sandbox.moira_in("home/fates", &["list"]);
-    let file = sandbox.dir("config/moira/config.toml");
-    let config = fs::read_to_string(&file).unwrap();
-    let fates = sandbox.path("home/fates");
-    let binding = format!("[project.{fates:?}]\naccount = \"lab\"\nscope = [\"FATE\"]\n");
-    fs::write(&file, config + &binding).unwrap();
+    add_project(&sandbox, "fates", "FATE");
 
     let failed = failure(&sandbox.moira(&["refresh", "--json"]));
 
@@ -310,8 +322,11 @@ fn a_scope_the_token_cannot_see_fails_only_its_own_project() {
     assert_eq!(all["projects"][0]["name"], "fates");
     assert_eq!(all["projects"][0]["issues"], json!([]));
     assert_eq!(all["projects"][1]["issues"], my_issues());
-    // As old as its oldest Project.
-    assert_eq!(all["sources"][0]["age"], Value::Null);
+    assert!(all["sources"][0]["age"].is_u64());
+    assert_eq!(all["sources"][0]["never_fetched"], json!(["fates"]));
+    let run = sandbox.moira(&["list"]);
+    let source = "lab (Orbit)  fetched just now, never for fates\n";
+    assert!(run.stdout.ends_with(source), "{run:?}");
 
     // Alone, the other Project is fine.
     assert_refreshed(&sandbox.moira(&["refresh", "--project", "moira", "--json"]));
@@ -319,6 +334,75 @@ fn a_scope_the_token_cannot_see_fails_only_its_own_project() {
     let source = run.json()["sources"][0].clone();
     assert!(source["age"].is_u64(), "{source}");
     assert_eq!(source["error"], Value::Null);
+}
+
+#[test]
+fn every_project_that_failed_is_reported() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    add_project(&sandbox, "fates", "FATE");
+    add_project(&sandbox, "omens", "OMEN");
+
+    let (kind, message) = failure(&sandbox.moira(&["refresh", "--json"]));
+
+    assert_eq!(kind, "not_found");
+    let access = "or the token has no access to it";
+    assert_eq!(
+        message,
+        format!("Orbit has no project FATE, {access}; Orbit has no project OMEN, {access}")
+    );
+    let list = list(&sandbox, &orbit);
+    assert_eq!(list["sources"][0]["error"]["message"], message);
+}
+
+#[test]
+fn an_issue_that_cannot_be_read_keeps_only_its_own_old_data() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-3-api");
+    add_project(&sandbox, "other", "MOIRA");
+    assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
+
+    orbit.fails(&Orbit::issue("MOIRA-3"), 500, "rate_limited");
+    let renamed = fixture("mine_1").replace("Write the guide", "Write it");
+    orbit.server.reply(&Orbit::mine(), 200, &renamed);
+    let failed = failure(&sandbox.moira(&["refresh", "--json"]));
+
+    let message = "MOIRA-3: Orbit answered 500: Try again later.";
+    assert_eq!(failed, ("unavailable".to_owned(), message.to_owned()));
+    let list = list(&sandbox, &orbit);
+    assert_eq!(list["sources"][0]["error"]["message"], message);
+    let worktree = &list["projects"][0]["worktrees"][0];
+    assert_eq!(worktree["issue"]["title"], "Research the API");
+    // My Issues are new, also those of the Project after it.
+    for project in [0, 1] {
+        let title = &list["projects"][project]["issues"][0]["title"];
+        assert_eq!(title, "Write it");
+    }
+}
+
+#[test]
+fn issues_are_not_asked_for_once_orbit_itself_fails() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    for number in 11..=19 {
+        sandbox.worktree("home/moira", &format!("moira-{number}"));
+        let path = Orbit::issue(&format!("MOIRA-{number}"));
+        orbit.fails(&path, 500, "rate_limited");
+    }
+
+    let (_, message) = failure(&sandbox.moira(&["refresh", "--json"]));
+
+    // Eight at a time.
+    let paths = orbit.server.take_paths();
+    assert!(paths.contains(&Orbit::issue("MOIRA-18")), "{paths:?}");
+    assert!(!paths.contains(&Orbit::issue("MOIRA-19")), "{paths:?}");
+    assert!(
+        message.contains("MOIRA-19: Orbit answered 500"),
+        "{message}"
+    );
+    assert_eq!(list(&sandbox, &orbit)["projects"][0]["issues"], my_issues());
 }
 
 #[test]
@@ -438,6 +522,41 @@ fn refresh_waits_for_the_one_already_running() {
         assert_refreshed(&refresh.join().unwrap());
         assert!(start.elapsed() >= Duration::from_millis(500));
     });
+}
+
+/// The one it waited for can have begun later, but this one asks last.
+#[test]
+fn a_refresh_that_waited_fetches_the_newest() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira(&["refresh"]);
+    let lock = File::open(&cache_files(&sandbox, ".refresh.lock")[0]).unwrap();
+    lock.lock().unwrap();
+
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| sandbox.moira(&["refresh", "--json"]));
+        thread::sleep(Duration::from_millis(500));
+        // What the other one leaves, and a link made in the meantime.
+        let file = &cache_files(&sandbox, ".json")[0];
+        let mut cache: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let now = json!(u64::try_from(now.as_millis()).unwrap());
+        cache["projects"][sandbox.path("home/moira")]["at"] = now.clone();
+        cache["issues"]["MOIRA-9"]["at"] = now;
+        cache["issues"]["MOIRA-9"]["issue"]["Ok"]["title"] = json!("Old");
+        fs::write(file, cache.to_string()).unwrap();
+        sandbox.moira_in("home/moira.feature", &["link", "MOIRA-3"]);
+        thread::sleep(Duration::from_millis(5));
+        lock.unlock().unwrap();
+        assert_refreshed(&refresh.join().unwrap());
+    });
+
+    let project = &list(&sandbox, &orbit)["projects"][0];
+    assert_eq!(project["issues"], my_issues());
+    let linked = &project["worktrees"][0]["issue"];
+    assert_eq!(linked["title"], "Research the API");
 }
 
 #[test]
