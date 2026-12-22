@@ -3,6 +3,11 @@
 use std::env;
 use std::path::PathBuf;
 
+/// The folder for what the user chose.
+pub fn config_dir() -> Option<PathBuf> {
+    dir("XDG_CONFIG_HOME", ".config")
+}
+
 /// The folder for what moira has to remember.
 pub fn state_dir() -> Option<PathBuf> {
     dir("XDG_STATE_HOME", ".local/state")

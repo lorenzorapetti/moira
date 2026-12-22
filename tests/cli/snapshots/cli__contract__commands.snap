@@ -10,6 +10,7 @@ Usage: moira [OPTIONS] <COMMAND>
 
 Commands:
   list     List every Project with its Worktrees
+  config   Work with the config file
   version  Show the protocol, the wt version found and whether it is supported
 
 Options:
@@ -31,6 +32,42 @@ Options:
       --project <PROJECT>  List only this Project, given by name or path
       --json               Print JSON on stdout, errors included
   -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira config
+
+Work with the config file
+
+Usage: moira config [OPTIONS] <COMMAND>
+
+Commands:
+  check  Check a config file's syntax, names and duplicate keys, not whether its paths or tokens exist
+
+Options:
+      --json  Print JSON on stdout, errors included
+  -h, --help  Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+
+$ moira config check
+
+Check a config file's syntax, names and duplicate keys, not whether its paths or tokens exist
+
+Usage: moira config check [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The file to check, which doesn't have to be moira's own
+
+Options:
+      --json  Print JSON on stdout, errors included
+  -h, --help  Print help
 
 Exit codes:
   0  ok

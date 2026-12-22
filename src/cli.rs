@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
 use clap::builder::NonEmptyStringValueParser;
@@ -9,6 +10,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::list;
 use crate::wt::Wt;
@@ -43,9 +45,25 @@ enum Command {
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
     },
+    /// Work with the config file
+    #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Show the protocol, the wt version found and whether it is supported
     #[command(after_help = EXIT_CODES)]
     Version,
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Check a config file's syntax, names and duplicate keys, not whether its paths or tokens exist
+    #[command(after_help = EXIT_CODES)]
+    Check {
+        /// The file to check, which doesn't have to be moira's own
+        file: PathBuf,
+    },
 }
 
 pub fn run() -> ExitCode {
@@ -53,11 +71,7 @@ pub fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return reject(&error),
     };
-    let result = match cli.command {
-        Command::List { project } => list(project.as_deref(), cli.json),
-        Command::Version => version(cli.json),
-    };
-    match result {
+    match execute(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             if cli.json {
@@ -67,6 +81,20 @@ pub fn run() -> ExitCode {
             }
             ExitCode::from(error.exit_code())
         }
+    }
+}
+
+fn execute(cli: &Cli) -> Result<(), Error> {
+    // Without the user's own config, which can be broken or missing.
+    if let Command::Config { command } = &cli.command {
+        let ConfigCommand::Check { file } = command;
+        return check_config(file, cli.json);
+    }
+    let config = Config::load()?;
+    match &cli.command {
+        Command::List { project } => list(&config, project.as_deref(), cli.json),
+        Command::Config { .. } => unreachable!("handled above"),
+        Command::Version => version(cli.json),
     }
 }
 
@@ -99,8 +127,18 @@ fn print(line: &dyn Display) {
     }
 }
 
-fn list(project: Option<&str>, json: bool) -> Result<(), Error> {
-    let projects = list::list(project)?;
+fn check_config(file: &Path, json: bool) -> Result<(), Error> {
+    Config::check(file)?;
+    if json {
+        print(&json!({ "valid": true }));
+    } else {
+        print(&format_args!("{} is valid", file.display()));
+    }
+    Ok(())
+}
+
+fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error> {
+    let projects = list::list(config, project)?;
     if json {
         print(&json!({ "projects": projects }));
         return Ok(());

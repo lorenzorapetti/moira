@@ -7,6 +7,7 @@ use std::thread;
 use serde::Serialize;
 
 use crate::cache;
+use crate::config::Config;
 use crate::error::Error;
 use crate::project;
 use crate::state::{State, Store};
@@ -28,10 +29,10 @@ pub struct Row {
 
 /// Registers the Project moira runs in, if it is new. Then lists the Project
 /// asked for, by name or path, or all of them.
-pub fn list(project: Option<&str>) -> Result<Vec<Row>, Error> {
+pub fn list(config: &Config, project: Option<&str>) -> Result<Vec<Row>, Error> {
     let state = register_current(&Store::open()?)?;
     let paths = match project {
-        Some(argument) => vec![project::find(&state, argument)?],
+        Some(argument) => vec![project::find(config, &state, argument)?],
         None => state.projects.keys().map(String::as_str).collect(),
     };
     // A broken wt is each Project's error, so that the cache still helps.
@@ -39,7 +40,7 @@ pub fn list(project: Option<&str>) -> Result<Vec<Row>, Error> {
     let mut rows: Vec<Row> = thread::scope(|scope| {
         let threads: Vec<_> = paths
             .iter()
-            .map(|path| scope.spawn(|| row(&wt, path)))
+            .map(|path| scope.spawn(|| row(config, &wt, path)))
             .collect();
         threads
             .into_iter()
@@ -67,9 +68,9 @@ fn register_current(store: &Store) -> Result<State, Error> {
     }
 }
 
-fn row(wt: &Result<Wt, Error>, path: &str) -> Row {
+fn row(config: &Config, wt: &Result<Wt, Error>, path: &str) -> Row {
     let mut row = Row {
-        name: project::name(path).to_owned(),
+        name: project::name(config, path).to_owned(),
         path: path.to_owned(),
         missing: !project::exists(Path::new(path)),
         old: false,

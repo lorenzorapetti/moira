@@ -1,0 +1,287 @@
+//! The keys of moira's screens: `[keys.<screen>]` and `[keys.common]`.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// The actions of a screen, each with its built-in keys.
+type Actions = &'static [(&'static str, &'static [&'static str])];
+
+/// The actions every screen has.
+const COMMON: &str = "common";
+
+const SCREENS: [(&str, Actions); 4] = [
+    (
+        COMMON,
+        &[
+            ("quit", &["q"]),
+            ("up", &["up", "k"]),
+            ("down", &["down", "j"]),
+        ],
+    ),
+    (
+        "dashboard",
+        &[
+            ("open", &["enter"]),
+            ("open_pr", &["o"]),
+            ("open_issue", &["O"]),
+            ("start", &["s"]),
+            ("select", &["space"]),
+            ("select_candidates", &["x"]),
+            ("cleanup", &["c"]),
+            ("search", &["/"]),
+            ("switch_view", &["tab"]),
+            ("switch_layout", &["v"]),
+            ("switch_grouping", &["g"]),
+            ("toggle_every_issue", &["a"]),
+            ("filter_issues", &["f"]),
+            ("refresh", &["r"]),
+        ],
+    ),
+    (
+        "cleanup",
+        &[("confirm", &["enter", "y"]), ("cancel", &["esc", "n"])],
+    ),
+    (
+        "new_worktree",
+        &[
+            ("confirm", &["enter"]),
+            ("cancel", &["esc"]),
+            ("next_field", &["tab"]),
+        ],
+    ),
+];
+
+const NAMED_KEYS: [&str; 27] = [
+    "enter",
+    "esc",
+    "space",
+    "tab",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+    "right",
+    "f1",
+    "f2",
+    "f3",
+    "f4",
+    "f5",
+    "f6",
+    "f7",
+    "f8",
+    "f9",
+    "f10",
+    "f11",
+    "f12",
+];
+
+/// The user's own keys, by screen and action.
+#[derive(Debug, Default, Deserialize)]
+pub struct Keys(BTreeMap<String, BTreeMap<String, Key>>);
+
+/// A key such as `s`, `S`, `enter` or `ctrl-r`, in one spelling only.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Key(String);
+
+impl Keys {
+    /// Refuses unknown screens and actions, and a key with two actions.
+    pub fn validate(&self) -> Result<(), String> {
+        for (screen, keys) in &self.0 {
+            if !SCREENS.iter().any(|(name, _)| name == screen) {
+                let screens = SCREENS.map(|(name, _)| name).join(", ");
+                return Err(format!(
+                    "[keys.{screen}]: unknown screen, use one of {screens}"
+                ));
+            }
+            let actions: Vec<_> = actions(screen).map(|(action, _)| action).collect();
+            if let Some(unknown) = keys.keys().find(|key| !actions.contains(&key.as_str())) {
+                return Err(format!(
+                    "[keys.{screen}]: unknown action {unknown}, use one of {}",
+                    actions.join(", ")
+                ));
+            }
+        }
+        for (screen, _) in SCREENS {
+            let mut seen: Vec<(Key, &str)> = Vec::new();
+            for (action, keys) in self.on(screen) {
+                for key in keys {
+                    if let Some((_, other)) = seen.iter().find(|(other, _)| *other == key) {
+                        return Err(format!(
+                            "[keys.{screen}]: {:?} is the key of both {other} and {action}",
+                            key.0
+                        ));
+                    }
+                    seen.push((key, action));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The keys of each action on a screen: the screen's own, else the common
+    /// ones, else the built-in ones. A key the screen gives to an action of its
+    /// own is taken from the common actions there.
+    pub fn on(&self, screen: &str) -> impl Iterator<Item = (&'static str, Vec<Key>)> {
+        let own = self.0.get(screen);
+        let common = self.0.get(COMMON);
+        actions(screen).map(move |(action, built_in)| {
+            if let Some(key) = own.and_then(|own| own.get(action)) {
+                return (action, vec![key.clone()]);
+            }
+            let mut keys = match common.and_then(|common| common.get(action)) {
+                Some(key) => vec![key.clone()],
+                None => built_in.iter().map(|key| Key((*key).to_owned())).collect(),
+            };
+            if self::actions(COMMON).any(|(name, _)| name == action) {
+                keys.retain(|key| !own.is_some_and(|own| own.values().any(|own| own == key)));
+            }
+            (action, keys)
+        })
+    }
+}
+
+/// The actions of a screen, the common ones first.
+fn actions(screen: &str) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    SCREENS
+        .into_iter()
+        .filter(move |(name, _)| *name == COMMON || *name == screen)
+        .flat_map(|(_, actions)| actions.iter().copied())
+}
+
+impl TryFrom<String> for Key {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let unknown = || {
+            format!(
+                "{text:?} isn't a key: use a character or one of {}, after any of ctrl-, alt- \
+                 and shift-",
+                NAMED_KEYS.join(", ")
+            )
+        };
+        let mut rest = text.as_str();
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        loop {
+            let (modifier, after) = if let Some(after) = rest.strip_prefix("ctrl-") {
+                (&mut ctrl, after)
+            } else if let Some(after) = rest.strip_prefix("alt-") {
+                (&mut alt, after)
+            } else if let Some(after) = rest.strip_prefix("shift-") {
+                (&mut shift, after)
+            } else {
+                break;
+            };
+            *modifier = true;
+            rest = after;
+        }
+
+        let mut characters = rest.chars();
+        let key = match (characters.next(), characters.next()) {
+            (Some(character), None) if !character.is_whitespace() && !character.is_control() => {
+                // Terminals send a shifted character as another character, and
+                // the same code for ctrl with either case.
+                if shift && !character.is_ascii_alphabetic() {
+                    return Err(unknown());
+                }
+                let upper = std::mem::take(&mut shift);
+                if ctrl {
+                    character.to_ascii_lowercase().to_string()
+                } else if upper {
+                    character.to_ascii_uppercase().to_string()
+                } else {
+                    character.to_string()
+                }
+            }
+            _ if NAMED_KEYS.contains(&rest) => rest.to_owned(),
+            _ => return Err(unknown()),
+        };
+        let modifiers = [(ctrl, "ctrl-"), (alt, "alt-"), (shift, "shift-")];
+        let modifiers = modifiers.into_iter().filter(|(on, _)| *on);
+        Ok(Self(
+            modifiers
+                .map(|(_, name)| name)
+                .chain([key.as_str()])
+                .collect(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_keys_are_valid() {
+        Keys::default().validate().unwrap();
+        for (_, actions) in SCREENS {
+            for key in actions.iter().flat_map(|(_, keys)| *keys) {
+                assert_eq!(Key::try_from((*key).to_owned()).unwrap().0, *key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_has_one_spelling() {
+        for (text, key) in [
+            ("s", "s"),
+            ("S", "S"),
+            ("shift-s", "S"),
+            ("-", "-"),
+            ("ctrl--", "ctrl--"),
+            ("alt-ctrl-R", "ctrl-alt-r"),
+            ("shift-tab", "shift-tab"),
+        ] {
+            assert_eq!(Key::try_from(text.to_owned()).unwrap().0, key);
+        }
+        for text in ["", " ", "ctrl-", "shift-1", "Enter", "qq", "\n"] {
+            Key::try_from(text.to_owned()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn a_screen_can_use_a_common_key_for_its_own_action() {
+        for toml in [
+            "dashboard = { start = \"q\" }",
+            "common = { quit = \"z\" }\ndashboard = { start = \"z\" }",
+        ] {
+            let keys: Keys = toml::from_str(toml).unwrap();
+            keys.validate().unwrap();
+            let quit = |screen| {
+                let mut actions = keys.on(screen);
+                let (_, keys) = actions.find(|(action, _)| *action == "quit").unwrap();
+                keys.len()
+            };
+            assert_eq!((quit("dashboard"), quit("cleanup")), (0, 1));
+        }
+
+        // Not when the screen gives both actions the key.
+        let toml = "dashboard = { start = \"q\", quit = \"q\" }";
+        let keys: Keys = toml::from_str(toml).unwrap();
+        keys.validate().unwrap_err();
+    }
+
+    #[test]
+    fn a_screens_own_key_wins_over_the_common_one() {
+        let keys: Keys =
+            toml::from_str("common = { quit = \"Q\" }\ndashboard = { quit = \"ctrl-c\" }").unwrap();
+        keys.validate().unwrap();
+
+        let quit = |screen| {
+            let (_, keys) = keys
+                .on(screen)
+                .find(|(action, _)| *action == "quit")
+                .unwrap();
+            keys
+        };
+        assert_eq!(quit("dashboard"), [Key("ctrl-c".to_owned())]);
+        assert_eq!(quit("cleanup"), [Key("Q".to_owned())]);
+    }
+}

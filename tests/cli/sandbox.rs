@@ -73,6 +73,12 @@ impl Sandbox {
         self.root().join(name)
     }
 
+    /// Writes moira's own `config.toml`.
+    pub fn config(&self, content: &str) {
+        std::fs::create_dir_all(self.dir("config/moira")).expect("create the config folder");
+        std::fs::write(self.dir("config/moira/config.toml"), content).expect("write the config");
+    }
+
     /// A program that gets only the sandbox's own environment.
     pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);

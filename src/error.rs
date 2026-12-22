@@ -8,6 +8,8 @@ use serde::Serialize;
 pub enum Kind {
     /// Unknown commands, flags or values.
     Usage,
+    /// `config.toml` can't be read, or something in it is wrong.
+    Config,
     /// `wt` is missing, failed, or answered something moira can't read.
     WtFailed,
     /// The command needs a Project and there is none.

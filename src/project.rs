@@ -2,6 +2,7 @@
 
 use std::path::{self, Path};
 
+use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::process;
 use crate::state::State;
@@ -33,18 +34,18 @@ pub fn exists(path: &Path) -> bool {
     path.join(".git").exists() || path.join("HEAD").exists()
 }
 
-/// A Project's name: its folder's.
-pub fn name(path: &str) -> &str {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
+/// A Project's name: the one in the config, or else its folder's.
+pub fn name<'a>(config: &'a Config, path: &'a str) -> &'a str {
+    let folder = || Path::new(path).file_name()?.to_str();
+    config.project_name(path).or_else(folder).unwrap_or(path)
 }
 
 /// Finds the Project a `--project` argument means, by name or else by path.
-pub fn find<'a>(state: &'a State, argument: &str) -> Result<&'a str, Error> {
+pub fn find<'a>(config: &Config, state: &'a State, argument: &str) -> Result<&'a str, Error> {
     let paths = || state.projects.keys().map(String::as_str);
-    let named: Vec<_> = paths().filter(|path| name(path) == argument).collect();
+    let named: Vec<_> = paths()
+        .filter(|path| name(config, path) == argument)
+        .collect();
     match named[..] {
         [path] => return Ok(path),
         [] => {}
