@@ -11,7 +11,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::{self, IsTerminal};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -214,6 +214,8 @@ impl Dashboard {
         } = &snapshot;
         let refresh = self.schedule.next_refresh(projects, sources, clock::now());
         self.app.show(snapshot);
+        // Also without the focus, so that a Tab another process recorded shows.
+        self.ask_rex();
         if let Some(refresh) = refresh {
             self.refresh(refresh);
         }
@@ -225,9 +227,6 @@ impl Dashboard {
             let snapshot = desk.read(reading, max_age);
             let _ = sender.send(Message::Read(snapshot));
         });
-        if reading == Reading::Live {
-            self.ask_rex();
-        }
     }
 
     fn refresh(&self, refresh: Refresh) {
@@ -249,7 +248,7 @@ impl Dashboard {
         let windows = worktrees.flat_map(|worktree| worktree.tabs.iter().cloned());
         let windows: Vec<String> = windows.collect();
         if windows.is_empty() {
-            self.app.tabs = OpenTabs::Known(HashSet::new());
+            self.app.tabs = OpenTabs::Known(HashMap::new());
         } else if !self.is_asking_rex {
             self.is_asking_rex = true;
             self.work(move |_, sender| {

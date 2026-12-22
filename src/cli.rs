@@ -21,6 +21,7 @@ use crate::guess::{self, Guesses, Match, Named, Origin, Unmatched};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
+use crate::project;
 use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
 use crate::session_link;
@@ -502,7 +503,7 @@ fn print_listed(listed: &Listed) {
         folders,
     } = listed;
     if projects.is_empty() {
-        print(&"No Projects yet. Name a git repo in the config or run moira inside it.");
+        print(&project::NONE_YET);
     }
     for project in projects {
         let mut line = vec![project.name.as_str()];

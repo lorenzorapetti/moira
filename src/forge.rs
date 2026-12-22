@@ -31,6 +31,15 @@ pub struct PullRequest {
     pub checks: Option<Checks>,
 }
 
+impl PullRequest {
+    /// Whether the Forge will soon say something else about it by itself.
+    pub fn is_unsettled(&self) -> bool {
+        let checks = self.checks.as_ref().map(|checks| checks.state);
+        self.state == PrState::Open
+            && (checks == Some(ChecksState::Pending) || self.mergeability == Mergeability::Unknown)
+    }
+}
+
 /// What came of looking for the PR of a branch. None if it has no PR.
 pub type PrResult = Result<Option<PullRequest>, Error>;
 
@@ -87,6 +96,11 @@ pub struct Counts {
 }
 
 impl Counts {
+    /// How many there are, apart from the skipped ones, which say nothing.
+    pub fn that_matter(&self) -> u32 {
+        self.passed + self.failed + self.pending + self.cancelled
+    }
+
     /// The sum of all checks, in the order of `gh pr checks`: what failed
     /// matters most. None without any.
     pub fn sum_up(self) -> Option<Checks> {

@@ -1,6 +1,6 @@
 //! What the dashboard shows and what its keys do, without a terminal.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -8,7 +8,7 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory};
 use crate::dashboard::search::{Matches, search};
-use crate::keys::{Key, Keys};
+use crate::keys::{Action, Key, Keys};
 use crate::list::{Row, SourceRow, Worktree};
 
 /// The screen's name in the config.
@@ -29,8 +29,8 @@ pub struct Snapshot {
 pub enum OpenTabs {
     /// Rex wasn't asked yet.
     Unasked,
-    /// The IDs of their windows.
-    Known(HashSet<String>),
+    /// Whether each window that Rex was asked about is open, by its ID.
+    Known(HashMap<String, bool>),
     /// Rex can't answer, for this reason.
     Unknown(String),
 }
@@ -157,9 +157,9 @@ impl App {
     }
 
     /// The first key of an action, to show it.
-    pub fn key_of(&self, action: &str) -> Option<Key> {
+    pub fn key_of(&self, action: Action) -> Option<Key> {
         let mut actions = self.keys.on(SCREEN);
-        let (_, keys) = actions.find(|(name, _)| *name == action)?;
+        let (_, keys) = actions.find(|(other, _)| *other == action)?;
         keys.into_iter().next()
     }
 
@@ -179,22 +179,35 @@ impl App {
             Some(action)
         });
         match action {
-            Some("quit") => return Some(Effect::Quit),
-            Some("refresh") => return Some(Effect::Refresh),
-            Some("up") => self.move_up(),
-            Some("down") => self.move_down(),
-            Some("search") => self.is_searching = true,
-            Some("switch_grouping") => {
+            Some(Action::Quit) => return Some(Effect::Quit),
+            Some(Action::Refresh) => return Some(Effect::Refresh),
+            Some(Action::Up) => self.move_up(),
+            Some(Action::Down) => self.move_down(),
+            Some(Action::Search) => self.is_searching = true,
+            Some(Action::SwitchGrouping) => {
                 self.grouping = match self.grouping {
                     Grouping::Project => Grouping::Category,
                     Grouping::Category => Grouping::Project,
                 };
                 self.settle();
             }
-            Some("switch_layout") => self.say_no_detail(now),
-            Some("switch_view") => self.say_no_issues(now),
+            Some(Action::SwitchLayout) => self.say_no_detail(now),
+            Some(Action::SwitchView) => self.say_no_issues(now),
             // The others come with the rest of the dashboard.
-            Some(_) => {}
+            Some(
+                Action::Open
+                | Action::OpenPr
+                | Action::OpenIssue
+                | Action::Start
+                | Action::Select
+                | Action::SelectCandidates
+                | Action::Cleanup
+                | Action::ToggleEveryIssue
+                | Action::FilterIssues,
+            ) => {}
+            Some(Action::Confirm | Action::Cancel | Action::NextField) => {
+                unreachable!("they are actions of other screens")
+            }
             // In a terminal without a program it always ends what runs.
             None if is_ctrl(event, 'c') => return Some(Effect::Quit),
             None => {}
@@ -330,7 +343,12 @@ impl App {
 
     /// What the user should know, apart from the rows.
     pub fn notes(&self) -> Vec<String> {
-        let mut notes = self.snapshot.problems.clone();
+        let mut notes = Vec::new();
+        // First, because the rows only have a `?` for it.
+        if let OpenTabs::Unknown(reason) = &self.tabs {
+            notes.push(format!("Tabs unknown: {reason}"));
+        }
+        notes.extend(self.snapshot.problems.iter().cloned());
         let mut failures: Vec<(&str, Vec<&str>)> = Vec::new();
         for project in &self.snapshot.projects {
             let Some(error) = &project.error else {
@@ -350,9 +368,6 @@ impl App {
         for source in &self.snapshot.sources {
             let warnings = source.warnings().into_iter();
             notes.extend(warnings.map(|warning| format!("{}: {warning}", source.source)));
-        }
-        if let OpenTabs::Unknown(reason) = &self.tabs {
-            notes.push(format!("Tabs unknown: {reason}"));
         }
         notes
     }

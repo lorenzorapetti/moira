@@ -1,6 +1,6 @@
 //! What the user sees and what the keys do, with a fixed size and clock.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -36,9 +36,10 @@ fn busy() -> App {
         projects: vec![api(), shop()],
         ..Snapshot::default()
     });
-    app.tabs = OpenTabs::Known(HashSet::from([
-        "window:1".to_owned(),
-        "window:2".to_owned(),
+    app.tabs = OpenTabs::Known(HashMap::from([
+        ("window:1".to_owned(), true),
+        ("window:2".to_owned(), true),
+        ("window:gone".to_owned(), false),
     ]));
     app
 }
@@ -185,11 +186,63 @@ fn a_search() {
     type_text(&mut app, "/login");
     let screen = draw(&mut app);
     insta::assert_snapshot!(screen);
-    // In the title, before the Tabs.
-    let found = cell_of(&screen, "login      ▣");
+    // In the title of the Issue, before the Tabs.
+    let found = cell_of(&screen, "login     ▣");
     assert!(found.modifier.contains(Modifier::UNDERLINED));
-    let other = cell_of(&screen, "the login      ▣");
+    let other = cell_of(&screen, "the login     ▣");
     assert!(!other.modifier.contains(Modifier::UNDERLINED));
+}
+
+#[test]
+fn a_search_marks_the_name_of_a_project() {
+    let mut app = busy();
+    type_text(&mut app, "/shop");
+    let found = |app: &mut App, text| cell_of(&draw(app), text).modifier;
+    assert!(found(&mut app, "shop  ~").contains(Modifier::UNDERLINED));
+    type_text(&mut app, " login");
+    assert!(found(&mut app, "shop  ~").contains(Modifier::UNDERLINED));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(!found(&mut app, "shop  ~").contains(Modifier::UNDERLINED));
+}
+
+#[test]
+fn a_tab_that_rex_was_not_asked_about_is_not_closed() {
+    let mut row = shop();
+    row.worktrees.truncate(1);
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![row],
+        ..Snapshot::default()
+    });
+    for (known, tabs) in [
+        (vec![], "…"),
+        (vec![("window:1", false)], "…"),
+        (vec![("window:1", true)], "▣ 1"),
+        (vec![("window:1", false), ("window:2", false)], "–"),
+    ] {
+        let known = known.into_iter();
+        app.tabs = OpenTabs::Known(known.map(|(id, open)| (id.to_owned(), open)).collect());
+        let screen = draw(&mut app).to_string();
+        let row = screen.lines().find(|line| line.contains("ENG-12")).unwrap();
+        assert!(
+            row.contains(&format!("Fix the login     {tabs}")),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn why_the_tabs_are_unknown_is_never_left_out() {
+    let mut app = busy();
+    app.snapshot.problems = (1..=5).map(|number| format!("problem {number}")).collect();
+    app.tabs = OpenTabs::Unknown("Rex isn't running".to_owned());
+    let screen = draw(&mut app).to_string();
+    assert!(
+        screen.contains("Tabs unknown: Rex isn't running"),
+        "{screen}"
+    );
+    assert!(screen.contains("and 3 more"), "{screen}");
 }
 
 #[test]
@@ -236,7 +289,8 @@ fn a_forge_that_fails_says_so_for_the_prs() {
         ..Snapshot::default()
     });
     let screen = draw(&mut app).to_string();
-    assert!(screen.contains("#51 open ⚠"), "{screen}");
+    // With how old that is.
+    assert!(screen.contains("#51 open ⚠ 30s"), "{screen}");
     assert!(screen.contains("⚠ unknown"), "{screen}");
     assert!(screen.contains("Empty the cart"), "{screen}");
 }

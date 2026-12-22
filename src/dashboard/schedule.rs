@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use crate::clock::Time;
 use crate::config;
-use crate::forge::{ChecksState, Mergeability, PrState, PullRequest};
 use crate::list::{Row, SourceRow};
 
 const SECOND: Time = 1000;
@@ -127,7 +126,7 @@ impl Schedule {
         Some(Refresh::Typed)
     }
 
-    /// What to read now, if anything. Say `read` when that is done.
+    /// What to read now, if anything. Say `read_ended` when that is done.
     pub fn next_read(&mut self, now: Time) -> Option<Reading> {
         if self.is_reading {
             return None;
@@ -191,7 +190,7 @@ impl Schedule {
         for project in projects {
             let mut is_pending = false;
             for worktree in &project.worktrees {
-                let Some(pr) = worktree.pr.as_ref().filter(|pr| is_unsettled(pr)) else {
+                let Some(pr) = worktree.pr.as_ref().filter(|pr| pr.is_unsettled()) else {
                     continue;
                 };
                 let id = (
@@ -212,13 +211,6 @@ impl Schedule {
         self.unsettled = unsettled;
         pending
     }
-}
-
-/// Whether the Forge will soon say something else about a PR by itself.
-fn is_unsettled(pr: &PullRequest) -> bool {
-    let checks = pr.checks.as_ref().map(|checks| checks.state);
-    pr.state == PrState::Open
-        && (checks == Some(ChecksState::Pending) || pr.mergeability == Mergeability::Unknown)
 }
 
 /// Whether this much time passed since then. A time in the future comes from a clock

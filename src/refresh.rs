@@ -102,10 +102,7 @@ impl Drop for Fetching<'_> {
 
 /// What the refreshes of all sources share.
 struct Context<'a> {
-    trigger: Trigger<'a>,
-    config: &'a Config,
-    read_state: &'a (dyn Fn() -> Result<State, Error> + Sync),
-    on_progress: &'a (dyn Fn(Progress) + Sync),
+    job: &'a Job<'a>,
     /// Found only once a source is due.
     wt: LazyLock<Result<Wt, Error>>,
     /// The Projects whose `wt` failure was reported already.
@@ -115,10 +112,10 @@ struct Context<'a> {
 impl Context<'_> {
     /// Says that this Project is being fetched, for as long as the result lives.
     fn fetching<'s>(&'s self, project: &'s str) -> Fetching<'s> {
-        (self.on_progress)(Progress::Began(project));
+        (self.job.on_progress)(Progress::Began(project));
         Fetching {
             project,
-            on_progress: self.on_progress,
+            on_progress: self.job.on_progress,
         }
     }
 
@@ -129,7 +126,7 @@ impl Context<'_> {
         if let Some(error) = &read.failure {
             let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
             if warned.insert(path.to_owned()) {
-                let name = project::name(self.config, path);
+                let name = project::name(self.job.config, path);
                 eprintln!("warning: {name}: {}", error.message);
             }
         }
@@ -181,10 +178,7 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
         return Ok(Vec::new());
     }
     let context = &Context {
-        trigger: job.trigger,
-        config,
-        read_state: job.read_state,
-        on_progress: job.on_progress,
+        job,
         wt: LazyLock::new(Wt::find),
         warned: Mutex::default(),
     };
@@ -209,7 +203,7 @@ fn read_wanted<'a>(
     context: &Context,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
-    let state = (context.read_state)()?;
+    let state = (context.job.read_state)()?;
     let known: Vec<_> = projects
         .iter()
         .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
@@ -223,7 +217,7 @@ fn read_wanted<'a>(
 
 /// The keys of the Issues of a Project's Worktrees, stored or guessed.
 fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> Vec<String> {
-    let config = context.config;
+    let config = context.job.config;
     let format = config.key_format(path);
     let mut keys: Vec<String> = context
         .worktrees(path)
@@ -258,6 +252,7 @@ fn refresh_tracker(
         let mut chosen = projects.to_vec();
         let standing = &cached.standing;
         context
+            .job
             .trigger
             .choose(standing, &mut chosen, |(path, tracker)| {
                 Some(&cached.project(path, tracker.scope)?.last)
@@ -266,12 +261,12 @@ fn refresh_tracker(
     };
     let is_due = || !choose(&file.load()).is_empty();
     let token = || source.account.token();
-    match context.trigger.leaves_out(&id, is_due, token) {
+    match context.job.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return Ok(None),
         Some(LeftOut::NoToken(error)) => return Ok(Some(Refreshed::without_token(id, error))),
         None => {}
     }
-    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
+    let turn = match Turn::take(context.job.trigger, file.source_file(), id.kind) {
         Ok(Some(turn)) => turn,
         Ok(None) => return Ok(None),
         Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
@@ -319,7 +314,7 @@ fn refresh_tracker(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
-                let result = fetch(context.config, tracker.as_ref(), wanted);
+                let result = fetch(context.job.config, tracker.as_ref(), wanted);
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),

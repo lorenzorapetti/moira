@@ -11,6 +11,9 @@ use crate::parallel;
 use crate::process;
 use crate::state::{State, Store};
 
+/// What to say when there is no Project.
+pub const NONE_YET: &str = "No Projects yet. Name a git repo in the config or run moira inside it.";
+
 /// Registers the Projects of the config and the one moira runs in, as far as they are
 /// new. Returns the state and the path of the current one, or None outside a repo.
 pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>), Error> {

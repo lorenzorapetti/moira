@@ -136,19 +136,19 @@ impl Standing {
 
     /// Whether an automatic refresh should fetch a Project whose last refresh was
     /// this one, if any. `max_age` is how old what it fetched may be. A token that
-    /// was rejected before `daemon_started` gets one more try.
+    /// was rejected before `started` gets one more try.
     pub fn is_due(
         &self,
         last: Option<&LastRefresh>,
         max_age: Time,
-        daemon_started: Option<Time>,
+        started: Option<Time>,
         now: Time,
     ) -> bool {
         if self.low_budget_left(now).is_some() {
             return false;
         }
         // Since when a try counts as the one more, if the token needs it.
-        let retry_token_at = match (self.token_rejected_at, daemon_started) {
+        let retry_token_at = match (self.token_rejected_at, started) {
             (None, _) => None,
             // One after now is from a clock that was wrong.
             (Some(at), Some(started)) if at < started || now < at => Some(started),

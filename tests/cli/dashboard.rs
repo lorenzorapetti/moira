@@ -169,6 +169,25 @@ fn it_refreshes_what_is_old_by_itself() {
 }
 
 #[test]
+fn a_new_tab_shows_without_the_focus() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira_in("home/moira", &["list"]);
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("window:1", Some("session:1"))]);
+    let mut terminal = Terminal::start(&sandbox, &["dashboard"]);
+    terminal.wait_for("feature");
+    // What a terminal sends when it loses the focus.
+    terminal.type_text("\x1b[O");
+    let record = ["tab", "record", "feature", "--window", "window:1"];
+    sandbox.moira_in("home/moira", &record);
+    terminal.wait_for("▣ 1");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
 fn it_goes_on_without_rex_and_with_the_state_of_a_newer_moira() {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");

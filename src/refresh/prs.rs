@@ -27,6 +27,7 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         let mut chosen: Vec<&(&str, ForgeOf)> = projects.iter().collect();
         let standing = &cached.standing;
         context
+            .job
             .trigger
             .choose(standing, &mut chosen, |(path, forge)| {
                 Some(&cached.project(path, forge)?.last)
@@ -35,12 +36,12 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     };
     let is_due = || !choose(&file.load()).is_empty();
     let token = || source.access.token(source.host);
-    match context.trigger.leaves_out(&id, is_due, token) {
+    match context.job.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return None,
         Some(LeftOut::NoToken(error)) => return Some(Refreshed::without_token(id, error)),
         None => {}
     }
-    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
+    let turn = match Turn::take(context.job.trigger, file.source_file(), id.kind) {
         Ok(turn) => turn?,
         Err(error) => return Some(report(Some(error))),
     };

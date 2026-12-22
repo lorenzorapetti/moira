@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
-use crate::list::{self, Due, Known, Listings};
+use crate::list::{self, Due, Known, Listings, Row};
 use crate::project;
 use crate::reconcile;
 use crate::refresh::{self, Job, Progress, Sources, Trigger};
@@ -29,8 +29,15 @@ pub struct Desk {
     started: AtomicU64,
     /// None until `wt` works.
     wt: Mutex<Option<Wt>>,
-    /// Whether the last listing of each Project was old, and why `wt` failed.
-    failures: Mutex<BTreeMap<String, (bool, Option<Error>)>>,
+    /// How the last listing of each Project went, by its path.
+    listings: Mutex<BTreeMap<String, Listing>>,
+}
+
+struct Listing {
+    /// It came from the cache.
+    is_old: bool,
+    /// Why `wt` failed.
+    error: Option<Error>,
 }
 
 impl Desk {
@@ -44,7 +51,7 @@ impl Desk {
             state: Mutex::new(state),
             started: AtomicU64::new(clock::now()),
             wt: Mutex::default(),
-            failures: Mutex::default(),
+            listings: Mutex::default(),
         })
     }
 
@@ -114,18 +121,22 @@ impl Desk {
 
     fn note_failures(&self, known: &Known) {
         let projects = known.projects.iter();
-        *lock(&self.failures) = projects
-            .map(|row| (row.path.clone(), (row.old, row.error.clone())))
+        let listing = |row: &Row| Listing {
+            is_old: row.old,
+            error: row.error.clone(),
+        };
+        *lock(&self.listings) = projects
+            .map(|row| (row.path.clone(), listing(row)))
             .collect();
     }
 
     /// The cache doesn't say that `wt` fails.
     fn mark_failures(&self, known: &mut Known) {
-        let failures = lock(&self.failures);
+        let listings = lock(&self.listings);
         for row in &mut known.projects {
-            if let Some((old, error)) = failures.get(&row.path) {
-                row.old = *old;
-                row.error.clone_from(error);
+            if let Some(listing) = listings.get(&row.path) {
+                row.old = listing.is_old;
+                row.error.clone_from(&listing.error);
             }
         }
     }
@@ -185,9 +196,8 @@ pub fn find_open(windows: &[String]) -> OpenTabs {
     match rex::find(&ids) {
         Err(unavailable) => OpenTabs::Unknown(unavailable.reason()),
         Ok(found) => {
-            let found = windows.iter().zip(found);
-            let open = found.filter(|(_, session)| session.is_some());
-            OpenTabs::Known(open.map(|(window, _)| window.clone()).collect())
+            let is_open = found.iter().map(Option::is_some);
+            OpenTabs::Known(windows.iter().cloned().zip(is_open).collect())
         }
     }
 }

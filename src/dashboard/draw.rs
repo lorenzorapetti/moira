@@ -11,13 +11,28 @@ use crate::clock::Time;
 use crate::config::StateKind;
 use crate::dashboard::app::{App, Group, Grouping, OpenTabs, Shown, Title};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
+use crate::keys::Action;
 use crate::list::{self, PrLookup};
+use crate::project;
 
 const SELECTED: Color = Color::Rgb(44, 50, 72);
 const GROUP: Color = Color::Rgb(28, 28, 36);
 const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
 /// How long each picture of the spinner stays.
 pub const SPINNER_STEP: Time = 100;
+/// A column of the table.
+#[derive(Clone, Copy)]
+enum Column {
+    Worktree,
+    Project,
+    Git,
+    Pr,
+    Checks,
+    Issue,
+    Tabs,
+    Fetched,
+}
+
 /// How many notes are shown at most.
 const NOTES: usize = 4;
 /// From this width on, there is room for everything.
@@ -139,20 +154,27 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let by_category = app.grouping == Grouping::Category;
     let is_wide = area.width >= WIDE;
     let mut columns = vec![
-        ("worktree", Constraint::Fill(3)),
-        ("git", Constraint::Length(if is_wide { 28 } else { 18 })),
-        ("PR", Constraint::Length(if is_wide { 16 } else { 14 })),
-        ("checks", Constraint::Length(7)),
-        ("issue", Constraint::Fill(4)),
-        ("tabs", Constraint::Length(4)),
-        ("fetched", Constraint::Length(7)),
+        (Column::Worktree, Constraint::Fill(3)),
+        // In a narrow one the counts of lines are cut off first.
+        (
+            Column::Git,
+            Constraint::Length(if is_wide { 28 } else { 20 }),
+        ),
+        (
+            Column::Pr,
+            Constraint::Length(if is_wide { 18 } else { 14 }),
+        ),
+        (Column::Checks, Constraint::Length(7)),
+        (Column::Issue, Constraint::Fill(4)),
+        (Column::Tabs, Constraint::Length(4)),
+        (Column::Fetched, Constraint::Length(7)),
     ];
     if by_category {
         let names = app.snapshot.projects.iter().map(|row| &row.name);
         let width = names.map(|name| Line::from(name.as_str()).width()).max();
         let width = width.unwrap_or(0).clamp(7, if is_wide { 20 } else { 10 });
         let width = u16::try_from(width).expect("it is at most 20");
-        columns.insert(1, ("project", Constraint::Length(width)));
+        columns.insert(1, (Column::Project, Constraint::Length(width)));
     }
 
     let mut rows = Vec::new();
@@ -165,7 +187,10 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
             if app.is_selected(shown.worktree) {
                 selected = Some(rows.len());
             }
-            rows.push(Row::new(cells(app, shown, now)));
+            let cells = columns
+                .iter()
+                .map(|(column, _)| column.cell(app, shown, now));
+            rows.push(Row::new(cells));
         }
     }
     let count = rows.len();
@@ -174,7 +199,7 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let offset = scroll(app.scrolled, selected, count, height, |line| {
         titles.iter().any(|(at, _)| *at == line)
     });
-    let header = Row::new(columns.iter().map(|(name, _)| *name));
+    let header = Row::new(columns.iter().map(|(column, _)| column.name()));
     let table = Table::new(rows, columns.iter().map(|(_, width)| *width))
         .header(header.style(Style::new().dark_gray().bold()))
         .row_highlight_style(Style::new().bg(SELECTED))
@@ -219,7 +244,7 @@ fn nothing(app: &App) -> Line<'static> {
     let text = if !app.query.trim().is_empty() {
         "Nothing matches"
     } else if app.snapshot.projects.is_empty() {
-        "No Projects yet. Name a git repo in the config or run moira inside it."
+        project::NONE_YET
     } else {
         "No Worktrees yet. Make one with `moira open <key or branch>`."
     };
@@ -234,29 +259,32 @@ fn title(group: &Group, home: Option<&str>) -> Line<'static> {
     };
     let (name, details) = match &group.title {
         Title::Project(project) => {
+            let shown = group.worktrees.iter();
+            let found: Vec<usize> = shown.flat_map(|shown| shown.matches[0].clone()).collect();
+            let mut name = vec!["▾ ".cyan().bold()];
+            name.extend(highlight(&project.name, &found, Style::new().cyan().bold()));
             let mut details = vec![shorten(&project.path, home)];
             if project.missing {
-                let name = format!("▾ {}", project.name).cyan().bold();
-                return Line::from(vec![
-                    name,
-                    format!("  {} · ", details[0]).dark_gray(),
-                    "missing".red(),
-                ]);
+                name.extend([format!("  {} · ", details[0]).dark_gray(), "missing".red()]);
+                return Line::from(name);
             }
             details.push(worktrees);
             if !project.unmanaged.is_empty() {
                 details.push(format!("{} unmanaged", project.unmanaged.len()));
             }
-            (format!("▾ {}", project.name).cyan(), details.join(" · "))
+            (name, details.join(" · "))
         }
         Title::Category(category) => {
             let name = format!("● {}", category.name.as_str());
-            (name.fg(kind_color(category.kind)), worktrees)
+            let name = name.fg(kind_color(category.kind)).bold();
+            (vec![name], worktrees)
         }
-        Title::UnknownCategory => ("○ State unknown".dark_gray(), worktrees),
-        Title::NoIssue => ("○ No issue".dark_gray(), worktrees),
+        Title::UnknownCategory => (vec!["○ State unknown".dark_gray().bold()], worktrees),
+        Title::NoIssue => (vec!["○ No issue".dark_gray().bold()], worktrees),
     };
-    Line::from(vec![name.bold(), format!("  {details}").dark_gray()])
+    let mut line = name;
+    line.push(format!("  {details}").dark_gray());
+    Line::from(line)
 }
 
 fn shorten(path: &str, home: Option<&str>) -> String {
@@ -264,38 +292,60 @@ fn shorten(path: &str, home: Option<&str>) -> String {
     below.map_or_else(|| path.to_owned(), |below| format!("~/{below}"))
 }
 
-fn cells(app: &App, shown: &Shown, now: Time) -> Vec<Line<'static>> {
-    let Shown {
-        project,
-        worktree,
-        matches: [in_name, in_branch, in_key, in_title],
-    } = shown;
-    let by_category = app.grouping == Grouping::Category;
-    let issue = match &worktree.issue {
-        Some(issue) => {
-            let is_failing = project.tracker.as_ref().is_some_and(is_failing);
-            issue_line(issue, by_category, is_failing, in_key, in_title)
+impl Column {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Worktree => "worktree",
+            Self::Project => "project",
+            Self::Git => "git",
+            Self::Pr => "PR",
+            Self::Checks => "checks",
+            Self::Issue => "issue",
+            Self::Tabs => "tabs",
+            Self::Fetched => "fetched",
         }
-        None => "–".dark_gray().into(),
-    };
-    let mut cells = vec![Line::from(highlight(
-        &worktree.branch,
-        in_branch,
-        Style::new(),
-    ))];
-    if by_category {
-        let name = highlight(&project.name, in_name, Style::new().dark_gray());
-        cells.push(Line::from(name));
     }
-    cells.extend([
-        git_line(&worktree.git, project.old),
-        pr_line(worktree.pr.as_ref(), &worktree.pr_lookup),
-        checks_line(worktree.pr.as_ref()),
-        issue,
-        tabs_line(&worktree.tabs, &app.tabs),
-        fetched_line(app, shown, now),
-    ]);
-    cells
+
+    fn cell(self, app: &App, shown: &Shown, now: Time) -> Line<'static> {
+        let Shown {
+            project,
+            worktree,
+            matches: [in_name, in_branch, in_key, in_title],
+        } = shown;
+        let pr = worktree.pr.as_ref();
+        match self {
+            Self::Worktree => highlight(&worktree.branch, in_branch, Style::new()).into(),
+            Self::Project => highlight(&project.name, in_name, Style::new().dark_gray()).into(),
+            Self::Git => git_line(&worktree.git, project.old),
+            Self::Pr => {
+                let fetched = project.forge.as_ref().and_then(|last| last.at);
+                pr_line(pr, &worktree.pr_lookup, failure_mark(fetched, now))
+            }
+            Self::Checks => checks_line(pr),
+            Self::Issue => {
+                let Some(issue) = &worktree.issue else {
+                    return "–".dark_gray().into();
+                };
+                let failing = project.tracker.as_ref().filter(|last| is_failing(last));
+                let mark = failing.map(|last| {
+                    // An Issue that was never fetched has no age.
+                    failure_mark(last.at.filter(|_| issue.details.is_some()), now)
+                });
+                let by_category = app.grouping == Grouping::Category;
+                issue_line(issue, by_category, mark, in_key, in_title)
+            }
+            Self::Tabs => tabs_line(&worktree.tabs, &app.tabs),
+            Self::Fetched => fetched_line(app, shown, now),
+        }
+    }
+}
+
+/// Marks what is from the last time a source answered, because it fails now.
+fn failure_mark(fetched: Option<Time>, now: Time) -> Span<'static> {
+    match fetched {
+        Some(at) => format!("⚠ {}", describe_age(now.saturating_sub(at))).red(),
+        None => "⚠".red(),
+    }
 }
 
 /// The text with the letters the search found underlined.
@@ -361,7 +411,12 @@ fn git_line(git: &crate::wt::GitState, is_old: bool) -> Line<'static> {
     spaced(parts)
 }
 
-fn pr_line(pr: Option<&PullRequest>, lookup: &PrLookup) -> Line<'static> {
+/// The mark is for a PR that couldn't be looked up again.
+fn pr_line(
+    pr: Option<&PullRequest>,
+    lookup: &PrLookup,
+    failure_mark: Span<'static>,
+) -> Line<'static> {
     let has_failed = matches!(lookup, PrLookup::Failed { .. });
     let Some(pr) = pr else {
         return match lookup {
@@ -383,7 +438,7 @@ fn pr_line(pr: Option<&PullRequest>, lookup: &PrLookup) -> Line<'static> {
     };
     let mut parts = vec![format!("#{}", pr.number).into(), state];
     if has_failed {
-        parts.push("⚠".red());
+        parts.push(failure_mark);
     }
     spaced(parts)
 }
@@ -397,7 +452,7 @@ fn checks_line(pr: Option<&PullRequest>) -> Line<'static> {
         return "–".dark_gray().into();
     };
     let counts = &checks.counts;
-    let all = counts.passed + counts.failed + counts.pending + counts.cancelled;
+    let all = counts.that_matter();
     match checks.state {
         ChecksState::Passed => format!("✓ {}", counts.passed).green(),
         ChecksState::Failed => format!("✗ {}/{all}", counts.failed).red().bold(),
@@ -410,7 +465,7 @@ fn checks_line(pr: Option<&PullRequest>) -> Line<'static> {
 fn issue_line(
     issue: &list::Issue,
     by_category: bool,
-    is_failing: bool,
+    failure_mark: Option<Span<'static>>,
     in_key: &[usize],
     in_title: &[usize],
 ) -> Line<'static> {
@@ -422,8 +477,8 @@ fn issue_line(
     }
     spans.extend(highlight(&issue.key, in_key, style));
     let mut add = |span: Span<'static>| spans.extend([" ".into(), span]);
-    if is_failing {
-        add("⚠".red());
+    if let Some(mark) = failure_mark {
+        add(mark);
     }
     if issue.shared {
         add("shared".yellow());
@@ -458,10 +513,19 @@ fn tabs_line(recorded: &[String], open: &OpenTabs) -> Line<'static> {
     match open {
         OpenTabs::Unasked => "…".dark_gray(),
         OpenTabs::Unknown(_) => "?".yellow(),
-        OpenTabs::Known(open) => match recorded.iter().filter(|tab| open.contains(*tab)).count() {
-            0 => "–".dark_gray(),
-            count => format!("▣ {count}").green(),
-        },
+        OpenTabs::Known(known) => {
+            let is_open = recorded.iter().map(|tab| known.get(tab));
+            match is_open
+                .clone()
+                .filter(|is_open| *is_open == Some(&true))
+                .count()
+            {
+                // One is newer than what Rex was asked.
+                0 if is_open.clone().any(|is_open| is_open.is_none()) => "…".dark_gray(),
+                0 => "–".dark_gray(),
+                count => format!("▣ {count}").green(),
+            }
+        }
     }
     .into()
 }
@@ -478,7 +542,8 @@ fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let tracker = project.tracker.as_ref();
     let tracker = tracker.filter(|_| worktree.issue.is_some());
     let used: Vec<&LastRefresh> = tracker.into_iter().chain(&project.forge).collect();
-    // One that fails says so in its own column, and doesn't make the rest look old.
+    // One that fails says so in its own column, with its age, and doesn't make the rest
+    // look old.
     let healthy = used.iter().filter(|last| !is_failing(last));
     let oldest = healthy.map(|last| last.at).min();
     let Some(oldest) = oldest.or_else(|| used.iter().map(|last| last.at).min()) else {
@@ -537,12 +602,12 @@ fn keys_line(app: &App) -> Line<'static> {
         fixed(&[("↑↓", "move"), ("⏎", "keep"), ("ctrl-u", "clear")])
     } else {
         let actions = [
-            ("search", "search"),
-            ("switch_grouping", "group"),
-            ("switch_layout", "layout"),
-            ("switch_view", "view"),
-            ("refresh", "refresh"),
-            ("quit", "quit"),
+            (Action::Search, "search"),
+            (Action::SwitchGrouping, "group"),
+            (Action::SwitchLayout, "layout"),
+            (Action::SwitchView, "view"),
+            (Action::Refresh, "refresh"),
+            (Action::Quit, "quit"),
         ];
         let key = |(action, label)| Some((app.key_of(action)?.as_str().to_owned(), label));
         actions.into_iter().filter_map(key).collect()

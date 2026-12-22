@@ -187,8 +187,8 @@ To use it for the first time:
 
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
 - **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
-- **Tabs:** `?` means that Rex can't answer.
-- **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only its own columns have a `⚠`, and a line at the bottom says why.
+- **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
+- **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only its own columns have a `⚠`, with the age of what they still show, and a line at the bottom says why.
 
 While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`.
 

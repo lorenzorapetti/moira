@@ -7,8 +7,60 @@ use serde::Deserialize;
 
 use crate::config::{Place, Problem};
 
+/// What a key does. The config has its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Quit,
+    Up,
+    Down,
+    Open,
+    OpenPr,
+    OpenIssue,
+    Start,
+    Select,
+    SelectCandidates,
+    Cleanup,
+    Search,
+    SwitchView,
+    SwitchLayout,
+    SwitchGrouping,
+    ToggleEveryIssue,
+    FilterIssues,
+    Refresh,
+    Confirm,
+    Cancel,
+    NextField,
+}
+
+impl Action {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Quit => "quit",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Open => "open",
+            Self::OpenPr => "open_pr",
+            Self::OpenIssue => "open_issue",
+            Self::Start => "start",
+            Self::Select => "select",
+            Self::SelectCandidates => "select_candidates",
+            Self::Cleanup => "cleanup",
+            Self::Search => "search",
+            Self::SwitchView => "switch_view",
+            Self::SwitchLayout => "switch_layout",
+            Self::SwitchGrouping => "switch_grouping",
+            Self::ToggleEveryIssue => "toggle_every_issue",
+            Self::FilterIssues => "filter_issues",
+            Self::Refresh => "refresh",
+            Self::Confirm => "confirm",
+            Self::Cancel => "cancel",
+            Self::NextField => "next_field",
+        }
+    }
+}
+
 /// The actions of a screen, each with its built-in keys.
-type Actions = &'static [(&'static str, &'static [&'static str])];
+type Actions = &'static [(Action, &'static [&'static str])];
 
 /// The actions every screen has.
 const COMMON: &str = "common";
@@ -17,40 +69,43 @@ const SCREENS: [(&str, Actions); 4] = [
     (
         COMMON,
         &[
-            ("quit", &["q"]),
-            ("up", &["up", "k"]),
-            ("down", &["down", "j"]),
+            (Action::Quit, &["q"]),
+            (Action::Up, &["up", "k"]),
+            (Action::Down, &["down", "j"]),
         ],
     ),
     (
         "dashboard",
         &[
-            ("open", &["enter"]),
-            ("open_pr", &["o"]),
-            ("open_issue", &["O"]),
-            ("start", &["s"]),
-            ("select", &["space"]),
-            ("select_candidates", &["x"]),
-            ("cleanup", &["c"]),
-            ("search", &["/"]),
-            ("switch_view", &["tab"]),
-            ("switch_layout", &["v"]),
-            ("switch_grouping", &["g"]),
-            ("toggle_every_issue", &["a"]),
-            ("filter_issues", &["f"]),
-            ("refresh", &["r"]),
+            (Action::Open, &["enter"]),
+            (Action::OpenPr, &["o"]),
+            (Action::OpenIssue, &["O"]),
+            (Action::Start, &["s"]),
+            (Action::Select, &["space"]),
+            (Action::SelectCandidates, &["x"]),
+            (Action::Cleanup, &["c"]),
+            (Action::Search, &["/"]),
+            (Action::SwitchView, &["tab"]),
+            (Action::SwitchLayout, &["v"]),
+            (Action::SwitchGrouping, &["g"]),
+            (Action::ToggleEveryIssue, &["a"]),
+            (Action::FilterIssues, &["f"]),
+            (Action::Refresh, &["r"]),
         ],
     ),
     (
         "cleanup",
-        &[("confirm", &["enter", "y"]), ("cancel", &["esc", "n"])],
+        &[
+            (Action::Confirm, &["enter", "y"]),
+            (Action::Cancel, &["esc", "n"]),
+        ],
     ),
     (
         "new_worktree",
         &[
-            ("confirm", &["enter"]),
-            ("cancel", &["esc"]),
-            ("next_field", &["tab"]),
+            (Action::Confirm, &["enter"]),
+            (Action::Cancel, &["esc"]),
+            (Action::NextField, &["tab"]),
         ],
     ),
 ];
@@ -103,7 +158,7 @@ impl Keys {
                 let problem = Problem::new(format!("unknown screen, use one of {screens}"));
                 return Err(problem.in_table(&["keys", screen]));
             }
-            let actions: Vec<_> = actions(screen).map(|(action, _)| action).collect();
+            let actions: Vec<_> = actions(screen).map(|(action, _)| action.name()).collect();
             if let Some(unknown) = keys.keys().find(|key| !actions.contains(&key.as_str())) {
                 let actions = actions.join(", ");
                 let problem = format!("unknown action {unknown}, use one of {actions}");
@@ -116,15 +171,17 @@ impl Keys {
     /// Refuses a key with two actions on a screen.
     pub fn validate_uses(&self) -> Result<(), Problem> {
         for (screen, _) in SCREENS {
-            let mut seen: Vec<(Key, &str)> = Vec::new();
+            let mut seen: Vec<(Key, Action)> = Vec::new();
             for (action, keys) in self.on(screen) {
                 for key in keys {
                     if let Some((_, other)) = seen.iter().find(|(other, _)| *other == key) {
                         let problem = format!(
-                            "[keys.{screen}]: {:?} is the key of both {other} and {action}",
-                            key.0
+                            "[keys.{screen}]: {:?} is the key of both {} and {}",
+                            key.0,
+                            other.name(),
+                            action.name()
                         );
-                        let places = [other, action].map(|action| self.place(screen, action));
+                        let places = [*other, action].map(|action| self.place(screen, action));
                         return Err(Problem::at(places, problem));
                     }
                     seen.push((key, action));
@@ -135,24 +192,24 @@ impl Keys {
     }
 
     /// Where the user chose the key of an action on a screen, if they did.
-    fn place(&self, screen: &str, action: &str) -> Place {
+    fn place(&self, screen: &str, action: Action) -> Place {
         let own = self.0.get(screen);
-        let is_own = own.is_some_and(|own| own.contains_key(action));
+        let is_own = own.is_some_and(|own| own.contains_key(action.name()));
         let table = if is_own { screen } else { COMMON };
-        ["keys", table, action].map(str::to_owned).to_vec()
+        ["keys", table, action.name()].map(str::to_owned).to_vec()
     }
 
     /// The keys of each action on a screen: the screen's own, else the common
     /// ones, else the built-in ones. A key the screen gives to an action of its
     /// own is taken from the common actions there.
-    pub fn on(&self, screen: &str) -> impl Iterator<Item = (&'static str, Vec<Key>)> {
+    pub fn on(&self, screen: &str) -> impl Iterator<Item = (Action, Vec<Key>)> {
         let own = self.0.get(screen);
         let common = self.0.get(COMMON);
         actions(screen).map(move |(action, built_in)| {
-            if let Some(key) = own.and_then(|own| own.get(action)) {
+            if let Some(key) = own.and_then(|own| own.get(action.name())) {
                 return (action, vec![key.clone()]);
             }
-            let mut keys = match common.and_then(|common| common.get(action)) {
+            let mut keys = match common.and_then(|common| common.get(action.name())) {
                 Some(key) => vec![key.clone()],
                 None => built_in.iter().map(|key| Key((*key).to_owned())).collect(),
             };
@@ -165,7 +222,7 @@ impl Keys {
 }
 
 /// The actions of a screen, the common ones first.
-fn actions(screen: &str) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+fn actions(screen: &str) -> impl Iterator<Item = (Action, &'static [&'static str])> {
     SCREENS
         .into_iter()
         .filter(move |(name, _)| *name == COMMON || *name == screen)
@@ -345,7 +402,7 @@ mod tests {
             keys.validate_uses().unwrap();
             let quit = |screen| {
                 let mut actions = keys.on(screen);
-                let (_, keys) = actions.find(|(action, _)| *action == "quit").unwrap();
+                let (_, keys) = actions.find(|(action, _)| *action == Action::Quit).unwrap();
                 keys.len()
             };
             assert_eq!((quit("dashboard"), quit("cleanup")), (0, 1));
@@ -366,7 +423,7 @@ mod tests {
         let quit = |screen| {
             let (_, keys) = keys
                 .on(screen)
-                .find(|(action, _)| *action == "quit")
+                .find(|(action, _)| *action == Action::Quit)
                 .unwrap();
             keys
         };
