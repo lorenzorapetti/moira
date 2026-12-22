@@ -1,5 +1,6 @@
 //! `moira_pick`, the picker of the Rex plugin, run as in `plugin.rs`.
 
+use std::fs;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -256,6 +257,84 @@ fn sources_that_are_old_failing_or_never_fetched_are_noted() {
         .sandbox
         .time_passes(Duration::from_secs(2 * 60 * 60));
     assert_eq!(placeholder(&scenario), noted("lab: failing, 2 h old"));
+}
+
+#[test]
+fn a_failing_wt_is_noted() {
+    let mut scenario = scenario(&[]);
+    scenario.sandbox.repo("home/api");
+    scenario.sandbox.moira_in("home/api", &["list"]);
+    scenario.moira(&["list"]);
+    scenario.answers = cancelled();
+    let placeholder = |scenario: &Scenario| {
+        let outcome = scenario.run();
+        outcome.questions()[0]["placeholder"].clone()
+    };
+
+    let works = r#"echo '{"schema": 2, "items": []}'"#;
+    let script = format!("case $* in */api\\ *) exit 1;; *) {works};; esac");
+    scenario.sandbox.stub_wt_list(&script);
+    assert_eq!(
+        placeholder(&scenario),
+        format!("{PLACEHOLDER} (wt: failing for api)")
+    );
+
+    scenario.sandbox.stub_wt("broken");
+    assert_eq!(
+        placeholder(&scenario),
+        format!("{PLACEHOLDER} (wt: failing)")
+    );
+}
+
+#[test]
+fn a_missing_project_has_no_issues_and_gets_no_session() {
+    let orbit = Orbit::start();
+    let mut scenario = scenario(&[]);
+    let sandbox = &scenario.sandbox;
+    sandbox.bind_to_orbit("home/moira", &orbit.server.url);
+    scenario.moira(&["list"]);
+    scenario.moira(&["refresh"]);
+    let path = sandbox.path("home/moira");
+    fs::remove_dir_all(sandbox.dir("home/moira")).unwrap();
+    scenario.answers = vec!["1".into()];
+
+    let outcome = scenario.run();
+
+    assert_eq!(
+        outcome.questions()[0]["items"],
+        json!([{
+            "id": "1",
+            "title": "moira",
+            "subtitle": "~/moira",
+            "icon": "terminal",
+            "detail": "missing Project",
+        }])
+    );
+    assert_eq!(outcome.questions().len(), 1);
+    assert_eq!(
+        outcome.error(),
+        format!("moira: the Project at {path} is missing")
+    );
+}
+
+#[test]
+fn projects_with_the_same_name_are_told_apart_by_their_path() {
+    let mut scenario = scenario(&[]);
+    let sandbox = &scenario.sandbox;
+    for repo in ["home/one/api", "home/two/api"] {
+        sandbox.repo(repo);
+        sandbox.worktree(repo, "fix");
+        sandbox.moira_in(repo, &["list"]);
+    }
+    sandbox.worktree("home/moira", "fix");
+    scenario.moira(&["list"]);
+    scenario.answers = cancelled();
+
+    let outcome = scenario.run();
+
+    let items = outcome.questions()[0]["items"].as_array().unwrap();
+    let details: Vec<_> = items[..3].iter().map(|item| &item["detail"]).collect();
+    assert_eq!(details, ["api, ~/one/api", "api, ~/two/api", "moira"]);
 }
 
 #[test]

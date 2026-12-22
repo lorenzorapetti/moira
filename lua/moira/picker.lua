@@ -13,10 +13,21 @@ local function describe_age(seconds)
   return math.floor(seconds / 3600) .. " h old"
 end
 
--- What the user should know about the sources, or nil if all is well.
-local function describe_sources(sources)
-  local notes = {}
-  for _, source in ipairs(sources) do
+-- For which Projects `wt` failed, or nil. Their Worktrees are old or not there.
+local function describe_wt(projects)
+  local failing = {}
+  for _, project in ipairs(projects) do
+    if project.error then failing[#failing + 1] = project.name end
+  end
+  if #failing == 0 then return nil end
+  if #failing == #projects then return "wt: failing" end
+  return "wt: failing for " .. table.concat(failing, ", ")
+end
+
+-- What the user should know about where this comes from, or nil if all is well.
+local function describe_sources(listed)
+  local notes = { describe_wt(listed.projects) }
+  for _, source in ipairs(listed.sources) do
     local wrong = {}
     if source.error then wrong[#wrong + 1] = "failing" end
     if source.age == nil then
@@ -36,6 +47,17 @@ local function shorten(path)
   local home = os.getenv("HOME")
   if home and path:sub(1, #home + 1) == home .. "/" then return "~" .. path:sub(#home + 1) end
   return path
+end
+
+-- What to call each Project, by path. Names need not be unique.
+local function name_projects(projects)
+  local uses, names = {}, {}
+  for _, project in ipairs(projects) do uses[project.name] = (uses[project.name] or 0) + 1 end
+  for _, project in ipairs(projects) do
+    names[project.path] = project.name
+      .. (uses[project.name] > 1 and ", " .. shorten(project.path) or "")
+  end
+  return names
 end
 
 local function describe_issue(issue)
@@ -64,9 +86,9 @@ local function find_living(projects)
   return living
 end
 
--- Asks where to go. Returns nil if the user cancelled, or else a table with
--- `target` and `project` for `moira_open`, with `project` as `moira list` has
--- it, or with `folder`, the path of a repo that isn't a Project yet.
+-- Asks where to go. Returns nil if the user cancelled, or else a table with one
+-- of these: `open`, the arguments for `moira_open`; `project`, as `moira list`
+-- has it; or `folder`, the path of a repo that isn't a Project yet.
 function M.choose()
   local listed = binary.run{ "list" }
   local items, choices = {}, {}
@@ -78,6 +100,7 @@ function M.choose()
   end
 
   local living = find_living(listed.projects)
+  local names = name_projects(listed.projects)
   -- By URL, since Projects can share a Tracker, and by Project and key for
   -- those moira knows no more about.
   local has_worktree = {}
@@ -92,22 +115,23 @@ function M.choose()
       for _, window in ipairs(worktree.tabs) do
         if living[window] then count = count + 1 end
       end
-      add({ target = worktree.branch, project = project.path }, {
+      add({ open = { target = worktree.branch, project = project.path } }, {
         title = worktree.branch,
         subtitle = issue and describe_issue(issue),
         icon = "branch",
-        detail = project.name .. (count > 1 and ", " .. count .. " Tabs" or ""),
+        detail = names[project.path] .. (count > 1 and ", " .. count .. " Tabs" or ""),
       })
     end
   end
   for _, project in ipairs(listed.projects) do
-    for _, issue in ipairs(project.issues) do
+    -- A missing Project can't get a Worktree.
+    for _, issue in ipairs(project.missing and {} or project.issues) do
       if not (has_worktree[issue.url] or has_worktree[project.path .. "\n" .. issue.key]) then
-        add({ target = issue.key, project = project.path }, {
+        add({ open = { target = issue.key, project = project.path } }, {
           title = describe_issue(issue),
           subtitle = issue.state,
           icon = "document",
-          detail = project.name,
+          detail = names[project.path],
         })
       end
     end
@@ -132,7 +156,7 @@ function M.choose()
     binary.fail("there is nothing to go to yet: run moira inside a git repo to add it")
   end
 
-  local notes = describe_sources(listed.sources)
+  local notes = describe_sources(listed)
   local answer = palette.pick{
     title = "Go to",
     placeholder = "Worktree, Issue, Project or folder" .. (notes and " (" .. notes .. ")" or ""),

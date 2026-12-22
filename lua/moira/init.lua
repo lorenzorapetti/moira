@@ -111,7 +111,7 @@ local function open(ctx, args)
   if opened.tab then
     session_id, window_id = opened.tab.session_id, opened.tab.window_id
   else
-    session_id = opened.session_id or sessions.settle(opened, args.session)
+    session_id = opened.session_id or sessions.settle(opened, { choice = args.session })
     -- The Worktree stays.
     if session_id == nil then return nil end
     local arranged = layout{
@@ -157,7 +157,7 @@ local function pick(ctx)
   local choice = picker.choose()
   if choice == nil then return nil end
   -- Not through rex.invoke, where Rex can't ask anything.
-  if choice.target then return open(ctx, choice) end
+  if choice.open then return open(ctx, choice.open) end
   -- In a repo, moira makes it a Project.
   local project = choice.project
     or binary.run({ "list", "--project=." }, choice.folder).projects[1]

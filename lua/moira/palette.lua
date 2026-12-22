@@ -46,10 +46,9 @@ function M.hooks(hooks)
   }
 end
 
--- Asks for a Project's session. Returns its ID, `new` or nil.
-function M.session(opened)
-  local list, err = rex.call("session.list")
-  if err then binary.fail("can't list Rex's sessions: " .. err) end
+-- Asks for a Project's session, which can be one of these living ones. Returns
+-- its ID, `new` or nil.
+function M.session(opened, living)
   local users = {}
   for _, project in ipairs(binary.run({ "list" }).projects) do
     if project.session_id and project.path ~= opened.project_path then
@@ -58,7 +57,7 @@ function M.session(opened)
     end
   end
   local items = { { id = "new", title = "New session", icon = "plus" } }
-  for _, session in ipairs(list.sessions or {}) do
+  for _, session in ipairs(living) do
     if #items == M.MAX_ITEMS then break end
     local used_by = users[session.session_id]
     items[#items + 1] = {

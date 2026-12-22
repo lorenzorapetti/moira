@@ -247,12 +247,19 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let forges = Forges::load(config, &paths);
     // A broken wt is each Project's error, so that the cache still helps.
     let wt = Wt::find();
-    let (mut rows, stale): (Vec<Row>, Vec<Vec<Stale>>) = parallel::map(&paths, |path| {
-        let records = &state.projects[*path];
-        row(config, &wt, &sources, &forges, path, records)
-    })
-    .into_iter()
-    .unzip();
+    let (rows, folders) = parallel::both(
+        || {
+            parallel::map(&paths, |path| {
+                let records = &state.projects[*path];
+                row(config, &wt, &sources, &forges, path, records)
+            })
+        },
+        || match project {
+            Some(_) => Vec::new(),
+            None => new_folders(config, &state),
+        },
+    );
+    let (mut rows, stale): (Vec<Row>, Vec<Vec<Stale>>) = rows.into_iter().unzip();
     let stale: Vec<Stale> = stale.into_iter().flatten().collect();
     if let Err(error) = reconcile::forget(&store, &stale) {
         eprintln!("warning: can't drop old records: {}", error.message);
@@ -263,17 +270,18 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
         sources: tracker_rows(config, &trackers, &sources)
             .chain(forge_rows(config, &forges))
             .collect(),
-        folders: match project {
-            Some(_) => Vec::new(),
-            None => new_folders(config, &state),
-        },
+        folders,
     })
 }
 
 fn new_folders(config: &Config, state: &State) -> Vec<Folder> {
     let mut seen = HashSet::new();
-    let visited = zoxide::folders();
-    parallel::map(&visited, |folder| project::main_folder(Path::new(folder)))
+    let mut repos = zoxide::folders();
+    // Spares most folders a thread and the calls of git.
+    repos.retain(|folder| {
+        !state.projects.contains_key(folder) && project::exists(Path::new(folder))
+    });
+    parallel::map(&repos, |repo| project::as_main_worktree(Path::new(repo)))
         .into_iter()
         .flatten()
         // zoxide can know a folder by several paths.

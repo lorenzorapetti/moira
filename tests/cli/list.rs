@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 
 use crate::sandbox::Sandbox;
 
+/// All of `moira list` for these Projects, without sources and folders.
+fn listed(projects: &[Value]) -> Value {
+    json!({"projects": projects, "sources": [], "folders": []})
+}
+
 /// The row of a Project with nothing but its main worktree, on `main`.
 fn project(sandbox: &Sandbox, name: &str, folder: &str) -> Value {
     json!({
@@ -42,14 +47,11 @@ fn the_first_run_in_a_repo_registers_it_as_a_project() {
     sandbox.repo("home/code/moira");
 
     let run = sandbox.moira(&["list", "--json"]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[]));
     assert!(!sandbox.dir("state/moira").exists());
 
     let run = sandbox.moira_in("home/code/moira", &["list", "--json"]);
-    let expected = json!({"projects": [project(&sandbox, "moira", "home/code/moira")], "sources": [], "folders": []});
+    let expected = listed(&[project(&sandbox, "moira", "home/code/moira")]);
     assert_eq!(run.json(), expected);
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
@@ -95,10 +97,7 @@ fn a_run_in_a_worktree_or_a_subfolder_registers_the_main_worktree() {
 
     let mut expected = project(&sandbox, "moira", "home/moira");
     expected["worktrees"] = json!([worktree(&sandbox, "feature", "home/moira.feature")]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
 }
 
 #[test]
@@ -130,7 +129,7 @@ fn shows_every_project_with_its_worktrees_and_unmanaged_ones() {
     alpha["unmanaged"] = json!([{"path": sandbox.path("home/loose")}]);
     assert_eq!(
         run.json(),
-        json!({"projects": [alpha, project(&sandbox, "beta", "home/beta")], "sources": [], "folders": []})
+        listed(&[alpha, project(&sandbox, "beta", "home/beta")])
     );
 
     let run = sandbox.moira(&["list"]);
@@ -171,10 +170,7 @@ fn a_project_in_a_bare_repo_lists_every_worktree() {
     let mut expected = project(&sandbox, "bare", "home/bare");
     expected["branch"] = Value::Null;
     expected["worktrees"] = json!([worktree(&sandbox, "main", "home/main")]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
 }
 
 #[test]
@@ -190,17 +186,11 @@ fn a_project_whose_path_is_gone_is_shown_as_missing() {
 
     std::fs::remove_dir_all(sandbox.dir("home/outer/moira/.git")).unwrap();
     let run = sandbox.moira(&["list", "--json"]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected.clone()]));
 
     std::fs::remove_dir_all(sandbox.dir("home/outer/moira")).unwrap();
     let run = sandbox.moira(&["list", "--json"]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
     assert_eq!(run.code, Some(0));
 
     let run = sandbox.moira(&["list"]);
@@ -253,10 +243,7 @@ fn a_failing_wt_list_shows_the_last_known_worktrees_as_old() {
     expected["old"] = json!(true);
     expected["error"] = json!({"kind": "wt_failed", "message": "`wt list` failed: boom"});
     expected["worktrees"] = json!([worktree(&sandbox, "feature", "home/moira.feature")]);
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
 
@@ -312,7 +299,7 @@ fn branches_without_a_worktree_are_not_listed() {
 
     assert_eq!(
         run.json(),
-        json!({"projects": [project(&sandbox, "moira", "home/moira")], "sources": [], "folders": []})
+        listed(&[project(&sandbox, "moira", "home/moira")])
     );
 }
 
@@ -331,10 +318,7 @@ fn a_broken_wt_shows_the_last_known_worktrees_as_old() {
         "kind": "wt_failed",
         "message": "`wt --version` failed: wt: broken install",
     });
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
     assert_eq!(run.code, Some(0));
 }
 
@@ -381,7 +365,7 @@ fn a_cache_that_cannot_be_written_only_warns() {
 
     assert_eq!(
         run.json(),
-        json!({"projects": [project(&sandbox, "moira", "home/moira")], "sources": [], "folders": []})
+        listed(&[project(&sandbox, "moira", "home/moira")])
     );
     assert!(run.stderr.starts_with("warning: can't cache "), "{run:?}");
     assert_eq!(run.stderr.lines().count(), 1);
@@ -535,10 +519,7 @@ fn without_zoxide_there_are_no_folders() {
     let run = sandbox.moira_in("home/moira", &["list", "--json"]);
 
     let expected = project(&sandbox, "moira", "home/moira");
-    assert_eq!(
-        run.json(),
-        json!({"projects": [expected], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json(), listed(&[expected]));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
 }

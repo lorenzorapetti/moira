@@ -170,13 +170,9 @@ pub fn exists(path: &Path) -> bool {
     path.join(".git").exists() || path.join("HEAD").exists()
 }
 
-/// The path that would identify a Project at this folder. None unless it is the main
-/// folder of a repo.
-pub fn main_folder(folder: &Path) -> Option<String> {
-    // Spares most folders the calls of git.
-    if !exists(folder) {
-        return None;
-    }
+/// The path that would identify a Project at this folder. None unless the folder is
+/// itself a main worktree, or a bare repo.
+pub fn as_main_worktree(folder: &Path) -> Option<String> {
     let main = main_worktree(folder).ok()??;
     // git resolves symlinks.
     (fs::canonicalize(folder).ok()? == Path::new(&main)).then_some(main)

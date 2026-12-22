@@ -57,7 +57,7 @@ require("moira").setup{
 - **Projects.** Picking one shows its session. If it has none, moira asks for one, and a new session gets a shell in the Project's folder.
 - **Folders from zoxide** that are the main folder of a git repo. Picking one makes it a Project and asks for its session.
 
-It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was.
+It shows what was last fetched and never waits for the network. The text field says which source is failing, was last fetched over 10 min ago, or never was, and for which Projects `wt` failed.
 
 ### Opening a Worktree
 
