@@ -1,5 +1,8 @@
 /target
 
+# nix build
+/result
+
 # insta: snapshots waiting for review
 *.snap.new
 *.pending-snap

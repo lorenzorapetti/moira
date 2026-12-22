@@ -6,13 +6,64 @@ It is still being built. Today it lists Projects, their Worktrees with their PRs
 
 ## Requirements
 
-- `git` and `wt` (worktrunk) 0.84.0 to 0.85.1
+- `git` and `wt` (worktrunk) 0.84.0 to 0.85.1. The [Nix package](#with-nix-and-home-manager) brings its own, and prefers yours.
 - A local Rex. Sessions on another machine aren't supported.
 - `moira`, `git`, `wt` and `rex` on the PATH of the Rex server
+- Optional: [gh](https://cli.github.com), as a source of the token for GitHub
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
 - Remote Control turned on in the settings of Rex's app, so that `moira open` typed in a terminal can switch to the Tab. Without it the Tab is still made.
 
 ## Installation
+
+### With Nix and home-manager
+
+The flake has a home-manager module that installs moira, writes its config, links the plugin into Rex's config folder, and runs the [daemon](#automatic-refreshes) while Rex runs. In your own flake:
+
+1. Add the input:
+
+   ```nix
+   moira = {
+     url = "github:lorenzorapetti/moira";
+     inputs = {
+       nixpkgs.follows = "nixpkgs";
+       home-manager.follows = "home-manager";
+     };
+   };
+   ```
+
+2. Import the module in the home-manager config of every host that shares your Rex config, because `require("moira")` fails where it is missing:
+
+   ```nix
+   imports = [inputs.moira.homeModules.default];
+
+   programs.moira = {
+     enable = true;
+     # The contents of config.toml, explained below.
+     settings = {
+       tracker.work = {
+         kind = "linear";
+         token_file = "/run/secrets/linear_api_key";
+       };
+       project."/path/to/repo" = {
+         account = "work";
+         scope = ["ENG"];
+       };
+     };
+   };
+   ```
+
+3. Provide the token of each account as a file that you can read and that isn't in the Nix store, and set its path as the `token_file`. With sops-nix, that is a secret with you as its `owner`, and its `config.sops.secrets.<name>.path`.
+4. In Rex's `init.lua`, call `setup` and bind the keys, as under [Rex plugin](#rex-plugin) but without the two lines about `package.path`.
+5. Switch, and then run `rex config reload`. Do that after each upgrade of moira too: the module leaves it to you, since it would also load edits you haven't finished.
+
+The build fails if `settings` has a mistake, such as an unknown name. It doesn't look at whether paths and tokens exist.
+
+Two more options are on by default:
+
+- **`worktrunkHook.enable`** adds a `post-remove` hook named `moira` to `programs.worktrunk.settings`, so that a Worktree removed with `wt` is forgotten and its Tabs are closed. It needs `programs.worktrunk.enable`, with `package = null` if you get `wt` elsewhere. The command it runs, `moira forget`, isn't built yet, so for now the hook fails in the background and changes nothing.
+- **`daemon.enable`** adds the user service `moira.service`, which starts and stops with `rex.service` and never starts Rex. Its log is in `journalctl --user -u moira`. A switch restarts it if moira or `settings` changed.
+
+### From source
 
 In a clone of this repo:
 
@@ -36,7 +87,28 @@ rex.bind("ctrl+b>p", "moira_pick")
 rex.bind("ctrl+b>w", "moira_open")
 ```
 
+With the home-manager module, leave out the first two lines: Rex finds the plugin by itself.
+
 Then run `rex config reload`, also after each upgrade of moira.
+
+`moira` without arguments will open a dashboard, which isn't built yet. This will bind a key that runs it in a new tab:
+
+```lua
+rex.action{
+  name = "moira_dashboard",
+  title = "Dashboard",
+  run = function()
+    local _, err = rex.session.new_window{
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = { command = { "moira" } },
+      },
+    }
+    if err then error(err, 0) end
+  end,
+}
+rex.bind("ctrl+b>m", "moira_dashboard")
+```
 
 ### Options
 
@@ -254,4 +326,4 @@ forge = "github.com/owner/name"
 
 ## Development
 
-The tools come from [devenv](https://devenv.sh): `devenv shell -- cargo test` runs the suite, and `devenv shell -- test-oldest-wt` runs it on the oldest supported `wt`.
+The tools come from [devenv](https://devenv.sh): `devenv shell -- cargo test` runs the suite, and `devenv shell -- test-oldest-wt` runs it on the oldest supported `wt`. `nix flake check` builds the package, without the suite, and checks the home-manager module. `nix fmt flake.nix nix` formats them.

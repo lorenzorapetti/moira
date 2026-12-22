@@ -30,3 +30,6 @@ jobs:
         run: devenv shell -- cargo test --locked
       - name: Suite on the oldest supported wt
         run: devenv shell -- test-oldest-wt --locked
+      # Builds the package too, without running the suite again.
+      - name: Package and home-manager module
+        run: nix flake check -L
