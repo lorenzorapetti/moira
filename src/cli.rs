@@ -19,7 +19,7 @@ use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
-use crate::records;
+use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Trigger};
 use crate::session_link;
 use crate::start;
@@ -739,14 +739,15 @@ fn record_tab(
 }
 
 fn session(config: &Config, command: &SessionCommand, json: bool) -> Result<(), Error> {
+    let recorded = |used: SessionRecorded| (json!(used), used.project, Some(used.session_id));
     let (report, project, session) = match command {
         SessionCommand::Use(args) => {
-            let used = records::use_session(config, args.project.as_deref(), &args.session)?;
-            (json!(used), used.project, Some(used.session_id))
+            let project = args.project.as_deref();
+            recorded(records::use_session(config, project, &args.session)?)
         }
         SessionCommand::Record(args) => {
-            let used = records::record_session(config, args.project.as_deref(), &args.session)?;
-            (json!(used), used.project, Some(used.session_id))
+            let project = args.project.as_deref();
+            recorded(records::record_session(config, project, &args.session)?)
         }
         SessionCommand::Link { project } => {
             let linked = session_link::link(config, project.as_deref())?;

@@ -18,9 +18,12 @@ pub fn register(config: &Config, store: &Store) -> Result<(State, Option<String>
     let current = current();
     let named = unregistered(config, &state);
     warn_of_paths(&named);
-    let mut new: Vec<String> = named.into_iter().filter_map(|named| named.main).collect();
-    new.extend(current.clone());
-    new.retain(|path| !state.projects.contains_key(path));
+    let mut new = new_projects(named, &state);
+    new.extend(
+        current
+            .clone()
+            .filter(|path| !state.projects.contains_key(path)),
+    );
     if new.is_empty() {
         return Ok((state, current));
     }
@@ -50,12 +53,7 @@ pub fn load_quietly(config: &Config, store: &Store) -> Result<State, Error> {
 
 /// The paths of the Projects that only the config names, not this state.
 pub fn only_in_config(config: &Config, state: &State) -> Vec<String> {
-    let named = unregistered(config, state).into_iter();
-    named
-        .filter_map(|named| named.main)
-        // The config can spell the path of a registered one differently.
-        .filter(|main| !state.projects.contains_key(main))
-        .collect()
+    new_projects(unregistered(config, state), state)
 }
 
 /// A repo the config names, which isn't a Project in the state under that path.
@@ -64,6 +62,15 @@ struct Named<'a> {
     path: &'a str,
     /// The path that would identify the Project there. None if there is no main worktree.
     main: Option<String>,
+}
+
+/// The paths of the Projects these would add to the state.
+fn new_projects(named: Vec<Named>, state: &State) -> Vec<String> {
+    let mains = named.into_iter().filter_map(|named| named.main);
+    // The config can spell the path of a registered one differently.
+    mains
+        .filter(|main| !state.projects.contains_key(main))
+        .collect()
 }
 
 fn with_projects(mut state: State, named: Vec<Named>) -> State {
