@@ -35,6 +35,9 @@ pub struct FetchedPrs {
 pub struct Lookup {
     /// None if it has no PR. After a failure, it is what was known before.
     pub pr: Option<PullRequest>,
+    /// When that was fetched.
+    #[serde(default)]
+    pub at: Option<Time>,
     /// Why the last refresh couldn't tell.
     pub error: Option<Error>,
 }
@@ -94,10 +97,14 @@ impl ForgeSource {
             .into_iter()
             .map(|(branch, found)| {
                 let lookup = match found {
-                    Ok(pr) => Lookup { pr, error: None },
+                    Ok(pr) => Lookup {
+                        pr,
+                        at: Some(began),
+                        error: None,
+                    },
                     Err(error) => Lookup {
-                        pr: old.remove(&branch).and_then(|old| old.pr),
                         error: Some(error),
+                        ..old.remove(&branch).unwrap_or_default()
                     },
                 };
                 (branch, lookup)

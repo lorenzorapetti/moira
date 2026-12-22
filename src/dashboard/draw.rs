@@ -6,7 +6,6 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Table, TableState};
 
-use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::StateKind;
 use crate::dashboard::app::{App, Group, Grouping, OpenTabs, Shown, Title};
@@ -39,6 +38,10 @@ const NOTES: usize = 4;
 const WIDE: u16 = 110;
 
 const MINUTE: Time = 60 * 1000;
+/// Up to this age, something is up to date.
+const NEW: Time = 2 * MINUTE;
+/// From this age on, something is too old to trust.
+const OLD: Time = 10 * MINUTE;
 
 pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     let notes = notes(app);
@@ -136,11 +139,11 @@ fn freshness(app: &App, now: Time) -> Line<'static> {
         return Line::from(" not fetched yet ").dark_gray();
     };
     let age = now.saturating_sub(at);
-    if age < 2 * MINUTE {
+    if age < NEW {
         return Line::from(" up to date ").dark_gray();
     }
-    let text = format!(" fetched {} ago ", describe_age(age));
-    Line::from(text).style(age_style(age))
+    let text = aged(format!("fetched {} ago", describe_age(age)), age);
+    Line::from(vec![" ".into(), text, " ".into()])
 }
 
 fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
@@ -318,19 +321,17 @@ impl Column {
             Self::Project => highlight(&project.name, in_name, Style::new().dark_gray()).into(),
             Self::Git => git_line(&worktree.git, project.old),
             Self::Pr => {
-                let fetched = project.forge.as_ref().and_then(|last| last.at);
-                pr_line(pr, &worktree.pr_lookup, failure_mark(fetched, now))
+                let mark = failure_mark(worktree.pr_fetched, now);
+                pr_line(pr, &worktree.pr_lookup, mark)
             }
             Self::Checks => checks_line(pr),
             Self::Issue => {
                 let Some(issue) = &worktree.issue else {
                     return "–".dark_gray().into();
                 };
-                let failing = project.tracker.as_ref().filter(|last| is_failing(last));
-                let mark = failing.map(|last| {
-                    // An Issue that was never fetched has no age.
-                    failure_mark(last.at.filter(|_| issue.details.is_some()), now)
-                });
+                let tracker = project.tracker.as_ref();
+                let missed = tracker.filter(|last| last.has_missed(issue.fetched));
+                let mark = missed.map(|_| failure_mark(issue.fetched, now));
                 let by_category = app.grouping == Grouping::Category;
                 issue_line(issue, by_category, mark, in_key, in_title)
             }
@@ -340,7 +341,7 @@ impl Column {
     }
 }
 
-/// Marks what is from the last time a source answered, because it fails now.
+/// Marks what the last refresh couldn't fetch, with how old it is if it ever was.
 fn failure_mark(fetched: Option<Time>, now: Time) -> Span<'static> {
     match fetched {
         Some(at) => format!("⚠ {}", describe_age(now.saturating_sub(at))).red(),
@@ -485,7 +486,7 @@ fn issue_line(
     }
     if let Some(details) = &issue.details {
         // The title of the group says it already, unless the Tracker has its own name.
-        let is_same = details.state.to_lowercase() == details.category.to_lowercase();
+        let is_same = details.is_state_named_like_category();
         if !(by_category && is_same) {
             add(details.state.clone().fg(kind_color(details.kind)));
         }
@@ -539,40 +540,44 @@ fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
         return spinner(now).to_string().cyan().into();
     }
     // A Tracker has nothing to do with a row without an Issue.
-    let tracker = project.tracker.as_ref();
-    let tracker = tracker.filter(|_| worktree.issue.is_some());
-    let used: Vec<&LastRefresh> = tracker.into_iter().chain(&project.forge).collect();
-    // One that fails says so in its own column, with its age, and doesn't make the rest
-    // look old.
-    let healthy = used.iter().filter(|last| !is_failing(last));
-    let oldest = healthy.map(|last| last.at).min();
-    let Some(oldest) = oldest.or_else(|| used.iter().map(|last| last.at).min()) else {
+    let tracker = project.tracker.as_ref().zip(worktree.issue.as_ref());
+    let tracker = tracker.map(|(last, issue)| {
+        let has_missed = last.has_missed(issue.fetched);
+        (last, has_missed, issue.fetched)
+    });
+    let forge = project.forge.as_ref().map(|last| {
+        let has_missed = last.error.is_some() && !matches!(worktree.pr_lookup, PrLookup::Done);
+        (last, has_missed, worktree.pr_fetched)
+    });
+    // What a source couldn't fetch says so in its own column, with its age, and doesn't
+    // make the rest look old.
+    let (mut healthy, mut missed) = (Vec::new(), Vec::new());
+    for (last, has_missed, fetched) in tracker.into_iter().chain(forge) {
+        if has_missed {
+            missed.push(fetched);
+        } else {
+            healthy.push(last.at);
+        }
+    }
+    let oldest = healthy.into_iter().min();
+    let Some(oldest) = oldest.or_else(|| missed.into_iter().min()) else {
         return Line::default();
     };
     let Some(at) = oldest else {
         return "never".dark_gray().into();
     };
     let age = now.saturating_sub(at);
-    let text = describe_age(age);
-    let text = if age < 10 * MINUTE {
-        text
-    } else {
-        format!("⚠ {text}")
-    };
-    Span::styled(text, age_style(age)).into()
+    aged(describe_age(age), age).into()
 }
 
-fn is_failing(last: &LastRefresh) -> bool {
-    last.error.is_some()
-}
-
-fn age_style(age: Time) -> Style {
-    if age < 2 * MINUTE {
-        Style::new().dark_gray()
-    } else if age < 10 * MINUTE {
-        Style::new().yellow()
+/// Shows with the text how far to trust something of this age.
+fn aged(text: String, age: Time) -> Span<'static> {
+    if age < NEW {
+        text.dark_gray()
+    } else if age < OLD {
+        text.yellow()
     } else {
-        Style::new().red()
+        format!("⚠ {text}").red()
     }
 }
 

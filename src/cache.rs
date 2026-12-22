@@ -206,6 +206,13 @@ pub struct LastRefresh {
     pub error: Option<Error>,
 }
 
+impl LastRefresh {
+    /// Whether it failed to fetch something that was last fetched at this time, if ever.
+    pub fn has_missed(&self, fetched: Option<Time>) -> bool {
+        self.error.is_some() && fetched.is_none_or(|at| self.tried.is_none_or(|tried| at < tried))
+    }
+}
+
 /// What was fetched for one Project.
 #[derive(Default, Deserialize, Serialize)]
 pub struct Fetched {
@@ -313,6 +320,11 @@ impl TrackerSource {
     pub fn issue(&self, scope: &[Text], key: &str) -> Option<&Result<Issue, Error>> {
         let dated = self.issues.get(&issue_id(scope, key));
         dated.map(|dated| &dated.issue)
+    }
+
+    /// When what `issue` says was fetched.
+    pub fn issue_fetched(&self, scope: &[Text], key: &str) -> Option<Time> {
+        Some(self.issues.get(&issue_id(scope, key))?.at)
     }
 
     /// Adds what a refresh got for a Project. Whatever is newer than its
@@ -631,6 +643,26 @@ mod tests {
         let project = source.project(PROJECT, &[]).unwrap();
         assert_eq!(project.last.at, Some(200));
         assert!(project.last.error.is_none());
+    }
+
+    #[test]
+    fn an_issue_that_cannot_be_read_keeps_its_own_time() {
+        let mut source = TrackerSource::default();
+        let others = |issue| Found {
+            mine: vec![self::issue("A-1", "")],
+            others: vec![("A-2".to_owned(), issue)],
+        };
+        let read = others(Ok(issue("A-2", "old")));
+        source.add(refresh(PROJECT, 100, Ok(read)), 100);
+        let unread = others(Err(Error::new(Kind::Unavailable, "down")));
+        source.add(refresh(PROJECT, 200, Ok(unread)), 200);
+
+        let last = &source.project(PROJECT, &[]).unwrap().last;
+        assert_eq!(last.at, Some(200));
+        let fetched = |key| source.issue_fetched(&[], key);
+        assert_eq!((fetched("A-1"), fetched("A-2")), (Some(200), Some(100)));
+        assert!(!last.has_missed(fetched("A-1")));
+        assert!(last.has_missed(fetched("A-2")));
     }
 
     /// Two Projects can share an Issue, so its own time counts and not only

@@ -179,8 +179,8 @@ To use it for the first time:
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
-| `g` | Group by Project or by the category of the Issue's state |
-| `r` | Fetch everything now |
+| `g` | Group by Project or by the State category of the Issue |
+| `r` | Fetch everything now, with tokens read again |
 | `q` | Quit |
 
 `tab` and `v` are for the Issues view and the detail layout, which aren't built yet. The `[keys.dashboard]` and `[keys.common]` tables of the config change the keys, such as `refresh = "ctrl-r"`.
@@ -188,7 +188,7 @@ To use it for the first time:
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
 - **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
 - **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
-- **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only its own columns have a `⚠`, with the age of what they still show, and a line at the bottom says why.
+- **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only what it couldn't fetch has a `⚠` in its columns, with the age of what they still show, and a line at the bottom says why.
 
 While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`.
 

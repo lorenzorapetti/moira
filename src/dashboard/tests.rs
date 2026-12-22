@@ -258,6 +258,10 @@ fn what_fails_blanks_only_its_own_columns() {
     // The Issues of the last time stay, but nothing was ever fetched about one.
     shop.tracker = Some(fixtures::failed(Some(NOW - 60 * MINUTE), error.clone()));
     shop.worktrees[1].issue.as_mut().unwrap().details = None;
+    for at in [0, 2] {
+        let issue = shop.worktrees[at].issue.as_mut().unwrap();
+        issue.fetched = Some(NOW - 60 * MINUTE);
+    }
     let mut api = api();
     api.old = true;
     api.error = Some(Error::new(Kind::WtFailed, "wt list took too long"));
@@ -281,6 +285,7 @@ fn a_forge_that_fails_says_so_for_the_prs() {
         error: Error::new(Kind::Unavailable, "GitHub can't be reached"),
     };
     shop.worktrees[0].pr_lookup = failure();
+    shop.worktrees[0].pr_fetched = Some(NOW - 3 * 60 * MINUTE);
     shop.worktrees[1].pr = None;
     shop.worktrees[1].pr_lookup = failure();
     let mut app = app();
@@ -290,9 +295,32 @@ fn a_forge_that_fails_says_so_for_the_prs() {
     });
     let screen = draw(&mut app).to_string();
     // With how old that is.
-    assert!(screen.contains("#51 open ⚠ 30s"), "{screen}");
+    assert!(screen.contains("#51 open ⚠ 3h"), "{screen}");
     assert!(screen.contains("⚠ unknown"), "{screen}");
     assert!(screen.contains("Empty the cart"), "{screen}");
+}
+
+#[test]
+fn only_the_issues_a_tracker_could_not_read_are_marked() {
+    let mut shop = shop();
+    let answered = NOW - 5 * SECOND;
+    let error = Error::new(Kind::Unavailable, "ENG-12: Linear can't be reached");
+    shop.tracker = Some(LastRefresh {
+        error: Some(error),
+        ..last(answered)
+    });
+    let ages = [NOW - 3 * 60 * MINUTE, answered, answered];
+    for (worktree, fetched) in shop.worktrees.iter_mut().zip(ages) {
+        worktree.issue.as_mut().unwrap().fetched = Some(fetched);
+    }
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![shop],
+        ..Snapshot::default()
+    });
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("~ENG-12 ⚠ 3h"), "{screen}");
+    assert_eq!(screen.matches('⚠').count(), 1, "{screen}");
 }
 
 #[test]

@@ -74,7 +74,7 @@ pub struct Schedule {
     typed: Slot,
     old: Slot,
     pending: Slot,
-    /// Since when each is known to be unsettled.
+    /// Since when each is known to be unsettled, not counting before the first focus.
     unsettled: HashMap<Unsettled, Time>,
 }
 
@@ -198,7 +198,11 @@ impl Schedule {
                     worktree.branch.clone(),
                     pr.head_commit.clone(),
                 );
-                let since = *self.unsettled.get(&id).unwrap_or(&now);
+                let known = self.unsettled.get(&id).copied();
+                // Without the focus nobody asks that often, so the time doesn't start.
+                let Some(since) = known.or(self.is_focused.then_some(now)) else {
+                    continue;
+                };
                 is_pending |= !is_over(Some(since), PENDING_FOR, now);
                 unsettled.insert(id, since);
             }
@@ -296,7 +300,7 @@ mod tests {
     fn a_pr_that_is_not_settled_is_looked_up_every_15_s_for_30_min() {
         for pr in [
             fixtures::pr_with_running_checks(),
-            fixtures::pr_being_merged(),
+            fixtures::pr_with_unknown_mergeability(),
         ] {
             let mut schedule = schedule();
             let projects = |tried| [fixtures::project_with_pr(pr.clone(), tried)];
@@ -337,6 +341,12 @@ mod tests {
         let running = [fixtures::project_with_pr(running, NOW - MINUTE)];
         schedule.set_focused(false);
         assert_eq!(schedule.next_refresh(&running, &[], NOW), None);
+
+        // The 30 min only start once the user is back.
+        schedule.set_focused(true);
+        let later = NOW + 31 * MINUTE;
+        let refresh = schedule.next_refresh(&running, &[], later);
+        assert!(matches!(refresh, Some(Refresh::Pending { .. })));
     }
 
     #[test]

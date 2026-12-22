@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::cache::standing::{Outcome, Standing};
+use crate::cache::standing::{Due, Outcome, Standing};
 use crate::cache::{LastRefresh, NetworkFile, RefreshLock, SourceId, SourceKind};
 use crate::clock::{self, Time};
 use crate::error::{Error, Kind};
@@ -20,13 +20,10 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 pub enum Trigger<'a> {
     /// The user wants everything as it is at this time or later.
     Typed { at: Time },
-    /// Only what is at least this old, in milliseconds, and only from sources
-    /// that nobody else asks and that can take it.
+    /// Only what is due, and only from sources that nobody else asks and that can
+    /// take it.
     Automatic {
-        max_age: Time,
-        /// When the process started, if it refreshes again and again. A token rejected
-        /// before that gets one more try.
-        started: Option<Time>,
+        due: Due,
         /// Only for the refreshes of the daemon.
         daemon: Option<ByDaemon<'a>>,
     },
@@ -80,12 +77,9 @@ impl Trigger<'_> {
         projects: &mut Vec<T>,
         last: impl Fn(&T) -> Option<&'l LastRefresh>,
     ) {
-        if let Self::Automatic {
-            max_age, started, ..
-        } = self
-        {
+        if let Self::Automatic { due, .. } = self {
             let now = clock::now();
-            projects.retain(|project| standing.is_due(last(project), max_age, started, now));
+            projects.retain(|project| standing.is_due(last(project), due, now));
         }
         projects.sort_by_key(|project| last(project).and_then(|last| last.at));
     }

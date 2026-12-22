@@ -25,7 +25,7 @@ use crate::xdg;
 use files::Files;
 pub use files::{Place, Problem};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// More files to read, as if they were in this one.
@@ -59,7 +59,7 @@ pub struct Config {
     pub keys: Keys,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Refresh {
     #[serde(default)]
@@ -81,11 +81,11 @@ impl Refresh {
 }
 
 /// How often network sources are refreshed. None is never.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Interval(pub Option<Duration>);
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dashboard {
     #[serde(default)]
@@ -121,12 +121,12 @@ pub enum StateKind {
 
 /// The name of a State category for each state name of a tracker. Case doesn't
 /// matter in either.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 struct StateMap(BTreeMap<Text, Text>);
 
 /// A tracker account. A Project's Tracker is one of these with the scope of
 /// its binding.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
     /// None only until the config is complete: it can be in another file.
@@ -161,7 +161,7 @@ pub struct TrackerOf<'a> {
 }
 
 /// How moira gets to the Forge of a host.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeAccess {
     base_url: Option<BaseUrl>,
@@ -172,7 +172,7 @@ pub struct ForgeAccess {
 }
 
 /// What the config says about one Project. Naming it here is enough to make it one.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     name: Option<Text>,
@@ -222,6 +222,19 @@ impl Config {
     /// The same without the warnings, for whoever reads it again and again.
     pub fn load_quietly() -> Result<Self, Error> {
         Self::of(&own_files()?)
+    }
+
+    /// The same config, which reads its tokens again.
+    pub fn with_unread_tokens(&self) -> Self {
+        let mut config = self.clone();
+        for account in config.accounts.values_mut() {
+            account.token = OnceLock::new();
+        }
+        config.default_forge.token = OnceLock::new();
+        for forge in config.forges.values_mut() {
+            forge.token = OnceLock::new();
+        }
+        config
     }
 
     /// Checks a file and those it includes: it can be meant for another machine, so
@@ -916,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_read_once() {
+    fn a_token_is_read_once_unless_asked_again() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("token");
         fs::write(&file, "first\n").unwrap();
@@ -928,6 +941,10 @@ mod tests {
         fs::write(&file, "second\n").unwrap();
         assert_eq!(account.token().unwrap().secret(), "first");
         assert!(!format!("{config:?}").contains("first"));
+
+        let config = config.with_unread_tokens();
+        let account = config.accounts.values().next().unwrap();
+        assert_eq!(account.token().unwrap().secret(), "second");
     }
 
     #[test]

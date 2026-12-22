@@ -1,4 +1,5 @@
-//! `moira list`: every Project with its Worktrees and my Issues.
+//! What is known about every Project, with its Worktrees and my Issues: for `moira list`
+//! and the dashboard.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -6,7 +7,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
-use crate::cache::standing::Standing;
+use crate::cache::standing::{Due, Standing};
 use crate::cache::{LastRefresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerOf};
@@ -88,6 +89,9 @@ pub struct Worktree {
     /// None means that there is no PR.
     pub pr: Option<PullRequest>,
     pub pr_lookup: PrLookup,
+    /// When `pr` was fetched, which can be before a refresh that failed.
+    #[serde(skip)]
+    pub pr_fetched: Option<Time>,
     /// The Rex window IDs of its Tabs as recorded, the oldest first. Some can be
     /// closed by now.
     pub tabs: Vec<String>,
@@ -117,6 +121,9 @@ pub struct Issue {
     /// Missing until a refresh found it.
     #[serde(flatten)]
     pub details: Option<Details>,
+    /// When that was fetched, which can be before a refresh that failed.
+    #[serde(skip)]
+    pub fetched: Option<Time>,
     /// Why the last refresh didn't find it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
@@ -150,6 +157,11 @@ impl Details {
             category: category.name.as_str().to_owned(),
             kind: category.kind,
         }
+    }
+
+    /// Whether the State category says no more than the Tracker's own name.
+    pub fn is_state_named_like_category(&self) -> bool {
+        self.state.to_lowercase() == self.category.to_lowercase()
     }
 }
 
@@ -186,15 +198,6 @@ pub enum Listings<'a> {
     /// helps.
     Live(&'a Result<Wt, Error>),
     Cached,
-}
-
-/// What is due for an automatic refresh.
-#[derive(Clone, Copy)]
-pub struct Due {
-    /// How old it has to be. None if there are no automatic refreshes.
-    pub max_age: Option<Time>,
-    /// When the process started, if it refreshes again and again.
-    pub started: Option<Time>,
 }
 
 /// What is known about Projects without asking a network source.
@@ -254,15 +257,15 @@ impl Prs<'_> {
         }
     }
 
-    /// The PR of a branch, and what came of looking for it.
-    fn look_up(&self, branch: &str) -> (Option<PullRequest>, PrLookup) {
+    /// The PR of a branch, when it was fetched, and what came of looking for it.
+    fn look_up(&self, branch: &str) -> (Option<PullRequest>, Option<Time>, PrLookup) {
         let lookup = match self {
-            Self::NoForge => return (None, PrLookup::NoForge),
+            Self::NoForge => return (None, None, PrLookup::NoForge),
             Self::Never => None,
             Self::Fetched(fetched) => fetched.lookup(branch),
         };
         let Some(lookup) = lookup else {
-            return (None, PrLookup::Never);
+            return (None, None, PrLookup::Never);
         };
         let outcome = match &lookup.error {
             Some(error) => PrLookup::Failed {
@@ -270,7 +273,7 @@ impl Prs<'_> {
             },
             None => PrLookup::Done,
         };
-        (lookup.pr.clone(), outcome)
+        (lookup.pr.clone(), lookup.at, outcome)
     }
 }
 
@@ -287,6 +290,10 @@ impl<'a> Cached<'a> {
     fn issue(&self, key: &str) -> Option<&'a Result<tracker::Issue, Error>> {
         self.issues?.issue(self.scope, key)
     }
+
+    fn issue_fetched(&self, key: &str) -> Option<Time> {
+        self.issues?.issue_fetched(self.scope, key)
+    }
 }
 
 /// Registers the Projects of the config and the one moira runs in. Then lists the
@@ -296,10 +303,10 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     let store = Store::open()?;
     let (state, _) = project::register(config, &store)?;
     let paths = project::select(config, &state, project)?;
-    let due = Due {
-        max_age: config.refresh.max_age(),
+    let due = config.refresh.max_age().map(|max_age| Due {
+        max_age,
         started: None,
-    };
+    });
     let wt = Wt::find();
     let (known, folders) = parallel::both(
         || read(config, &state, &paths, Listings::Live(&wt), due),
@@ -324,8 +331,15 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
 }
 
 /// Reads what is known about the Projects at these paths, which are in the state. That
-/// must be from before the call, or a new Worktree looks gone.
-pub fn read(config: &Config, state: &State, paths: &[&str], listings: Listings, due: Due) -> Known {
+/// must be from before the call, or a new Worktree looks gone. `due` is None if there are
+/// no automatic refreshes.
+pub fn read(
+    config: &Config,
+    state: &State,
+    paths: &[&str],
+    listings: Listings,
+    due: Option<Due>,
+) -> Known {
     let trackers = tracker::of_projects(config, paths);
     let mut sources = TrackerSources::new();
     for (_, tracker) in &trackers {
@@ -371,7 +385,7 @@ fn tracker_rows<'a>(
     config: &'a Config,
     trackers: &'a [(&str, TrackerOf)],
     sources: &'a TrackerSources,
-    due: Due,
+    due: Option<Due>,
 ) -> impl Iterator<Item = SourceRow> + 'a {
     sources.iter().map(move |(name, source)| {
         let trackers = trackers.iter().filter(|(_, tracker)| tracker.name == *name);
@@ -387,7 +401,7 @@ fn tracker_rows<'a>(
 fn forge_rows<'a>(
     config: &'a Config,
     forges: &'a Forges,
-    due: Due,
+    due: Option<Due>,
 ) -> impl Iterator<Item = SourceRow> + 'a {
     forges.sources.iter().map(move |(host, (kind, source))| {
         let projects = forges.projects.iter();
@@ -407,7 +421,7 @@ fn source_row<'a>(
     source: SourceId,
     standing: &Standing,
     projects: impl Iterator<Item = (&'a str, Option<&'a LastRefresh>)>,
-    Due { max_age, started }: Due,
+    due: Option<Due>,
 ) -> SourceRow {
     let now = clock::now();
     let mut is_due = false;
@@ -415,7 +429,7 @@ fn source_row<'a>(
     let mut never_fetched = Vec::new();
     let mut errors = Vec::new();
     for (path, last) in projects {
-        is_due |= max_age.is_some_and(|max_age| standing.is_due(last, max_age, started, now));
+        is_due |= due.is_some_and(|due| standing.is_due(last, due, now));
         match last.and_then(|last| last.at) {
             Some(at) => oldest = Some(oldest.map_or(at, |oldest| oldest.min(at))),
             None => never_fetched.push(project::name(config, path).to_owned()),
@@ -428,7 +442,7 @@ fn source_row<'a>(
         never_fetched,
         error: Error::join(errors),
         is_due,
-        low_budget_left: max_age
+        low_budget_left: due
             .and_then(|_| standing.low_budget_left(now))
             .map(|left| left.div_ceil(1000)),
     }
@@ -518,11 +532,12 @@ fn with_details(
                         guess,
                         shared: false,
                         details: issue.map(|issue| Details::of(config, path, issue)),
+                        fetched: cached.issue_fetched(&key),
                         error: found.and_then(|found| found.as_ref().err().cloned()),
                         key,
                     }
                 });
-                let (pr, pr_lookup) = cached.prs.look_up(&branch);
+                let (pr, pr_fetched, pr_lookup) = cached.prs.look_up(&branch);
                 Worktree {
                     tabs: records.tabs(&branch).to_vec(),
                     branch,
@@ -531,6 +546,7 @@ fn with_details(
                     issue,
                     pr,
                     pr_lookup,
+                    pr_fetched,
                 }
             },
         )

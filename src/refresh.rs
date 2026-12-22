@@ -10,6 +10,7 @@ use std::thread;
 
 use serde::Serialize;
 
+pub use crate::cache::standing::Due;
 use crate::cache::standing::Outcome;
 use crate::cache::{Found, Refresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock;

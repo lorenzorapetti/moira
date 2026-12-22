@@ -8,11 +8,9 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory};
 use crate::dashboard::search::{Matches, search};
-use crate::keys::{Action, Key, Keys};
+use crate::keys::{self, Action, Key, Keys};
 use crate::list::{Row, SourceRow, Worktree};
 
-/// The screen's name in the config.
-const SCREEN: &str = "dashboard";
 /// How long a message stays.
 const MESSAGE_TIME: Time = 5000;
 
@@ -158,7 +156,7 @@ impl App {
 
     /// The first key of an action, to show it.
     pub fn key_of(&self, action: Action) -> Option<Key> {
-        let mut actions = self.keys.on(SCREEN);
+        let mut actions = self.keys.on(keys::DASHBOARD);
         let (_, keys) = actions.find(|(other, _)| *other == action)?;
         keys.into_iter().next()
     }
@@ -174,7 +172,7 @@ impl App {
             return None;
         }
         let action = Key::pressed(event).and_then(|key| {
-            let mut actions = self.keys.on(SCREEN);
+            let mut actions = self.keys.on(keys::DASHBOARD);
             let (action, _) = actions.find(|(_, keys)| keys.contains(&key))?;
             Some(action)
         });

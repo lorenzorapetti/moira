@@ -23,7 +23,7 @@ use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
 use crate::project;
 use crate::records::{self, SessionRecorded};
-use crate::refresh::{self, Trigger};
+use crate::refresh::{self, Due, Trigger};
 use crate::session_link;
 use crate::start;
 use crate::wt::{Hooks, Wt};
@@ -593,8 +593,10 @@ fn refresh(
     let trigger = if if_old {
         let max_age = config.refresh.max_age();
         max_age.map(|max_age| Trigger::Automatic {
-            max_age,
-            started: None,
+            due: Due {
+                max_age,
+                started: None,
+            },
             daemon: None,
         })
     } else {
@@ -706,7 +708,7 @@ fn describe_details(details: &Details) -> String {
         category,
         ..
     } = details;
-    if state.to_lowercase() == category.to_lowercase() {
+    if details.is_state_named_like_category() {
         return format!("  {title}  {state}");
     }
     format!("  {title}  {state} ({category})")

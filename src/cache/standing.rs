@@ -42,6 +42,16 @@ struct Wait {
     until: Time,
 }
 
+/// What is due for an automatic refresh.
+#[derive(Clone, Copy)]
+pub struct Due {
+    /// How old something fetched has to be, in milliseconds.
+    pub max_age: Time,
+    /// When the process started, if it refreshes again and again. A token rejected
+    /// before that gets one more try.
+    pub started: Option<Time>,
+}
+
 /// What came of asking a source in one refresh.
 pub struct Outcome {
     /// Why the source itself failed, and not only what moira asked it for.
@@ -135,15 +145,9 @@ impl Standing {
     }
 
     /// Whether an automatic refresh should fetch a Project whose last refresh was
-    /// this one, if any. `max_age` is how old what it fetched may be. A token that
-    /// was rejected before `started` gets one more try.
-    pub fn is_due(
-        &self,
-        last: Option<&LastRefresh>,
-        max_age: Time,
-        started: Option<Time>,
-        now: Time,
-    ) -> bool {
+    /// this one, if any.
+    pub fn is_due(&self, last: Option<&LastRefresh>, due: Due, now: Time) -> bool {
+        let Due { max_age, started } = due;
         if self.low_budget_left(now).is_some() {
             return false;
         }
@@ -206,14 +210,21 @@ mod tests {
         }
     }
 
+    fn older_than(max_age: Time) -> Due {
+        Due {
+            max_age,
+            started: None,
+        }
+    }
+
     fn is_due(standing: &Standing, last: Time, now: Time) -> bool {
-        standing.is_due(Some(&tried(last)), MINUTE, None, now)
+        standing.is_due(Some(&tried(last)), older_than(MINUTE), now)
     }
 
     #[test]
     fn what_is_old_or_was_never_fetched_is_due() {
         let standing = Standing::default();
-        assert!(standing.is_due(None, MINUTE, None, NOW));
+        assert!(standing.is_due(None, older_than(MINUTE), NOW));
         assert!(!is_due(&standing, NOW - MINUTE + 1, NOW));
         assert!(is_due(&standing, NOW - MINUTE, NOW));
         // From a clock that was wrong.
@@ -229,7 +240,7 @@ mod tests {
             let retry = now + minutes * MINUTE;
             assert!(!is_due(&standing, now, retry - 1), "{minutes}");
             // Also with an interval that is longer than the wait.
-            assert!(standing.is_due(Some(&tried(now)), 60 * MINUTE, None, retry));
+            assert!(standing.is_due(Some(&tried(now)), older_than(60 * MINUTE), retry));
             // Another Project was tried since then.
             assert!(!is_due(&standing, retry, retry));
             now = retry;
@@ -258,9 +269,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_token_gets_one_more_try_by_a_daemon_that_started_since() {
+    fn a_rejected_token_gets_one_more_try_by_a_process_that_started_since() {
         let is_due_since = |standing: &Standing, started, last, now| {
-            standing.is_due(Some(&tried(last)), 5 * MINUTE, Some(started), now)
+            let due = Due {
+                max_age: 5 * MINUTE,
+                started: Some(started),
+            };
+            standing.is_due(Some(&tried(last)), due, now)
         };
         let rejected = Standing::default().after(&failed(Kind::Auth), NOW);
         assert!(!is_due_since(&rejected, NOW, NOW, NOW + 100 * MINUTE));

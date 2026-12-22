@@ -14,6 +14,7 @@ use crate::process::output_within;
 /// How long `token_command` or `gh` may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Clone)]
 pub struct Token(String);
 
 impl Token {

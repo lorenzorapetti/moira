@@ -3,24 +3,25 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
-use crate::list::{self, Due, Known, Listings, Row};
+use crate::list::{self, Known, Listings, Row};
 use crate::project;
 use crate::reconcile;
-use crate::refresh::{self, Job, Progress, Sources, Trigger};
+use crate::refresh::{self, Due, Job, Progress, Sources, Trigger};
 use crate::rex;
 use crate::state::{State, Store};
 use crate::wt::Wt;
 
 pub struct Desk {
-    /// Read only once, and so are its tokens.
-    config: Config,
+    /// Read only once. Its tokens are read again when the user refreshes, because one
+    /// can be new since it was rejected.
+    config: Mutex<Arc<Config>>,
     store: Store,
     /// The last good one, for when it can't be read any more.
     state: Mutex<State>,
@@ -46,7 +47,7 @@ impl Desk {
         let store = Store::open()?;
         let (state, _) = project::register(&config, &store)?;
         Ok(Self {
-            config,
+            config: Mutex::new(Arc::new(config)),
             store,
             state: Mutex::new(state),
             started: AtomicU64::new(clock::now()),
@@ -55,10 +56,14 @@ impl Desk {
         })
     }
 
+    fn config(&self) -> Arc<Config> {
+        Arc::clone(&lock(&self.config))
+    }
+
     /// The state, or the last good one and why there is no newer one.
-    fn read_state(&self) -> (State, Option<Error>) {
+    fn read_state(&self, config: &Config) -> (State, Option<Error>) {
         let mut last = lock(&self.state);
-        match project::load_quietly(&self.config, &self.store) {
+        match project::load_quietly(config, &self.store) {
             Ok(state) => {
                 last.clone_from(&state);
                 (state, None)
@@ -73,27 +78,32 @@ impl Desk {
         self.started.fetch_min(now, Ordering::Relaxed).min(now)
     }
 
+    fn due(&self, max_age: Time) -> Due {
+        Due {
+            max_age,
+            started: Some(self.started()),
+        }
+    }
+
     /// Reads what to show. Only what is at least `max_age` old is due for a refresh.
     pub fn read(&self, reading: Reading, max_age: Option<Time>) -> Snapshot {
-        let (state, failure) = self.read_state();
+        let config = &*self.config();
+        let (state, failure) = self.read_state(config);
         let has_state = failure.is_none();
         let mut problems: Vec<String> = failure.iter().map(describe_state_failure).collect();
         let paths: Vec<&str> = state.projects.keys().map(String::as_str).collect();
-        let due = Due {
-            max_age,
-            started: Some(self.started()),
-        };
+        let due = max_age.map(|max_age| self.due(max_age));
         let mut known_wt = lock(&self.wt);
         let known = match reading {
             Reading::Cached => {
-                let mut known = list::read(&self.config, &state, &paths, Listings::Cached, due);
+                let mut known = list::read(config, &state, &paths, Listings::Cached, due);
                 self.mark_failures(&mut known);
                 known
             }
             Reading::Live => {
                 let wt = known_wt.take().map_or_else(Wt::find, Ok);
                 let live = Listings::Live(&wt);
-                let known = list::read(&self.config, &state, &paths, live, due);
+                let known = list::read(config, &state, &paths, live, due);
                 *known_wt = wt.ok();
                 self.note_failures(&known);
                 known
@@ -148,12 +158,16 @@ impl Desk {
         refresh: &Refresh,
         on_progress: &(dyn Fn(Progress) + Sync),
     ) -> Option<String> {
-        let (state, _) = self.read_state();
+        if *refresh == Refresh::Typed {
+            let mut config = lock(&self.config);
+            *config = Arc::new(config.with_unread_tokens());
+        }
+        let config = &*self.config();
+        let (state, _) = self.read_state(config);
         let mut projects: Vec<&str> = state.projects.keys().map(String::as_str).collect();
         let mut sources = Sources::All;
         let old = |max_age| Trigger::Automatic {
-            max_age,
-            started: Some(self.started()),
+            due: self.due(max_age),
             daemon: None,
         };
         let trigger = match refresh {
@@ -169,11 +183,11 @@ impl Desk {
             }
         };
         let refreshed = refresh::run(&Job {
-            config: &self.config,
+            config,
             projects: &projects,
             sources,
             trigger,
-            read_state: &|| Ok(self.read_state().0),
+            read_state: &|| Ok(self.read_state(config).0),
             on_progress,
         });
         let failures: Vec<String> = match refreshed {

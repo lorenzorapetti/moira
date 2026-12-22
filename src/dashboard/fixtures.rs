@@ -59,7 +59,7 @@ pub fn pr_with_running_checks() -> PullRequest {
 }
 
 /// The Forge still computes whether it can be merged.
-pub fn pr_being_merged() -> PullRequest {
+pub fn pr_with_unknown_mergeability() -> PullRequest {
     PullRequest {
         mergeability: Mergeability::Unknown,
         ..pr()
@@ -74,10 +74,11 @@ pub fn last(at: Time) -> LastRefresh {
     }
 }
 
+/// It answered last at this time, and failed since then.
 pub fn failed(at: Option<Time>, error: Error) -> LastRefresh {
     LastRefresh {
         at,
-        tried: at,
+        tried: at.map(|at| at + 1),
         error: Some(error),
     }
 }
@@ -117,6 +118,7 @@ pub fn worktree(project: &str, branch: &str) -> Worktree {
         issue: None,
         pr: None,
         pr_lookup: PrLookup::Done,
+        pr_fetched: None,
         tabs: Vec::new(),
     }
 }
@@ -154,6 +156,7 @@ pub fn issue(key: &str, title: &str, state: &str, kind: StateKind) -> Issue {
             category: category.to_owned(),
             kind,
         }),
+        fetched: None,
         error: None,
     }
 }

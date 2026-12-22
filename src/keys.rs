@@ -64,6 +64,7 @@ type Actions = &'static [(Action, &'static [&'static str])];
 
 /// The actions every screen has.
 const COMMON: &str = "common";
+pub const DASHBOARD: &str = "dashboard";
 
 const SCREENS: [(&str, Actions); 4] = [
     (
@@ -75,7 +76,7 @@ const SCREENS: [(&str, Actions); 4] = [
         ],
     ),
     (
-        "dashboard",
+        DASHBOARD,
         &[
             (Action::Open, &["enter"]),
             (Action::OpenPr, &["o"]),

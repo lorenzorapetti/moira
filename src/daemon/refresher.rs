@@ -10,7 +10,7 @@ use crate::cache::SourceId;
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::refresh::{self, ByDaemon, Trigger};
+use crate::refresh::{self, ByDaemon, Due, Trigger};
 
 /// How often to look for old sources.
 const CHECK: Duration = Duration::from_secs(10);
@@ -108,8 +108,10 @@ impl Memory {
         self.rests.retain(|rest| Instant::now() < rest.until);
         let resting: Vec<_> = self.rests.iter().map(|rest| rest.source.clone()).collect();
         let trigger = Trigger::Automatic {
-            max_age,
-            started: Some(self.started),
+            due: Due {
+                max_age,
+                started: Some(self.started),
+            },
             daemon: Some(ByDaemon { resting: &resting }),
         };
         for refreshed in refresh::refresh(&config, None, trigger)? {

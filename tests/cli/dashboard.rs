@@ -169,6 +169,26 @@ fn it_refreshes_what_is_old_by_itself() {
 }
 
 #[test]
+fn a_new_token_works_once_the_user_refreshes() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-9-guide");
+    let file = sandbox.dir("home/token");
+    let token = fs::read_to_string(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.wait_for("moira-9-guide");
+    terminal.type_text("r");
+    // The message at the bottom, which comes once the refresh is over.
+    terminal.wait_for("▸ lab (Orbit): can't read token_file");
+    fs::write(&file, token).unwrap();
+    terminal.type_text("r");
+    terminal.wait_for("Write the guide");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
 fn a_new_tab_shows_without_the_focus() {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
