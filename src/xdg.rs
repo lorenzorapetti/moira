@@ -1,4 +1,4 @@
-//! moira's own folders.
+//! moira's own folders, and the runtime folder.
 
 use std::env;
 use std::fs;

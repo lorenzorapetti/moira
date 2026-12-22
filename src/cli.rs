@@ -311,6 +311,10 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         check_config(file, cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
+    // A config from a newer moira must not hide that the state is too new.
+    if let Command::Daemon = &cli.command {
+        return Ok(run_daemon(cli.json));
+    }
     let config = Config::load()?;
     match &cli.command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
@@ -374,8 +378,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Refresh { project, if_old } => {
             return refresh(&config, project.as_deref(), *if_old, cli.json);
         }
-        Command::Daemon => return Ok(run_daemon(cli.json)),
-        Command::Config { .. } => unreachable!("handled above"),
+        Command::Daemon | Command::Config { .. } => unreachable!("handled above"),
         Command::Version => version(cli.json),
     }?;
     Ok(ExitCode::SUCCESS)

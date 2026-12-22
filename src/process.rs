@@ -1,4 +1,4 @@
-//! Running git and `wt`.
+//! Running other programs.
 
 use std::io::{self, Read};
 use std::path::Path;

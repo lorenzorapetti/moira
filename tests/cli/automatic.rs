@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::http::{Github, Linear, Orbit, fixture};
 use crate::refresh::add_project;
-use crate::sandbox::{Run, Sandbox, assert_refreshed, failure, listed, now, refresh, sandbox};
+use crate::sandbox::{
+    Run, Sandbox, assert_refreshed, failure, listed, now, refresh, sandbox, wait_until,
+};
 use crate::{forge, github, linear};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -26,15 +28,6 @@ fn assert_idle(sandbox: &Sandbox) {
     assert_eq!(run.json(), json!({"sources": []}));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
-}
-
-/// Waits until this is true, which it has to be soon.
-fn wait_until(is_true: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !is_true() {
-        assert!(start.elapsed() < Duration::from_secs(20), "it never came");
-        thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// Waits until no refresh runs any more.
@@ -59,7 +52,7 @@ fn list_starts_a_refresh_of_what_is_old() {
         let issues = issues.as_array().unwrap().iter();
         issues.map(|issue| issue["key"].clone()).collect::<Vec<_>>()
     };
-    wait_until(|| keys() == ["MOIRA-9", "MOIRA-6"]);
+    wait_until("the Issues are listed", || keys() == ["MOIRA-9", "MOIRA-6"]);
     wait_for_refresh(&sandbox);
 
     // By now it is new.
@@ -70,7 +63,9 @@ fn list_starts_a_refresh_of_what_is_old() {
 
     sandbox.time_passes(MINUTE);
     sandbox.moira(&["list", "--project", "moira"]);
-    wait_until(|| orbit.server.take_paths().contains(&Orbit::mine()));
+    wait_until("Orbit is asked", || {
+        orbit.server.take_paths().contains(&Orbit::mine())
+    });
     wait_for_refresh(&sandbox);
 }
 

@@ -3,7 +3,8 @@ use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -495,6 +496,18 @@ pub fn writes(moving: &str, assigning: &str) -> Value {
         {"intent": "start", "part": "move", "outcome": moving, "error_kind": null},
         {"intent": "start", "part": "assign", "outcome": assigning, "error_kind": null},
     ])
+}
+
+/// Waits for something another process does.
+pub fn wait_until(what: &str, mut is_true: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_true() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "waited too long until {what}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// What the fake `rex events` plays back. It stays open until this is dropped.

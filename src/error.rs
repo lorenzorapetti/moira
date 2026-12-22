@@ -128,6 +128,7 @@ impl Error {
         self.is_of_account() || self.kind == Kind::Unavailable
     }
 
+    /// The daemon has one more, for `StateTooNew`.
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             Kind::Usage => 2,

@@ -3,14 +3,11 @@
 use std::fs;
 use std::process::{Child, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::json;
 
-use crate::sandbox::{EVENTS, LIST_SOCKETS, Run, Sandbox};
-
-/// Far longer than anything here takes.
-const PATIENCE: Duration = Duration::from_secs(10);
+use crate::sandbox::{EVENTS, LIST_SOCKETS, Run, Sandbox, wait_until};
 
 /// A daemon in the background, killed at the end of the test.
 struct Daemon(Option<Child>);
@@ -65,14 +62,6 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < PATIENCE, "waited too long until {what}");
-        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -135,6 +124,24 @@ fn a_second_daemon_says_so_and_exits_0() {
 
     assert_eq!(sandbox.rex_calls(), [EVENTS]);
     assert!(daemon.is_running());
+}
+
+#[test]
+fn a_lock_it_cannot_use_is_an_error_with_its_path() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.dir("runtime/moira"), "in the way").unwrap();
+
+    let run = sandbox.moira(&["daemon", "--json"]);
+
+    let error = &run.json()["error"];
+    assert_eq!(error["kind"], "lock_failed");
+    let message = error["message"].as_str().unwrap();
+    let path = sandbox.path("runtime/moira/daemon.lock");
+    assert!(
+        message.starts_with(&format!("can't lock {path}: ")),
+        "{message}"
+    );
+    assert_eq!(run.code, Some(1));
 }
 
 #[test]
@@ -215,5 +222,13 @@ fn a_state_from_a_newer_moira_exits_7() {
 
     // Only the daemon has a code of its own for it.
     assert_eq!(sandbox.moira(&["list"]).code, Some(1));
+
+    // The newer moira can have a newer config too.
+    sandbox.config("new_option = true");
+    assert_eq!(
+        sandbox.moira(&["list", "--json"]).json()["error"]["kind"],
+        "config"
+    );
+    assert_eq!(sandbox.moira(&["daemon"]).code, Some(7));
     assert!(sandbox.rex_calls().is_empty());
 }

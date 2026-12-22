@@ -28,21 +28,21 @@ pub fn run() -> Result<AlreadyRunning, Error> {
 /// Takes the lock that only one daemon can hold, or returns None if another one
 /// has it. It ends when the returned file is dropped or the process dies.
 fn lock() -> Result<Option<File>, Error> {
-    let open = || -> io::Result<File> {
-        let folder = xdg::runtime_base()?.join("moira");
-        fs::create_dir_all(&folder)?;
-        File::options()
-            .create(true)
-            .append(true)
-            .open(folder.join("daemon.lock"))
-    };
+    let base = xdg::runtime_base().map_err(|error| {
+        let message = format!("can't find the runtime folder: {error}");
+        Error::new(Kind::LockFailed, message)
+    })?;
+    let folder = base.join("moira");
+    let file = folder.join("daemon.lock");
     let failed = |error: io::Error| {
-        let message = format!("can't lock daemon.lock in the runtime folder: {error}");
+        let message = format!("can't lock {}: {error}", file.display());
         Error::new(Kind::LockFailed, message)
     };
-    let file = open().map_err(failed)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+    fs::create_dir_all(&folder).map_err(failed)?;
+    let lock = File::options().create(true).append(true).open(&file);
+    let lock = lock.map_err(failed)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(failed(error)),
     }
