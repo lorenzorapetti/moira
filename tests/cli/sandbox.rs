@@ -367,6 +367,33 @@ pub fn sandbox(orbit: &Orbit) -> Sandbox {
     sandbox
 }
 
+pub fn refresh(sandbox: &Sandbox) -> Run {
+    sandbox.moira(&["refresh", "--json"])
+}
+
+/// What a refresh of the account of `bind` says when nothing went wrong but
+/// these warnings.
+pub fn assert_refreshed(run: &Run, kind: &str, warnings: &[&str]) {
+    let source = json!({"name": "lab", "kind": kind, "error": null, "warnings": warnings});
+    assert_eq!(run.json(), json!({"sources": [source]}));
+    assert_eq!(run.stderr, "");
+    assert_eq!(run.code, Some(0));
+}
+
+/// The kind and message of what a refresh says went wrong with its only source.
+pub fn failure(run: &Run) -> (String, String) {
+    let sources = run.json()["sources"].clone();
+    assert_eq!(sources.as_array().unwrap().len(), 1, "{run:?}");
+    assert_eq!(run.code, Some(1), "{run:?}");
+    let error = |field: &str| sources[0]["error"][field].as_str().unwrap().to_owned();
+    (error("kind"), error("message"))
+}
+
+/// The first Project as `moira list` has it.
+pub fn listed(sandbox: &Sandbox) -> Value {
+    sandbox.moira(&["list", "--json"]).json()["projects"][0].clone()
+}
+
 /// What moira says about the two parts of a Start that didn't fail.
 pub fn writes(moving: &str, assigning: &str) -> Value {
     json!([

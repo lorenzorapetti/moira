@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::http::Linear;
-use crate::sandbox::{Run, Sandbox, writes};
+use crate::sandbox::{self, Run, Sandbox, failure, listed, refresh, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this Linear.
 fn sandbox(linear: &Linear) -> Sandbox {
@@ -14,28 +14,8 @@ fn sandbox(linear: &Linear) -> Sandbox {
     sandbox
 }
 
-fn refresh(sandbox: &Sandbox) -> Run {
-    sandbox.moira(&["refresh", "--json"])
-}
-
-/// What a refresh says when nothing went wrong but these warnings.
 fn assert_refreshed(run: &Run, warnings: &[&str]) {
-    let source = json!({"name": "lab", "kind": "linear", "error": null, "warnings": warnings});
-    assert_eq!(run.json(), json!({"sources": [source]}));
-    assert_eq!(run.code, Some(0));
-}
-
-/// The kind and message of what went wrong in a refresh.
-fn failure(run: &Run) -> (String, String) {
-    assert_eq!(run.code, Some(1), "{run:?}");
-    let error = run.json()["sources"][0]["error"].clone();
-    let text = |field: &str| error[field].as_str().unwrap().to_owned();
-    (text("kind"), text("message"))
-}
-
-/// The Project as `moira list` has it.
-fn listed(sandbox: &Sandbox) -> Value {
-    sandbox.moira(&["list", "--json"]).json()["projects"][0].clone()
+    sandbox::assert_refreshed(run, "linear", warnings);
 }
 
 /// My two Issues that aren't done or cancelled, with the mapping of the

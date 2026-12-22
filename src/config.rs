@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Kind};
-use crate::forge;
+use crate::forge::{self, Repository};
 use crate::issue_key::KeyFormat;
 use crate::keys::Keys;
 use crate::token::{self, Service, Token};
@@ -300,7 +300,7 @@ impl Config {
                 match (account.kind, binding.scope.as_deref()) {
                     // A key such as `#42` doesn't say which repository it is of.
                     (TrackerKind::Github, Some(scope)) if scoped => match scope {
-                        [Text(repository)] if forge::is_repository(repository) => {}
+                        [Text(repository)] if Repository::parse(repository).is_some() => {}
                         _ => {
                             let problem =
                                 "a GitHub scope is one repository, such as [\"owner/name\"]";
@@ -347,6 +347,11 @@ impl Config {
         Some((name, account, binding))
     }
 
+    fn account(&self, path: &str) -> Option<&Account> {
+        let (_, account, _) = self.bound(path)?;
+        Some(account)
+    }
+
     /// The Tracker of the Project at this path, if it has one. The first time,
     /// this can ask git for the default scope.
     pub fn tracker(&self, path: &str) -> Option<TrackerOf<'_>> {
@@ -355,7 +360,8 @@ impl Config {
         if scope.is_empty() && account.kind == TrackerKind::Github {
             scope = binding.default_scope.get_or_init(|| {
                 let repository = forge::repository(path, account.github_host());
-                repository.into_iter().map(Text).collect()
+                let scope = repository.map(|repository| Text(repository.to_string()));
+                scope.into_iter().collect()
             });
         }
         Some(TrackerOf {
@@ -368,13 +374,13 @@ impl Config {
     /// The state a Start moves the Issues of this Project to, if it was chosen.
     pub fn start_state(&self, project: &str) -> Option<&Text> {
         let own = self.binding(project)?.start_state.as_ref();
-        own.or_else(|| self.bound(project)?.1.start_state.as_ref())
+        own.or_else(|| self.account(project)?.start_state.as_ref())
     }
 
     /// Whether making an Issue's Worktree in this Project Starts the Issue.
     pub fn starts_on_open(&self, project: &str) -> bool {
         let own = self.binding(project).and_then(|own| own.start_on_open);
-        let account = || self.bound(project)?.1.start_on_open;
+        let account = || self.account(project)?.start_on_open;
         own.or_else(account).unwrap_or(true)
     }
 
@@ -382,7 +388,7 @@ impl Config {
     /// `native` is the kind the tracker itself gives the state.
     pub fn state_category(&self, project: &str, state: &str, native: StateKind) -> &StateCategory {
         let binding = self.binding(project);
-        let account = binding.and_then(|binding| self.accounts.get(binding.account.as_ref()?));
+        let account = self.account(project);
         let maps = [
             binding.map(|binding| &binding.state_map),
             account.map(|account| &account.state_map),

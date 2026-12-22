@@ -3,18 +3,21 @@
 //! an Issue can be without one.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{BaseUrl, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
-use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
+use crate::forge::Repository;
+use crate::http::{self, Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
+use crate::tracker::facts::{Dated, forget_wrong};
+use crate::tracker::graphql::{Nodes, Page, pages};
 use crate::tracker::{self, Issue, State, Tracker};
 
 /// A query with planning statuses, and the same for a GitHub that doesn't know
@@ -121,15 +124,16 @@ const ASSIGN: Versions = versions!(
 
 pub struct Github {
     client: Client,
-    owner: String,
-    name: String,
-    /// This GitHub turned out not to know planning statuses.
-    lacks_statuses: AtomicBool,
+    repository: Repository,
+    facts: Mutex<Facts>,
 }
 
-#[derive(Deserialize)]
-struct Nodes<T> {
-    nodes: Vec<T>,
+/// What rarely changes, kept between runs.
+#[derive(Default, Deserialize, Serialize)]
+struct Facts {
+    my_login: Option<Dated<String>>,
+    /// Set once this GitHub turned out not to know planning statuses.
+    lacks_statuses: Option<Dated<()>>,
 }
 
 #[derive(Deserialize)]
@@ -159,21 +163,7 @@ struct OneIssue {
 
 #[derive(Deserialize)]
 struct ManyIssues {
-    issues: Page,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    nodes: Vec<GithubIssue>,
-    page_info: PageInfo,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+    issues: Page<GithubIssue>,
 }
 
 #[derive(Deserialize)]
@@ -258,11 +248,16 @@ struct Closing {
 }
 
 impl Github {
-    pub fn new(tracker: &TrackerOf, token: &Token, until: Option<Instant>) -> Result<Self, Error> {
+    pub fn new(
+        tracker: &TrackerOf,
+        token: &Token,
+        facts: Option<Value>,
+        until: Option<Instant>,
+    ) -> Result<Self, Error> {
         let account = tracker.account;
         let repository = tracker.scope.first();
-        let (owner, name) = repository
-            .and_then(|repository| repository.as_str().split_once('/'))
+        let repository = repository
+            .and_then(|repository| Repository::parse(repository.as_str()))
             .ok_or_else(|| {
                 let message = format!(
                     "the Project's remote origin isn't a repository on {}, so give it a scope \
@@ -280,12 +275,28 @@ impl Github {
             None => format!("{origin}/graphql"),
         };
         let authorization = format!("Bearer {}", token.secret());
+        // Facts it can't read are only read again.
+        let facts = facts.and_then(|facts| serde_json::from_value(facts).ok());
         Ok(Self {
             client: Client::new("GitHub", url, authorization, until),
-            owner: owner.to_owned(),
-            name: name.to_owned(),
-            lacks_statuses: AtomicBool::new(false),
+            repository,
+            facts: Mutex::new(facts.unwrap_or_default()),
         })
+    }
+
+    fn lock_facts(&self) -> MutexGuard<'_, Facts> {
+        self.facts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn my_login(&self) -> Result<String, Error> {
+        if let Some(login) = self.lock_facts().my_login.as_ref().and_then(Dated::fresh) {
+            return Ok(login.clone());
+        }
+        let explain = |error: &GraphqlError| refusal(error, None);
+        let reply: ViewerReply = self.client.graphql(&VIEWER, json!({}), explain)?;
+        let login = reply.viewer.login;
+        self.lock_facts().my_login = Some(Dated::new(login.clone()));
+        Ok(login)
     }
 
     /// Asks with planning statuses, unless this GitHub doesn't know them. It
@@ -297,7 +308,13 @@ impl Github {
         variables: Value,
         explain: impl Fn(&GraphqlError) -> Refusal,
     ) -> Result<T, Error> {
-        if !self.lacks_statuses.load(Ordering::Relaxed) {
+        let lacks_statuses = self
+            .lock_facts()
+            .lacks_statuses
+            .as_ref()
+            .and_then(Dated::fresh)
+            .is_some();
+        if !lacks_statuses {
             let is_unknown = Cell::new(false);
             let query = &versions.with_statuses;
             let answer = self.client.graphql(query, variables.clone(), |error| {
@@ -307,7 +324,7 @@ impl Github {
             if !is_unknown.get() {
                 return answer;
             }
-            self.lacks_statuses.store(true, Ordering::Relaxed);
+            self.lock_facts().lacks_statuses = Some(Dated::new(()));
         }
         self.client.graphql(&versions.without, variables, explain)
     }
@@ -320,34 +337,36 @@ impl Github {
         mut variables: Value,
         what: &str,
     ) -> Result<T, Error> {
-        variables["owner"] = json!(self.owner);
-        variables["name"] = json!(self.name);
-        let repository = format!("repository {}/{}", self.owner, self.name);
-        let missing = RefCell::new(None);
+        variables["owner"] = json!(self.repository.owner);
+        variables["name"] = json!(self.repository.name);
+        let repository = format!("repository {}", self.repository);
+        // An error that names what moira asked for.
+        let specific = RefCell::new(None);
         let explain = |error: &GraphqlError| {
             let what = match error.path[..] {
                 [_] => &repository,
                 _ => what,
             };
-            let message = match error.error_type.as_deref() {
-                Some("NOT_FOUND") => Some(not_found(what).message),
+            let refusal = refusal(error, None);
+            specific.replace(match error.error_type.as_deref() {
+                _ if refusal.reason.is_some() => None,
+                Some("NOT_FOUND") => Some(not_found(what)),
                 // Such as an organization that wants another kind of token. The
                 // token can still be fine for the next repository.
-                Some("FORBIDDEN") => Some(format!(
-                    "GitHub doesn't let the token see {what}: {}",
-                    error.message
-                )),
+                Some("FORBIDDEN") => {
+                    let detail = &error.message;
+                    let message = format!("GitHub doesn't let the token see {what}: {detail}");
+                    Some(Error {
+                        only_here: true,
+                        ..Error::new(Kind::Auth, message)
+                    })
+                }
                 _ => None,
-            };
-            let reason = message.as_ref().map(|_| Reason::Missing);
-            missing.replace(message);
-            refusal(error, reason)
+            });
+            refusal
         };
         self.ask(versions, variables, explain)
-            .map_err(|error| match missing.take() {
-                Some(message) => Error::new(Kind::NotFound, message),
-                None => error,
-            })
+            .map_err(|error| specific.take().unwrap_or(error))
     }
 
     /// Reads something about one Issue.
@@ -424,7 +443,11 @@ impl Github {
         };
         let stays_assigned = issue.has(&me).then_some(Skip::AlreadyMine);
         let plan = if states.is_empty() {
-            rules.plan_assigning_only(&state, stays_assigned, Skip::NoStates)?
+            rules.plan_assigning_only(
+                &state,
+                stays_assigned,
+                Skip::NoStates("planning statuses"),
+            )?
         } else {
             rules.plan(&state, stays_assigned, || Ok(rules.target(&states)))?
         };
@@ -438,19 +461,12 @@ impl Github {
 
     /// The Issues of the repository that pass this filter, the newest first.
     fn list(&self, filter: &Value) -> Result<Vec<Issue>, Error> {
-        let mut issues = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
+        let issues = pages(|after| {
             let variables = json!({"filter": filter, "after": after});
             let reply: RepositoryReply<ManyIssues> = self.read(&ISSUES, variables, "Issues")?;
-            let Page { nodes, page_info } = reply.repository.issues;
-            issues.extend(nodes.into_iter().map(GithubIssue::into_issue));
-            // The same cursor again would never end.
-            if !page_info.has_next_page || page_info.end_cursor == after {
-                return Ok(issues);
-            }
-            after = page_info.end_cursor;
-        }
+            Ok(reply.repository.issues)
+        })?;
+        Ok(issues.into_iter().map(GithubIssue::into_issue).collect())
     }
 }
 
@@ -461,9 +477,9 @@ impl Tracker for Github {
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
-        let explain = |error: &GraphqlError| refusal(error, None);
-        let reply: ViewerReply = self.client.graphql(&VIEWER, json!({}), explain)?;
-        self.list(&json!({ "assignee": reply.viewer.login }))
+        let login = self.my_login()?;
+        self.list(&json!({ "assignee": login }))
+            .inspect_err(|error| forget_wrong(&mut *self.lock_facts(), error))
     }
 
     fn list_all(&self) -> Result<Vec<Issue>, Error> {
@@ -476,9 +492,8 @@ impl Tracker for Github {
         start::retry_conflict(attempt)
     }
 
-    /// Nothing: what moira needs is read each time.
     fn facts(&self) -> Value {
-        Value::Null
+        serde_json::to_value(&*self.lock_facts()).unwrap_or_default()
     }
 }
 
@@ -554,7 +569,7 @@ fn refusal(error: &GraphqlError, otherwise: Option<Reason>) -> Refusal {
     let reason = match error.error_type.as_deref() {
         Some("RATE_LIMITED" | "RATE_LIMIT") => Some(Reason::TooManyRequests),
         // The limit on many requests at once has no type.
-        _ if error.message.contains("rate limit") => Some(Reason::TooManyRequests),
+        _ if http::is_rate_limit(&error.message) => Some(Reason::TooManyRequests),
         Some("INSUFFICIENT_SCOPES") => Some(Reason::NoAccess),
         _ => otherwise,
     };

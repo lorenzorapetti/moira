@@ -48,8 +48,9 @@ pub enum Skip {
     AlreadyMine,
     /// It is this user's, and the Tracker has room for only one.
     AssignedTo(String),
-    /// The Tracker has no states between open and closed here.
-    NoStates,
+    /// The Tracker has no states between open and closed here. This is what it
+    /// calls them.
+    NoStates(&'static str),
 }
 
 /// One part of a Start, before the Tracker is asked for it.
@@ -373,7 +374,7 @@ impl Skip {
             Self::AlreadyFurther => "already further".into(),
             Self::AlreadyMine => "already mine".into(),
             Self::AssignedTo(name) => format!("assigned to {name}").into(),
-            Self::NoStates => "no planning statuses".into(),
+            Self::NoStates(states) => format!("no {states}").into(),
         }
     }
 }
@@ -389,8 +390,8 @@ impl Writes {
                 (_, Outcome::Failed(_)) => return None,
                 (_, outcome) if outcome.is_over() => return None,
                 (Part::Move, Outcome::Done) => format!("Moved {key} to {state}"),
-                (Part::Move, Outcome::Skipped(Skip::NoStates)) => {
-                    format!("{key} stays {state}, since there are no planning statuses")
+                (Part::Move, Outcome::Skipped(Skip::NoStates(states))) => {
+                    format!("{key} stays {state}, since there are no {states}")
                 }
                 (Part::Move, Outcome::Skipped(_)) => format!("{key} is already {state}"),
                 (Part::Assign, Outcome::Done) => format!("Assigned {key} to you"),

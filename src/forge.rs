@@ -1,17 +1,43 @@
 //! The Forge of a Project, found from its git remote.
 
+use std::fmt::{self, Display, Formatter};
+
 use crate::project;
 
-/// The repository on this host the Project's `origin` points to, such as
-/// `owner/name`.
-pub fn repository(project: &str, host: &str) -> Option<String> {
+/// A repository of a Forge, written `owner/name`.
+#[derive(Debug, PartialEq)]
+pub struct Repository {
+    pub owner: String,
+    pub name: String,
+}
+
+impl Repository {
+    pub fn parse(text: &str) -> Option<Self> {
+        let is_part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+        let (owner, name) = text.split_once('/')?;
+        let is_valid = is_part(owner) && is_part(name) && !name.contains('/');
+        is_valid.then(|| Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl Display for Repository {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+/// The repository on this host the Project's `origin` points to.
+pub fn repository(project: &str, host: &str) -> Option<Repository> {
     let url = project::origin(project)?;
     let (found, repository) = parse(&url)?;
     found.eq_ignore_ascii_case(host).then_some(repository)
 }
 
 /// The host and repository in the URL of a remote.
-fn parse(url: &str) -> Option<(&str, String)> {
+fn parse(url: &str) -> Option<(&str, Repository)> {
     let (host, path) = match url.split_once("://") {
         Some((_, rest)) => {
             let (host, path) = rest.split_once('/')?;
@@ -31,14 +57,7 @@ fn parse(url: &str) -> Option<(&str, String)> {
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    is_repository(path).then(|| (host, path.to_owned()))
-}
-
-/// Whether this looks like `owner/name`.
-pub fn is_repository(text: &str) -> bool {
-    let is_part = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
-    let parts = text.split_once('/');
-    parts.is_some_and(|(owner, name)| is_part(owner) && is_part(name) && !name.contains('/'))
+    Some((host, Repository::parse(path)?))
 }
 
 #[cfg(test)]
@@ -69,7 +88,11 @@ mod tests {
             ("../shop", None),
             ("", None),
         ] {
-            let expected = found.map(|host| (host, "acme/shop".to_owned()));
+            let repository = || Repository {
+                owner: "acme".to_owned(),
+                name: "shop".to_owned(),
+            };
+            let expected = found.map(|host| (host, repository()));
             assert_eq!(parse(url), expected, "{url}");
         }
     }

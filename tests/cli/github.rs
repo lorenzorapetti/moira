@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::http::Github;
-use crate::sandbox::{Run, Sandbox, writes};
+use crate::sandbox::{self, Run, Sandbox, failure, listed, refresh, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this GitHub.
 fn sandbox(github: &Github) -> Sandbox {
@@ -17,28 +17,8 @@ fn sandbox(github: &Github) -> Sandbox {
     sandbox
 }
 
-fn refresh(sandbox: &Sandbox) -> Run {
-    sandbox.moira(&["refresh", "--json"])
-}
-
-/// What a refresh says when nothing went wrong but these warnings.
 fn assert_refreshed(run: &Run, warnings: &[&str]) {
-    let source = json!({"name": "lab", "kind": "github", "error": null, "warnings": warnings});
-    assert_eq!(run.json(), json!({"sources": [source]}));
-    assert_eq!(run.code, Some(0));
-}
-
-/// The kind and message of what went wrong in a refresh.
-fn failure(run: &Run) -> (String, String) {
-    assert_eq!(run.code, Some(1), "{run:?}");
-    let error = run.json()["sources"][0]["error"].clone();
-    let text = |field: &str| error[field].as_str().unwrap().to_owned();
-    (text("kind"), text("message"))
-}
-
-/// The Project as `moira list` has it.
-fn listed(sandbox: &Sandbox) -> Value {
-    sandbox.moira(&["list", "--json"]).json()["projects"][0].clone()
+    sandbox::assert_refreshed(run, "github", warnings);
 }
 
 fn issue(number: u32, title: &str, state: &str, category: &str, kind: &str) -> Value {
@@ -253,7 +233,7 @@ fn a_failure_says_why_and_keeps_the_old_issues() {
             200,
             "",
             error("FORBIDDEN", "Your organization wants SSO."),
-            "not_found",
+            "auth",
             "GitHub doesn't let the token see repository acme/shop: Your organization wants SSO.",
         ),
         (
@@ -292,6 +272,50 @@ fn a_failure_says_why_and_keeps_the_old_issues() {
     }
 }
 
+/// The token is fine, so it is worth asking for the next one.
+#[test]
+fn a_forbidden_repository_does_not_stop_the_other_projects() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    // Before `moira` in the order of a refresh.
+    add_project_without_scope(&sandbox, "alone");
+    let origin = "git@127.0.0.1:acme/alone.git";
+    sandbox.run_in("home/alone", "git", &["remote", "add", "origin", origin]);
+    let error = json!({"type": "FORBIDDEN", "path": ["repository"], "message": "Use SSO."});
+    let refused = json!({"data": {"repository": null}, "errors": [error]}).to_string();
+    let operation = Github::operation("Issues");
+    github.server.reply_once(&operation, 200, "", &refused);
+
+    assert_eq!(failure(&refresh(&sandbox)).0, "auth");
+
+    let run = sandbox.moira(&["list", "--project", "moira", "--json"]);
+    assert_eq!(run.json()["projects"][0]["issues"], my_issues());
+}
+
+#[test]
+fn my_login_is_remembered_until_it_can_be_wrong() {
+    let github = Github::start();
+    let sandbox = sandbox(&github);
+    add_project_without_scope(&sandbox, "other");
+    let origin = "git@127.0.0.1:acme/other.git";
+    sandbox.run_in("home/other", "git", &["remote", "add", "origin", origin]);
+    let logins_asked = || github.take_variables("Viewer").len();
+
+    // Once for both Projects, and not again in the next refresh.
+    assert_refreshed(&refresh(&sandbox), &[]);
+    assert_eq!(logins_asked(), 1);
+    assert_refreshed(&refresh(&sandbox), &[]);
+    assert_eq!(logins_asked(), 0);
+
+    // The next token can be somebody else's.
+    let operation = Github::operation("Issues");
+    let rejected = Github::fixture("unauthorized").to_string();
+    github.server.reply_once(&operation, 401, "", &rejected);
+    assert_eq!(failure(&refresh(&sandbox)).0, "auth");
+    assert_refreshed(&refresh(&sandbox), &[]);
+    assert_eq!(logins_asked(), 1);
+}
+
 /// GitHub says when the count starts again, not how long to wait.
 #[test]
 fn a_used_up_hour_is_a_rate_limit_until_its_reset() {
@@ -322,12 +346,17 @@ fn a_github_without_planning_statuses_still_has_issues() {
 
     assert_refreshed(&refresh(&sandbox), &[]);
 
-    let queries = github.server.take_requests().into_iter();
-    let queries: Vec<bool> = queries
-        .filter(|request| request.path == Github::operation("Issues"))
-        .map(|request| request.body["query"].as_str().unwrap().contains("status {"))
-        .collect();
-    assert_eq!(queries, [true, false]);
+    let take_queries = || -> Vec<bool> {
+        let queries = github.server.take_requests().into_iter();
+        queries
+            .filter(|request| request.path == Github::operation("Issues"))
+            .map(|request| request.body["query"].as_str().unwrap().contains("status {"))
+            .collect()
+    };
+    assert_eq!(take_queries(), [true, false]);
+    // The next refresh remembers it.
+    assert_refreshed(&refresh(&sandbox), &[]);
+    assert_eq!(take_queries(), [false]);
     assert_eq!(
         listed(&sandbox)["issues"],
         json!([

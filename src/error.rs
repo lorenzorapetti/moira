@@ -34,7 +34,7 @@ pub enum Kind {
     StateBusy,
     /// A newer moira wrote `state.json`.
     StateTooNew,
-    /// A Tracker or Forge got no token, or rejected it.
+    /// A Tracker or Forge got no token, rejected it, or doesn't let it do this.
     Auth,
     /// The Tracker or Forge doesn't have it, or doesn't show it to this token.
     NotFound,
@@ -59,6 +59,9 @@ pub struct Error {
     /// How long the service wants moira to wait, if it wants fewer requests.
     #[serde(skip)]
     pub retry_after: Option<Duration>,
+    /// The token is fine otherwise, so it is worth asking for something else.
+    #[serde(skip)]
+    pub only_here: bool,
 }
 
 impl Error {
@@ -69,6 +72,7 @@ impl Error {
             hooks: Vec::new(),
             protocol: None,
             retry_after: None,
+            only_here: false,
         }
     }
 
@@ -107,7 +111,7 @@ impl Error {
 
     /// Whether the account can't ask for anything else now either.
     pub fn is_of_account(&self) -> bool {
-        matches!(self.kind, Kind::Auth | Kind::RateLimited)
+        matches!(self.kind, Kind::Auth | Kind::RateLimited) && !self.only_here
     }
 
     /// Whether the Tracker or Forge itself failed, and not only what moira

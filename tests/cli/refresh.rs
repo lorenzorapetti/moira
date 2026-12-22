@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::http::{Orbit, fixture};
-use crate::sandbox::{Run, Sandbox, sandbox};
+use crate::sandbox::{self, Run, Sandbox, failure, sandbox};
 
 /// Adds a Project in this folder of `home`, bound to a project of the same Orbit.
 fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
@@ -22,21 +22,8 @@ fn add_project(sandbox: &Sandbox, name: &str, key: &str) {
     fs::write(&file, config + &binding).unwrap();
 }
 
-/// What a refresh says when nothing went wrong.
 fn assert_refreshed(run: &Run) {
-    let source = json!({"name": "lab", "kind": "orbit", "error": null, "warnings": []});
-    assert_eq!(run.json(), json!({"sources": [source]}));
-    assert_eq!(run.stderr, "");
-    assert_eq!(run.code, Some(0));
-}
-
-/// What a refresh says went wrong with its only source.
-fn failure(run: &Run) -> (String, String) {
-    let sources = run.json()["sources"].clone();
-    assert_eq!(sources.as_array().unwrap().len(), 1, "{run:?}");
-    assert_eq!(run.code, Some(1), "{run:?}");
-    let error = |field: &str| sources[0]["error"][field].as_str().unwrap().to_owned();
-    (error("kind"), error("message"))
+    sandbox::assert_refreshed(run, "orbit", &[]);
 }
 
 /// `moira list --json`, which never has to ask Orbit.

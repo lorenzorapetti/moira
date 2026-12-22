@@ -11,6 +11,7 @@ use crate::error::{Error, Kind};
 use crate::http::{Client, GraphqlError, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
+use crate::tracker::graphql::{Nodes, Page, pages};
 use crate::tracker::{self, Issue, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.
@@ -132,11 +133,6 @@ pub struct Linear {
 }
 
 #[derive(Deserialize)]
-struct Nodes<T> {
-    nodes: Vec<T>,
-}
-
-#[derive(Deserialize)]
 struct IssueReply<T> {
     issue: T,
 }
@@ -246,26 +242,12 @@ struct ManyReply {
 #[derive(Deserialize)]
 struct ListReply {
     teams: Nodes<Team>,
-    issues: Page,
+    issues: Page<LinearIssue>,
 }
 
 #[derive(Deserialize)]
 struct Team {
     key: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    nodes: Vec<LinearIssue>,
-    page_info: PageInfo,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
 }
 
 impl Linear {
@@ -350,23 +332,16 @@ impl Linear {
         if only_mine {
             filter["assignee"] = json!({"isMe": {"eq": true}});
         }
-        let mut issues = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
+        let issues = pages(|after| {
             let variables = json!({"teams": teams, "filter": filter, "after": after});
             let reply: ListReply = self.read(&ISSUES, variables)?;
             let is_there = |key: &&String| reply.teams.nodes.iter().any(|team| team.key == **key);
             if let Some(key) = teams.iter().find(|key| !is_there(key)) {
                 return Err(not_found(&format!("team {key}")));
             }
-            let Page { nodes, page_info } = reply.issues;
-            issues.extend(nodes.into_iter().map(LinearIssue::into_issue));
-            // The same cursor again would never end.
-            if !page_info.has_next_page || page_info.end_cursor == after {
-                return Ok(issues);
-            }
-            after = page_info.end_cursor;
-        }
+            Ok(reply.issues)
+        })?;
+        Ok(issues.into_iter().map(LinearIssue::into_issue).collect())
     }
 }
 

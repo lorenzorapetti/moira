@@ -53,9 +53,7 @@ impl Reason {
         match answer.status {
             401 => Self::BadToken,
             // GitHub's answer to too many requests.
-            403 if answer.retry_after.is_some() || detail.contains("rate limit") => {
-                Self::TooManyRequests
-            }
+            403 if answer.retry_after.is_some() || is_rate_limit(detail) => Self::TooManyRequests,
             403 => Self::NoAccess,
             404 => Self::Missing,
             409 => Self::Conflict,
@@ -64,6 +62,12 @@ impl Reason {
             status => Self::Status(status),
         }
     }
+}
+
+/// Whether GitHub's words are about too many requests. Some of its limits have no
+/// other sign.
+pub fn is_rate_limit(message: &str) -> bool {
+    message.contains("rate limit")
 }
 
 /// What a service sent back, whatever it says.

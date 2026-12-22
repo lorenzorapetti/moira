@@ -8,16 +8,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::{self, Time};
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::Client;
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
+use crate::tracker::facts::{Dated, forget_wrong};
 use crate::tracker::{self, Issue, State, Tracker};
-
-/// How long the facts below are used before Orbit is asked again.
-const FACTS_LAST: Time = 24 * 60 * 60 * 1000;
 
 pub struct Orbit {
     client: Client,
@@ -35,12 +32,6 @@ struct Facts {
     projects: Option<Dated<BTreeMap<String, String>>>,
     /// By project ID.
     states: BTreeMap<String, Dated<Vec<State>>>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-struct Dated<T> {
-    read_at: Time,
-    value: T,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -105,19 +96,6 @@ struct Change<'a> {
     assignee_ids: Option<Vec<&'a str>>,
 }
 
-impl<T> Dated<T> {
-    fn new(value: T) -> Self {
-        let read_at = clock::now();
-        Self { read_at, value }
-    }
-
-    /// Also false for a date in the future, from a clock that was wrong.
-    fn is_fresh(&self) -> bool {
-        let age = clock::now().checked_sub(self.read_at);
-        age.is_some_and(|age| age < FACTS_LAST)
-    }
-}
-
 impl Orbit {
     pub fn new(
         tracker: &TrackerOf,
@@ -151,15 +129,15 @@ impl Orbit {
         let mut facts = self.lock_facts();
         let answer = ask(&mut facts);
         if let Err(error) = &answer {
-            forget_wrong(&mut facts, error);
+            forget_wrong(&mut *facts, error);
         }
         answer
     }
 
     fn me(&self) -> Result<Me, Error> {
         self.with_facts(|facts| {
-            if let Some(me) = facts.me.as_ref().filter(|me| me.is_fresh()) {
-                return Ok(me.value.clone());
+            if let Some(me) = facts.me.as_ref().and_then(Dated::fresh) {
+                return Ok(me.clone());
             }
             let reply: MeReply = self.client.get("/me", &[]).map_err(|error| Error {
                 // It is always there, so this is no Orbit.
@@ -186,8 +164,8 @@ impl Orbit {
     fn project(&self, me: &Me, key: &str) -> Result<String, Error> {
         let key = key.to_uppercase();
         self.with_facts(|facts| {
-            let known = facts.projects.as_ref().filter(|known| known.is_fresh());
-            if let Some(id) = known.and_then(|known| known.value.get(&key)) {
+            let known = facts.projects.as_ref().and_then(Dated::fresh);
+            if let Some(id) = known.and_then(|known| known.get(&key)) {
                 return Ok(Some(id.clone()));
             }
             let path = format!("/workspaces/{}/projects", me.workspace_id);
@@ -221,8 +199,8 @@ impl Orbit {
         find: impl Fn(&[State]) -> Option<State>,
     ) -> Result<Option<State>, Error> {
         self.with_facts(|facts| {
-            let known = facts.states.get(project).filter(|known| known.is_fresh());
-            if let Some(state) = known.and_then(|known| find(&known.value)) {
+            let known = facts.states.get(project).and_then(Dated::fresh);
+            if let Some(state) = known.and_then(|known| find(known)) {
                 return Ok(Some(state));
             }
             let path = format!(
@@ -291,7 +269,7 @@ impl Orbit {
             let what = format!("project {}", key.as_str().to_uppercase());
             let tasks: Vec<Task> = self
                 .pages(&path, &query, &what)
-                .inspect_err(|error| forget_wrong(&mut self.lock_facts(), error))?;
+                .inspect_err(|error| forget_wrong(&mut *self.lock_facts(), error))?;
             for task in tasks {
                 issues.push(self.issue(&me, task)?);
             }
@@ -314,7 +292,7 @@ impl Orbit {
         let changed = self.client.patch(&task_path(me, key), change);
         changed.map_err(|error| {
             let mut facts = self.lock_facts();
-            forget_wrong(&mut facts, &error);
+            forget_wrong(&mut *facts, &error);
             if error.kind == Kind::Conflict {
                 facts.states.remove(project);
             }
@@ -404,14 +382,6 @@ impl Status {
             kind,
             position: self.position,
         }
-    }
-}
-
-/// Forgets the facts if they can be the reason for this error: the token can
-/// belong to somebody else by now, or a project be gone.
-fn forget_wrong(facts: &mut Facts, error: &Error) {
-    if matches!(error.kind, Kind::Auth | Kind::NotFound) {
-        *facts = Facts::default();
     }
 }
 

@@ -1,6 +1,8 @@
 //! What moira asks of any Tracker. Each kind of Tracker has an adapter.
 
+mod facts;
 mod github;
+mod graphql;
 mod linear;
 mod orbit;
 
@@ -145,6 +147,6 @@ pub fn connect(
     Ok(match tracker.account.kind {
         TrackerKind::Orbit => Box::new(orbit::Orbit::new(tracker, token, facts, until)),
         TrackerKind::Linear => Box::new(linear::Linear::new(tracker, token, until)),
-        TrackerKind::Github => Box::new(github::Github::new(tracker, token, until)?),
+        TrackerKind::Github => Box::new(github::Github::new(tracker, token, facts, until)?),
     })
 }
