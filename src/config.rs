@@ -7,9 +7,8 @@
 mod files;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -27,7 +26,7 @@ use crate::tracker::Issue;
 use crate::xdg;
 
 use files::Files;
-pub use files::Problem;
+pub use files::{Place, Problem};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +37,9 @@ pub struct Config {
     /// A message for each of them that doesn't exist.
     #[serde(skip)]
     pub missing_files: Vec<String>,
+    /// Whether one of those could list the State categories: no other file does.
+    #[serde(skip)]
+    can_lack_state_categories: bool,
     #[serde(default)]
     pub refresh: Refresh,
     #[serde(default)]
@@ -214,9 +216,7 @@ impl Config {
         config.warn_of_missing_files();
         for AbsolutePath(path) in config.projects.keys() {
             if !Path::new(path).exists() {
-                let problem = Problem::new("this path doesn't exist")
-                    .below(&["project", path])
-                    .titled(&format!("[project.{path:?}]"));
+                let problem = Problem::new("this path doesn't exist").in_table(&["project", path]);
                 eprintln!("warning: {}", files.warning(&problem));
             }
         }
@@ -248,31 +248,34 @@ impl Config {
         let mut config: Self =
             merged.map_err(|error: toml::de::Error| files.error(&Problem::new(error.message())))?;
         config.missing_files = files.missing();
+        config.can_lack_state_categories =
+            !config.has_all_files() && !files.list_state_categories();
         config
             .complete_state_categories()
+            .and_then(|()| config.validate())
             .map_err(|problem| files.error(&problem))?;
-        if !config.missing_files.is_empty() {
-            config.leave_out_incomplete(files.list_state_categories());
-        }
-        config.validate().map_err(|problem| files.error(&problem))?;
+        config.leave_out_incomplete();
         Ok(config)
     }
 
+    /// Without all of them, what a missing one could complete is no problem.
+    fn has_all_files(&self) -> bool {
+        self.missing_files.is_empty()
+    }
+
     /// Leaves out what a missing file could complete, so that the rest works
-    /// without it. If the State categories are listed, it can't have more of them.
-    fn leave_out_incomplete(&mut self, lists_state_categories: bool) {
-        if !lists_state_categories {
-            let categories = &self.state_categories;
-            let is_known = |name: &Text| categories.iter().any(|known| known.name.is(&name.0));
-            let accounts = self.accounts.values_mut();
-            let bindings = self.projects.values_mut();
-            for StateMap(map) in accounts
-                .map(|account| &mut account.state_map)
-                .chain(bindings.map(|binding| &mut binding.state_map))
-                .chain([&mut self.state_map])
-            {
-                map.retain(|_, category| is_known(category));
-            }
+    /// without it.
+    fn leave_out_incomplete(&mut self) {
+        let categories = &self.state_categories;
+        let is_known = |name: &Text| categories.iter().any(|known| known.name.is(&name.0));
+        let accounts = self.accounts.values_mut();
+        let bindings = self.projects.values_mut();
+        for StateMap(map) in accounts
+            .map(|account| &mut account.state_map)
+            .chain(bindings.map(|binding| &mut binding.state_map))
+            .chain([&mut self.state_map])
+        {
+            map.retain(|_, category| is_known(category));
         }
         self.accounts
             .retain(|_, account| account.missing_field().is_none());
@@ -293,9 +296,10 @@ impl Config {
     /// has a category to fall into.
     fn complete_state_categories(&mut self) -> Result<(), Problem> {
         let categories = &mut self.state_categories;
-        no_duplicates(categories.iter().map(|category| &category.name))
-            .map_err(|problem| Problem::of(&["state_category"], problem.message()))
-            .map_err(|problem| problem.titled("[[state_category]]"))?;
+        no_duplicates(categories.iter().map(|category| &category.name)).map_err(|problem| {
+            let problem = problem.below(&["state_category"]);
+            problem.titled("[[state_category]]")
+        })?;
         for (kind, name) in [
             (StateKind::Open, "Open"),
             (StateKind::Started, "Started"),
@@ -311,7 +315,7 @@ impl Config {
                      kind {}",
                     name.to_lowercase()
                 );
-                return Err(Problem::of(&["state_category"], problem));
+                return Err(Problem::of_keys(&["state_category"], problem));
             }
             let place = categories
                 .iter()
@@ -323,44 +327,48 @@ impl Config {
         Ok(())
     }
 
+    /// Refuses a state that a state map has twice.
+    fn validate_names(&self) -> Result<(), Problem> {
+        let validate = |StateMap(map): &StateMap| no_duplicates(map.keys());
+        let validate_own = |map| validate(map).map_err(|problem| problem.titled("state_map"));
+        validate(&self.state_map).map_err(|problem| problem.in_table(&["state_map"]))?;
+        for (Text(name), account) in &self.accounts {
+            validate_own(&account.state_map)
+                .map_err(|problem| problem.in_table(&["tracker", name]))?;
+        }
+        for (AbsolutePath(path), binding) in &self.projects {
+            validate_own(&binding.state_map)
+                .map_err(|problem| problem.in_table(&["project", path]))?;
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), Problem> {
         self.keys
             .validate()
             .map_err(|problem| problem.below(&["keys"]))?;
         self.validate_state_map(&self.state_map)
-            .map_err(|problem| problem.below(&["state_map"]).titled("[state_map]"))?;
+            .map_err(|problem| problem.in_table(&["state_map"]))?;
         for (Text(name), account) in &self.accounts {
-            self.validate_account(account).map_err(|problem| {
-                let problem = problem.below(&["tracker", name]);
-                problem.titled(&format!("[tracker.{name}]"))
-            })?;
+            self.validate_account(account)
+                .map_err(|problem| problem.in_table(&["tracker", name]))?;
         }
         for (Text(host), forge) in &self.forges {
-            one_token_source(forge.token_file.as_ref(), forge.token_command.as_ref()).map_err(
-                |problem| {
-                    let problem = problem.below(&["forge", host]);
-                    problem.titled(&format!("[forge.{host:?}]"))
-                },
-            )?;
+            one_token_source(forge.token_file.as_ref(), forge.token_command.as_ref())
+                .map_err(|problem| problem.in_table(&["forge", host]))?;
         }
         for (AbsolutePath(path), binding) in &self.projects {
-            self.validate_binding(binding).map_err(|problem| {
-                let problem = problem.below(&["project", path]);
-                problem.titled(&format!("[project.{path:?}]"))
-            })?;
+            self.validate_binding(binding)
+                .map_err(|problem| problem.in_table(&["project", path]))?;
         }
         Ok(())
     }
 
     fn validate_state_map(&self, StateMap(map): &StateMap) -> Result<(), Problem> {
-        no_duplicates(map.keys()).map_err(|problem| {
-            let Duplicate(first, second) = problem;
-            Problem::of(&[first, second], problem.message())
-        })?;
         for (Text(state), Text(name)) in map {
-            if self.category_named(name).is_none() {
+            if self.category_named(name).is_none() && !self.can_lack_state_categories {
                 let problem = format!("{state:?} maps to {name:?}, which isn't a state_category");
-                return Err(Problem::of(&[state], problem));
+                return Err(Problem::of_keys(&[state], problem));
             }
         }
         Ok(())
@@ -373,7 +381,9 @@ impl Config {
     }
 
     fn validate_account(&self, account: &Account) -> Result<(), Problem> {
-        if let Some(field) = account.missing_field() {
+        if let Some(field) = account.missing_field()
+            && self.has_all_files()
+        {
             return Err(Problem::new(format!("{field} is missing")));
         }
         one_token_source(account.token_file.as_ref(), account.token_command.as_ref())?;
@@ -383,28 +393,34 @@ impl Config {
     fn validate_binding(&self, binding: &Binding) -> Result<(), Problem> {
         match &binding.account {
             Some(name) => {
-                let account = self.accounts.get(name).ok_or_else(|| {
+                let account = self.accounts.get(name);
+                if account.is_none() && self.has_all_files() {
                     let problem = format!("there is no [tracker.{}]", name.0);
-                    Problem::of(&["account"], problem)
-                })?;
-                match (account.kind(), binding.scope.as_deref()) {
+                    return Err(Problem::of_keys(&["account"], problem));
+                }
+                let kind = account.and_then(|account| account.kind);
+                match (kind, binding.scope.as_deref()) {
                     // A key such as `#42` doesn't say which repository it is of.
-                    (TrackerKind::Github, Some(scope)) if binding.is_scoped() => match scope {
-                        [Text(repository)] if Repository::parse(repository).is_some() => {}
-                        _ => {
-                            let problem =
-                                "a GitHub scope is one repository, such as [\"owner/name\"]";
-                            return Err(Problem::of(&["scope"], problem));
+                    (Some(TrackerKind::Github), Some(scope)) if binding.is_scoped() => {
+                        match scope {
+                            [Text(repository)] if Repository::parse(repository).is_some() => {}
+                            _ => {
+                                let problem =
+                                    "a GitHub scope is one repository, such as [\"owner/name\"]";
+                                return Err(Problem::of_keys(&["scope"], problem));
+                            }
                         }
-                    },
+                    }
                     // It defaults to the Forge's repository.
-                    (TrackerKind::Github, _) => {}
-                    _ if !binding.is_scoped() => return Err(Problem::new("scope is missing")),
+                    (Some(TrackerKind::Github), _) => {}
+                    _ if !binding.is_scoped() && self.has_all_files() => {
+                        return Err(Problem::new("scope is missing"));
+                    }
                     _ => {}
                 }
             }
-            None if binding.is_scoped() => {
-                return Err(Problem::of(&["scope"], "scope needs an account"));
+            None if binding.is_scoped() && self.has_all_files() => {
+                return Err(Problem::of_keys(&["scope"], "scope needs an account"));
             }
             None => {}
         }
@@ -412,10 +428,10 @@ impl Config {
         // no Forge. The one of `origin` would be the wrong one.
         if let Some(Location { host, .. }) = &binding.forge
             && self.forge_access(host).is_none()
-            && self.missing_files.is_empty()
+            && self.has_all_files()
         {
             let problem = format!("forge: there is no [forge.{host:?}]");
-            return Err(Problem::of(&["forge"], problem));
+            return Err(Problem::of_keys(&["forge"], problem));
         }
         self.validate_own_state_map(&binding.state_map)
     }
@@ -543,27 +559,15 @@ fn own_files() -> Result<Files, Error> {
     let Some(file) = xdg::config_dir().map(|folder| folder.join("config.toml")) else {
         return Files::read(Path::new("config.toml"), "");
     };
-    let content = match fs::read_to_string(&file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        content => content.map_err(|error| files::unreadable(&file, &error))?,
-    };
-    Files::read(&file, &content)
+    Files::read(&file, &files::read_if_there(&file)?.unwrap_or_default())
 }
 
-/// Two names that are the same but for their case.
-struct Duplicate<'a>(&'a str, &'a str);
-
-impl Duplicate<'_> {
-    fn message(&self) -> String {
-        format!("{:?} is there twice, since case is ignored", self.1)
-    }
-}
-
-fn no_duplicates<'a>(names: impl Iterator<Item = &'a Text>) -> Result<(), Duplicate<'a>> {
-    let mut seen = HashMap::new();
+fn no_duplicates<'a>(names: impl Iterator<Item = &'a Text>) -> Result<(), Problem> {
+    let mut seen = HashSet::new();
     for Text(name) in names {
-        if let Some(first) = seen.insert(name.to_lowercase(), name) {
-            return Err(Duplicate(first, name));
+        if !seen.insert(name.to_lowercase()) {
+            let problem = format!("{name:?} is there twice, since case is ignored");
+            return Err(Problem::new(problem));
         }
     }
     Ok(())
@@ -571,7 +575,7 @@ fn no_duplicates<'a>(names: impl Iterator<Item = &'a Text>) -> Result<(), Duplic
 
 fn one_token_source(file: Option<&AbsolutePath>, command: Option<&Text>) -> Result<(), Problem> {
     match (file, command) {
-        (Some(_), Some(_)) => Err(Problem::of(
+        (Some(_), Some(_)) => Err(Problem::of_keys(
             &["token_file", "token_command"],
             "use either token_file or token_command",
         )),

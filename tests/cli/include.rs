@@ -188,6 +188,28 @@ fn an_error_names_the_file_it_is_in() {
             "one",
             "[state_map]: \"QA\" maps to \"Testing\", which isn't a state_category",
         ),
+        // Case doesn't matter in the name of a state or a host.
+        (
+            "[state_map]\nQA = \"Done\"",
+            "[state_map]\nqa = \"Testing\"",
+            "",
+            "one",
+            "[state_map]: \"qa\" maps to \"Testing\", which isn't a state_category",
+        ),
+        (
+            "[state_map]\nQA = \"Done\"\nqa = \"Done\"",
+            "[state_map]\nQA = \"Done\"",
+            "",
+            "config",
+            "[state_map]: \"qa\" is there twice",
+        ),
+        (
+            "[forge.\"GIT.example.com\"]\ntoken_file = \"/token\"",
+            "[forge.\"git.example.com\"]\ntoken_command = \"pass token\"",
+            "",
+            "config one",
+            "[forge.\"git.example.com\"]: use either token_file or token_command",
+        ),
         (
             "[tracker.work]\nkind = \"linear\"\ntoken_file = \"/token\"",
             "[tracker.work]\nstart_on_open = false",
@@ -238,6 +260,7 @@ fn an_error_in_an_included_file_does_not_repeat_a_token() {
         "token = \"hunter2\"",
         "token_file = \"hunter2\"",
         "token = hunter2",
+        "state_map = \"hunter2\"",
     ] {
         add(&sandbox, "private.toml", &format!("{WORK}{line}\n"));
         let message = failure(&sandbox);
@@ -310,12 +333,14 @@ fn check_reads_the_included_files_too() {
     assert_eq!(run.code, Some(0));
 
     // What is there is still checked.
-    fs::write(
-        sandbox.dir("home/new.toml"),
-        "include = [\"private.toml\"]\n[colors]",
-    )
-    .unwrap();
-    assert_eq!(check().code, Some(1));
+    for wrong in [
+        "[colors]",
+        "[tracker.lab]\ntoken_file = \"/token\"\ntoken_command = \"pass token\"",
+    ] {
+        let config = format!("include = [\"private.toml\"]\n{wrong}\n");
+        fs::write(sandbox.dir("home/new.toml"), config).unwrap();
+        assert_eq!(check().code, Some(1), "{wrong}");
+    }
 
     fs::write(
         sandbox.dir("home/new.toml"),

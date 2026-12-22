@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::config::Problem;
+use crate::config::{Place, Problem};
 
 /// The actions of a screen, each with its built-in keys.
 type Actions = &'static [(&'static str, &'static [&'static str])];
@@ -100,7 +100,7 @@ impl Keys {
             if !SCREENS.iter().any(|(name, _)| name == screen) {
                 let screens = SCREENS.map(|(name, _)| name).join(", ");
                 let problem = format!("[keys.{screen}]: unknown screen, use one of {screens}");
-                return Err(Problem::of(&[screen], problem));
+                return Err(Problem::of_keys(&[screen], problem));
             }
             let actions: Vec<_> = actions(screen).map(|(action, _)| action).collect();
             if let Some(unknown) = keys.keys().find(|key| !actions.contains(&key.as_str())) {
@@ -108,7 +108,7 @@ impl Keys {
                     "[keys.{screen}]: unknown action {unknown}, use one of {}",
                     actions.join(", ")
                 );
-                return Err(Problem::of(&[unknown], problem).below(&[screen]));
+                return Err(Problem::of_keys(&[unknown], problem).below(&[screen]));
             }
         }
         for (screen, _) in SCREENS {
@@ -131,7 +131,7 @@ impl Keys {
     }
 
     /// Where the user chose the key of an action on a screen, if they did.
-    fn place(&self, screen: &str, action: &str) -> Vec<String> {
+    fn place(&self, screen: &str, action: &str) -> Place {
         let own = self.0.get(screen);
         let is_own = own.is_some_and(|own| own.contains_key(action));
         let table = if is_own { screen } else { COMMON };
