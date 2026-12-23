@@ -66,7 +66,7 @@ fn api() -> Row {
     };
     let mut row = project("api", vec![limits, worktree("api", "spike")]);
     row.tracker = Some(last(NOW - 3 * MINUTE));
-    row.every_refresh = Some(LastRefresh::default());
+    row.every_issue_refresh = Some(LastRefresh::default());
     row.forge = Some(last(NOW - 30 * SECOND));
     row.issues = vec![
         listed("OPS-9", "Rotate the keys", "Todo", StateKind::Open),
@@ -132,7 +132,7 @@ fn shop() -> Row {
         listed("ENG-30", "Empty the cart", "Todo", StateKind::Open),
         listed("ENG-44", "Refunds", "Todo", StateKind::Open),
     ];
-    row.every_refresh = Some(last(NOW - 4 * MINUTE));
+    row.every_issue_refresh = Some(last(NOW - 4 * MINUTE));
     row
 }
 
@@ -625,6 +625,29 @@ fn the_detail_layout_of_an_issue_without_a_worktree() {
     insta::assert_snapshot!(draw_detail(&mut app));
 }
 
+/// Everybody's are fetched less often than mine, and can fail alone.
+#[test]
+fn the_pane_says_how_old_the_list_of_the_issue_is() {
+    let mut app = busy_issues();
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('v'));
+    let error = Error::new(Kind::Unavailable, "Linear is down");
+    app.snapshot.projects[1].every_issue_refresh =
+        Some(fixtures::failed(Some(NOW - 4 * MINUTE), error));
+    for (key, age) in [
+        ("ENG-41", "issues   ⚠ 12m ago"),
+        // It isn't mine, but the usual refresh fetches it for its Worktree.
+        ("ENG-30", "issues   ⚠ 12m ago"),
+        ("ENG-44", "issues   4m ago Linear is down"),
+    ] {
+        while selected_key(&app) != key {
+            press(&mut app, KeyCode::Down);
+        }
+        let screen = draw_detail(&mut app).to_string();
+        assert!(screen.contains(age), "{key}:\n{screen}");
+    }
+}
+
 #[test]
 fn the_detail_layout_of_a_mismatch_in_a_small_terminal() {
     let mut merged = worktree("shop", "eng-30-cart");
@@ -976,7 +999,7 @@ fn a_failure_of_everybodys_issues_is_said_once() {
     let mut app = busy_issues();
     let error = || Error::new(Kind::Unavailable, "Linear can't be reached");
     app.snapshot.projects[1]
-        .every_refresh
+        .every_issue_refresh
         .as_mut()
         .unwrap()
         .error = Some(error());

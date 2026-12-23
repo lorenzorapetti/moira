@@ -13,7 +13,7 @@ use crate::dashboard::draw::{
     age_line, block, checks_line, checks_sign, current_checks, failure_mark, git_line, kind_color,
     one_line, pr_state, shorten, spinner, start_hint, tabs_line,
 };
-use crate::dashboard::shown::{Item, Shown, why_no_pr, worktrees_of};
+use crate::dashboard::shown::{Item, Shown, worktrees_of};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
 use crate::list::Row;
 
@@ -177,7 +177,7 @@ fn pr_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
         return vec!["–".dark_gray().into()];
     };
     let Some(pr) = &worktree.pr else {
-        let reason = one_line(&why_no_pr(shown.project, worktree));
+        let reason = one_line(&shown.project.why_no_pr(worktree));
         let line = Line::from(reason);
         return vec![if shown.project.has_missed_pr(worktree) {
             line.red()
@@ -189,7 +189,7 @@ fn pr_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(title)];
     if shown.project.has_missed_pr(worktree) {
         let mut line = Line::from(failure_mark(worktree.pr_fetched, now));
-        line.push_span(format!(" {}", one_line(&why_no_pr(shown.project, worktree))).red());
+        line.push_span(format!(" {}", one_line(&shown.project.why_no_pr(worktree))).red());
         lines.push(line);
     }
     let into = format!(" into {}", pr.base).dark_gray();
@@ -307,11 +307,11 @@ fn sync_lines(app: &App, shown: &Shown, now: Time) -> Vec<Line<'static>> {
         };
         lines.push(field("git", listed));
     }
-    for (name, last) in [("issues", &project.tracker), ("PRs", &project.forge)] {
-        lines.extend(
-            last.as_ref()
-                .map(|last| field(name, fetched(app, project, last, now))),
-        );
+    for (name, last) in [
+        ("issues", shown.issue_refresh()),
+        ("PRs", project.forge.as_ref()),
+    ] {
+        lines.extend(last.map(|last| field(name, fetched(app, project, last, now))));
     }
     lines
 }

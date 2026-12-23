@@ -485,7 +485,7 @@ impl App {
         }
         if self.shows_every_issue {
             let failures = self.failures(|project| {
-                let error = project.every_refresh.as_ref()?.error.as_ref()?;
+                let error = project.every_issue_refresh.as_ref()?.error.as_ref()?;
                 // It is there already if my Issues failed for the same reason.
                 let mine = project
                     .tracker
@@ -523,7 +523,10 @@ impl App {
     pub fn refreshes(&self) -> impl Iterator<Item = &LastRefresh> {
         let shows_every = self.shows_every_issue && self.view == View::Issues;
         self.snapshot.projects.iter().flat_map(move |project| {
-            let every = project.every_refresh.iter().filter(move |_| shows_every);
+            let every = project
+                .every_issue_refresh
+                .iter()
+                .filter(move |_| shows_every);
             project.tracker.iter().chain(&project.forge).chain(every)
         })
     }

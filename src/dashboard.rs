@@ -175,7 +175,7 @@ impl Dashboard {
                 let now = clock::now();
                 self.schedule.refresh_ended(&refresh, now);
                 // Of the others, the rows and notes say enough.
-                if matches!(refresh, Refresh::Typed { .. })
+                if refresh.is_typed()
                     && let Some(failure) = failure
                 {
                     self.app.say(failure, now);

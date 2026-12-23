@@ -207,6 +207,26 @@ fn it_fetches_everybodys_issues_only_once_the_user_shows_them() {
     assert_eq!(keys, ["MOIRA-9", "MOIRA-6"]);
 }
 
+/// Such as while another moira fetches my Issues.
+#[test]
+fn everybodys_issues_wait_for_their_turn_with_the_tracker() {
+    let orbit = Orbit::start();
+    orbit.has_every_issue();
+    let sandbox = sandbox(&orbit);
+    sandbox.moira(&["refresh"]);
+    let lock = File::open(&sandbox.source_files(".refresh.lock")[0]).unwrap();
+    lock.lock().unwrap();
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.type_text("\ta");
+    terminal.wait_for("everybody's");
+    thread::sleep(Duration::from_millis(500));
+    assert!(!terminal.screen().contains("Rename the crate"));
+    lock.unlock().unwrap();
+    terminal.wait_for("Rename the crate");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
 #[test]
 fn it_opens_an_issue_in_the_browser() {
     let orbit = Orbit::start();

@@ -206,7 +206,7 @@ open_pr = "p"
 
 The other names are `open_issue`, `search`, `switch_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue` and `filter_issues`, and in both tables `up`, `down` and `quit`.
 
-A `⚠` line in the pane says that the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
+A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 
 - The PR was merged or closed, but the Issue is still open or started.
 - The Issue is done or cancelled, but the PR is still open.

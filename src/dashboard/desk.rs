@@ -169,6 +169,7 @@ impl Desk {
             due: self.due(max_age),
             daemon: None,
         };
+        let typed = Trigger::Typed { at: clock::now() };
         let mut only = |chosen: &[String]| {
             projects.retain(|path| chosen.iter().any(|chosen| chosen == path));
         };
@@ -180,7 +181,7 @@ impl Desk {
                 } else {
                     &[Target::Usual]
                 };
-                (Trigger::Typed { at: clock::now() }, targets)
+                (typed, targets)
             }
             Refresh::Old { max_age } => (old(*max_age), &[Target::Usual][..]),
             Refresh::Pending { projects, max_age } => {
@@ -189,7 +190,7 @@ impl Desk {
             }
             Refresh::EveryIssue { projects, max_age } => {
                 only(projects);
-                (old(*max_age), &[Target::EveryIssue][..])
+                (max_age.map_or(typed, old), &[Target::EveryIssue][..])
             }
         };
         let mut failures: Vec<String> = Vec::new();

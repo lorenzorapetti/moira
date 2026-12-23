@@ -2,8 +2,10 @@
 
 use std::slice;
 
+use crate::cache::LastRefresh;
 use crate::dashboard::search::Matches;
-use crate::list::{Details, ListedIssue, PrLookup, Row, Worktree};
+use crate::list::{Details, ListedIssue, Row, Worktree};
+use crate::mismatch::KnownPr;
 
 /// A Worktree or an Issue that the search found.
 pub struct Shown<'a> {
@@ -65,6 +67,21 @@ impl<'a> Shown<'a> {
         }
     }
 
+    /// How the last refresh went that the row's Issue comes from. None without a Tracker.
+    pub fn issue_refresh(&self) -> Option<&'a LastRefresh> {
+        let project = self.project;
+        match &self.item {
+            // The usual refresh fetches mine and those with a Worktree.
+            Item::Issue { issue, worktrees }
+                if worktrees.is_empty()
+                    && !project.issues.iter().any(|mine| mine.key == issue.key) =>
+            {
+                project.every_issue_refresh.as_ref()
+            }
+            _ => project.tracker.as_ref(),
+        }
+    }
+
     /// The URL of its PR, or else what to tell the user.
     pub fn pr_url(&self) -> Result<String, String> {
         let worktree = self
@@ -72,7 +89,7 @@ impl<'a> Shown<'a> {
             .ok_or("This Issue has no Worktree, so it has no PR")?;
         let pr = worktree.pr.as_ref();
         pr.map(|pr| pr.url.clone())
-            .ok_or_else(|| why_no_pr(self.project, worktree))
+            .ok_or_else(|| self.project.why_no_pr(worktree))
     }
 
     /// The URL of its Issue, or else what to tell the user.
@@ -93,24 +110,6 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// Why nothing is known about a PR of this Worktree. A lookup that failed must not look
-/// like a branch without a PR.
-pub fn why_no_pr(project: &Row, worktree: &Worktree) -> String {
-    let last = project.forge.as_ref();
-    let error = match &worktree.pr_lookup {
-        PrLookup::Done => return "No PR for this branch".to_owned(),
-        PrLookup::NoForge => {
-            return "No PR for this branch: moira knows no Forge for its Project".to_owned();
-        }
-        PrLookup::Failed { error } => Some(error),
-        PrLookup::Never => last.and_then(|last| last.error.as_ref()),
-    };
-    match error {
-        Some(error) => format!("The Forge couldn't be read: {}", error.message),
-        None => "The PR of this branch isn't fetched yet".to_owned(),
-    }
-}
-
 /// What tells a row apart from all others of its view.
 #[derive(PartialEq, Eq)]
 pub struct RowId {
@@ -127,10 +126,10 @@ pub fn worktrees_of<'a>(project: &'a Row, key: &str) -> Vec<&'a Worktree> {
     let mut found: Vec<(_, &Worktree)> = worktrees
         .filter_map(|worktree| {
             let issue = worktree.issue.as_ref().filter(|issue| issue.key == key)?;
-            let place = match (&worktree.pr, &worktree.pr_lookup) {
-                (Some(_), _) => 0,
-                (None, PrLookup::Never | PrLookup::Failed { .. }) => 1,
-                (None, PrLookup::Done | PrLookup::NoForge) => 2,
+            let place = match worktree.known_pr() {
+                KnownPr::Is(_) => 0,
+                KnownPr::Unknown => 1,
+                KnownPr::Missing => 2,
             };
             Some(((issue.guess, place), worktree))
         })

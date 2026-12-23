@@ -102,13 +102,17 @@ impl Worktree {
     /// What disagrees about whether its work is over. Only a stored link counts.
     pub fn mismatch(&self) -> Option<Mismatch> {
         let issue = self.issue.as_ref().filter(|issue| !issue.guess)?;
-        let pr = match (&self.pr, &self.pr_lookup) {
+        let kind = issue.details.as_ref()?.kind;
+        mismatch::find(kind, self.known_pr(), self.git.has_unmerged_commits)
+    }
+
+    /// Whether it has a PR, as far as moira knows.
+    pub fn known_pr(&self) -> KnownPr {
+        match (&self.pr, &self.pr_lookup) {
             (Some(pr), _) => KnownPr::Is(pr.state),
             (None, PrLookup::Done | PrLookup::NoForge) => KnownPr::Missing,
             (None, PrLookup::Never | PrLookup::Failed { .. }) => KnownPr::Unknown,
-        };
-        let kind = issue.details.as_ref()?.kind;
-        mismatch::find(kind, pr, self.git.has_unmerged_commits)
+        }
     }
 }
 
@@ -211,7 +215,7 @@ pub struct Row {
     pub tracker: Option<LastRefresh>,
     /// The same for everybody's.
     #[serde(skip)]
-    pub every_refresh: Option<LastRefresh>,
+    pub every_issue_refresh: Option<LastRefresh>,
     /// The same for its PRs. None without a Forge.
     #[serde(skip)]
     pub forge: Option<LastRefresh>,
@@ -231,6 +235,24 @@ impl Row {
             // It can have failed before it got to this one.
             PrLookup::Never => self.forge.as_ref().is_some_and(|last| last.error.is_some()),
             PrLookup::Done | PrLookup::NoForge => false,
+        }
+    }
+
+    /// Why nothing is known about a PR of this Worktree, one of its own. A lookup that
+    /// failed must not look like a branch without a PR.
+    pub fn why_no_pr(&self, worktree: &Worktree) -> String {
+        let last = self.forge.as_ref();
+        let error = match &worktree.pr_lookup {
+            PrLookup::Done => return "No PR for this branch".to_owned(),
+            PrLookup::NoForge => {
+                return "No PR for this branch: moira knows no Forge for its Project".to_owned();
+            }
+            PrLookup::Failed { error } => Some(error),
+            PrLookup::Never => last.and_then(|last| last.error.as_ref()),
+        };
+        match error {
+            Some(error) => format!("The Forge couldn't be read: {}", error.message),
+            None => "The PR of this branch isn't fetched yet".to_owned(),
         }
     }
 }
@@ -551,7 +573,7 @@ fn row(
         issues: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.mine)),
         every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every_issue.keys)),
         tracker: last(|fetched| &fetched.last),
-        every_refresh: last(|fetched| &fetched.every_issue.last),
+        every_issue_refresh: last(|fetched| &fetched.every_issue.last),
         forge: cached.prs.last(),
     };
     (row, stale)

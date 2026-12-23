@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use semver::Version;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Kind};
@@ -135,14 +135,15 @@ struct ItemDefaultBranch {
     ahead: Option<u64>,
     behind: Option<u64>,
     merge_conflicts: Option<bool>,
-    /// How its changes got into the default branch. Missing if they aren't there, and
-    /// null like the others.
-    #[serde(default = "not_integrated")]
-    integration: Value,
+    /// Its changes are in the default branch, or wt couldn't tell. If they aren't there,
+    /// wt leaves out the whole field.
+    #[serde(rename = "integration", default, deserialize_with = "is_present")]
+    can_be_integrated: bool,
 }
 
-fn not_integrated() -> Value {
-    Value::Bool(false)
+/// True for whatever a field has, also null. Its default is for when it is missing.
+fn is_present<'de, D: Deserializer<'de>>(field: D) -> Result<bool, D::Error> {
+    IgnoredAny::deserialize(field).map(|_| true)
 }
 
 impl ItemChanges {
@@ -176,8 +177,7 @@ impl GitState {
         ]
         .contains(&Some(true));
         let has_unmerged_commits = default_branch.is_some_and(|compared| {
-            compared.ahead.is_some_and(|ahead| ahead > 0)
-                && compared.integration == not_integrated()
+            compared.ahead.is_some_and(|ahead| ahead > 0) && !compared.can_be_integrated
         });
         Self {
             changes: changes.and_then(ItemChanges::sum_up),

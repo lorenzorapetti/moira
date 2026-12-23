@@ -12,7 +12,7 @@ use serde::Serialize;
 
 pub use crate::cache::standing::Due;
 use crate::cache::standing::Outcome;
-use crate::cache::{Fetched, Found, LastRefresh, Refresh, SourceId, TrackerFile, TrackerSource};
+use crate::cache::{Found, IssueList, Refresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -58,7 +58,7 @@ impl Refreshed {
 struct Wanted<'a> {
     path: &'a str,
     tracker: TrackerOf<'a>,
-    /// The Issues of its Worktrees.
+    /// The Issues of its Worktrees, unless it is about everybody's.
     keys: Vec<String>,
 }
 
@@ -85,24 +85,12 @@ pub enum Target {
 }
 
 impl Target {
-    /// How the last refresh of these went, for a Project's Tracker.
-    fn last(self, fetched: &Fetched) -> &LastRefresh {
+    /// What to ask the Trackers for. None if it is nothing.
+    fn issues(self) -> Option<IssueList> {
         match self {
-            Self::Usual | Self::Prs => &fetched.last,
-            Self::EveryIssue => &fetched.every_issue.last,
-        }
-    }
-
-    /// Fetches these from a Project's Tracker.
-    fn fetch(
-        self,
-        config: &Config,
-        tracker: &dyn Tracker,
-        wanted: &Wanted,
-    ) -> Result<Found, Error> {
-        match self {
-            Self::Usual | Self::Prs => fetch(config, tracker, wanted),
-            Self::EveryIssue => fetch_every(config, tracker, wanted),
+            Self::Usual => Some(IssueList::Mine),
+            Self::Prs => None,
+            Self::EveryIssue => Some(IssueList::Everybodys),
         }
     }
 }
@@ -190,12 +178,11 @@ pub fn refresh(
 pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
     let config = job.config;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    if job.target != Target::Prs {
+    let list = job.target.issues();
+    if list.is_some() {
         for (path, tracker) in tracker::of_projects(config, job.projects) {
-            sources
-                .entry(tracker.name)
-                .or_default()
-                .push((path, tracker));
+            let projects = sources.entry(tracker.name).or_default();
+            projects.push((path, tracker));
         }
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
@@ -213,9 +200,11 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
         warned: Mutex::default(),
     };
     thread::scope(|scope| {
-        let trackers = sources
-            .values()
-            .map(|projects| scope.spawn(move || refresh_tracker(context, projects)));
+        let trackers = list.into_iter().flat_map(|list| {
+            let sources = sources.values();
+            sources
+                .map(move |projects| scope.spawn(move || refresh_tracker(context, list, projects)))
+        });
         let forges = forges
             .values()
             .map(|projects| scope.spawn(move || Ok(prs::refresh(context, projects))));
@@ -231,6 +220,7 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
 /// Reads which Issues the Worktrees of these Projects are for.
 fn read_wanted<'a>(
     context: &Context,
+    list: IssueList,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
     let state = (context.job.read_state)()?;
@@ -241,9 +231,9 @@ fn read_wanted<'a>(
     Ok(parallel::map(&known, |&(path, tracker, records)| Wanted {
         path,
         tracker,
-        keys: match context.job.target {
-            Target::EveryIssue => Vec::new(),
-            Target::Usual | Target::Prs => worktree_issues(context, path, records),
+        keys: match list {
+            IssueList::Mine => worktree_issues(context, path, records),
+            IssueList::Everybodys => Vec::new(),
         },
     }))
 }
@@ -266,10 +256,11 @@ fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> V
     keys
 }
 
-/// Refreshes one Tracker account for these Projects, which all have it, one after the
-/// other. Each is saved as it arrives. None if there is nothing to do.
+/// Refreshes a list of Issues of one Tracker account for these Projects, which all have
+/// it, one after the other. Each is saved as it arrives. None if there is nothing to do.
 fn refresh_tracker(
     context: &Context,
+    list: IssueList,
     projects: &[(&str, TrackerOf)],
 ) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
@@ -281,7 +272,6 @@ fn refresh_tracker(
         lacks_token: false,
     };
     let file = TrackerFile::of(&source);
-    let target = context.job.target;
     let choose = |cached: &TrackerSource| {
         let mut chosen = projects.to_vec();
         let standing = &cached.standing;
@@ -289,7 +279,7 @@ fn refresh_tracker(
             .job
             .trigger
             .choose(standing, &mut chosen, |(path, tracker)| {
-                Some(target.last(cached.project(path, tracker.scope)?))
+                Some(cached.project(path, tracker.scope)?.last_of(list))
             });
         chosen
     };
@@ -316,7 +306,7 @@ fn refresh_tracker(
         .collect();
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
-    let wanted = read_wanted(context, &projects)?;
+    let wanted = read_wanted(context, list, &projects)?;
     // What the Tracker answered, once it was asked.
     let mut outcome: Option<Outcome> = None;
     let mut has_answered = false;
@@ -329,7 +319,7 @@ fn refresh_tracker(
         let _fetching = fetching.remove(wanted.path);
         let scope = wanted.tracker.scope;
         let fetched = cached.project(wanted.path, scope);
-        if turn.was_done(fetched.map(|fetched| target.last(fetched)))
+        if turn.was_done(fetched.map(|fetched| fetched.last_of(list)))
             && cached.has_asked_for(wanted.path, scope, &wanted.keys)
         {
             let issues = wanted
@@ -348,7 +338,7 @@ fn refresh_tracker(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
-                let result = target.fetch(context.job.config, tracker.as_ref(), wanted);
+                let result = fetch(context.job.config, tracker.as_ref(), list, wanted);
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),
@@ -377,13 +367,11 @@ fn refresh_tracker(
         let refresh = Refresh {
             project: wanted.path,
             scope,
+            list,
             began,
             result,
         };
-        match target {
-            Target::Usual | Target::Prs => file.save(refresh, facts),
-            Target::EveryIssue => file.save_every(refresh, facts),
-        }
+        file.save(refresh, facts);
     }
     warnings.sort_unstable();
     warnings.dedup();
@@ -405,27 +393,28 @@ fn warning(issue: &Result<tracker::Issue, Error>) -> Option<String> {
     (error.kind == Kind::NotFound).then(|| error.message.clone())
 }
 
-/// Fetches my Issues that aren't done or cancelled and those of the Worktrees.
-/// It fails only without mine.
-fn fetch(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Found, Error> {
-    let mut mine = tracker.list_mine()?;
-    mine.retain(|issue| {
+/// Fetches the Issues of this list that aren't done or cancelled, and the wanted ones.
+/// It fails only without the list.
+fn fetch(
+    config: &Config,
+    tracker: &dyn Tracker,
+    list: IssueList,
+    wanted: &Wanted,
+) -> Result<Found, Error> {
+    let mut issues = match list {
+        IssueList::Mine => tracker.list_mine()?,
+        IssueList::Everybodys => tracker.list_all()?,
+    };
+    issues.retain(|issue| {
         wanted.keys.contains(&issue.key) || !config.is_done_or_cancelled(wanted.path, issue)
     });
-    let is_mine = |key: &String| mine.iter().any(|issue| issue.key == *key);
+    let is_listed = |key: &String| issues.iter().any(|issue| issue.key == *key);
     let mut keys = wanted.keys.clone();
-    keys.retain(|key| !is_mine(key));
-    let others = tracker.get_many(&keys).each;
-    Ok(Found {
-        issues: mine,
-        others,
-    })
-}
-
-/// Fetches everybody's Issues that aren't done or cancelled.
-fn fetch_every(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Found, Error> {
-    let mut issues = tracker.list_all()?;
-    issues.retain(|issue| !config.is_done_or_cancelled(wanted.path, issue));
-    let others = Vec::new();
+    keys.retain(|key| !is_listed(key));
+    let others = if keys.is_empty() {
+        Vec::new()
+    } else {
+        tracker.get_many(&keys).each
+    };
     Ok(Found { issues, others })
 }

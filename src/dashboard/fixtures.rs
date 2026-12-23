@@ -119,7 +119,7 @@ pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
         issues: Vec::new(),
         every_issue: Vec::new(),
         tracker: None,
-        every_refresh: None,
+        every_issue_refresh: None,
         forge: None,
     }
 }

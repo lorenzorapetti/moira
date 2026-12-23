@@ -42,8 +42,19 @@ pub enum Refresh {
     /// Everybody's Issues in the Projects at these paths, if they are older than this.
     EveryIssue {
         projects: Vec<String>,
-        max_age: Time,
+        /// None if the user just asked for them.
+        max_age: Option<Time>,
     },
+}
+
+impl Refresh {
+    /// Whether the user asked for it and waits for what comes of it.
+    pub fn is_typed(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed { .. } | Self::EveryIssue { max_age: None, .. }
+        )
+    }
 }
 
 /// One kind of refresh, of which only one runs at a time.
@@ -218,10 +229,13 @@ impl Schedule {
             return None;
         }
         let is_wanted = std::mem::take(&mut self.wants_every_issue);
-        let max_age = self.max_age_unseen;
-        let max_age = max_age.or(is_wanted.then_some(EVERY_ISSUE_MAX_AGE))?;
+        let max_age = match self.max_age_unseen {
+            Some(max_age) => max_age,
+            None if is_wanted => EVERY_ISSUE_MAX_AGE,
+            None => return None,
+        };
         let old = projects.iter().filter(|project| {
-            let last = project.every_refresh.as_ref();
+            let last = project.every_issue_refresh.as_ref();
             last.is_some_and(|last| is_over(last.tried.max(last.at), max_age, now))
         });
         let projects: Vec<String> = old.map(|project| project.path.clone()).collect();
@@ -229,6 +243,8 @@ impl Schedule {
             return None;
         }
         self.every_issue.start();
+        // An automatic one would do nothing while another process asks the Tracker.
+        let max_age = (!is_wanted).then_some(max_age);
         Some(Refresh::EveryIssue { projects, max_age })
     }
 
@@ -433,7 +449,7 @@ mod tests {
     /// The Project `shop`, whose Tracker was last asked for everybody's Issues then.
     fn project_with_every_issue(tried: Option<Time>) -> [Row; 1] {
         let mut project = fixtures::project("shop", Vec::new());
-        project.every_refresh = Some(tried.map_or_else(Default::default, fixtures::last));
+        project.every_issue_refresh = Some(tried.map_or_else(Default::default, fixtures::last));
         [project]
     }
 
@@ -446,20 +462,25 @@ mod tests {
         read(&mut schedule, NOW);
         schedule.show_every_issue(true);
         assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Cached));
-        let refresh = Refresh::EveryIssue {
+        let refresh = |max_age| Refresh::EveryIssue {
             projects: vec!["/code/shop".to_owned()],
-            max_age: 5 * MINUTE,
+            max_age,
         };
+        // The first time it waits for its turn, because the user asked for it.
+        let first = refresh(None);
+        assert!(first.is_typed());
         let next = schedule.next_refresh(&never, &[], NOW);
-        assert_eq!(next.as_ref(), Some(&refresh));
+        assert_eq!(next.as_ref(), Some(&first));
         // One at a time.
         assert_eq!(schedule.next_refresh(&never, &[], NOW + MINUTE), None);
-        schedule.refresh_ended(&refresh, NOW + MINUTE);
+        schedule.refresh_ended(&first, NOW + MINUTE);
 
         let fetched = project_with_every_issue(Some(NOW));
         let later = NOW + 5 * MINUTE;
         assert_eq!(schedule.next_refresh(&fetched, &[], later - 1), None);
-        assert_eq!(schedule.next_refresh(&fetched, &[], later), Some(refresh));
+        let again = refresh(Some(5 * MINUTE));
+        assert!(!again.is_typed());
+        assert_eq!(schedule.next_refresh(&fetched, &[], later), Some(again));
 
         schedule.show_every_issue(false);
         let later = later + 60 * MINUTE;
@@ -475,7 +496,7 @@ mod tests {
         let never = project_with_every_issue(None);
         schedule.show_every_issue(true);
         let refresh = schedule.next_refresh(&never, &[], NOW).unwrap();
-        assert!(matches!(refresh, Refresh::EveryIssue { .. }));
+        assert!(matches!(refresh, Refresh::EveryIssue { max_age: None, .. }));
         schedule.refresh_ended(&refresh, NOW);
 
         let later = NOW + 60 * MINUTE;

@@ -256,11 +256,21 @@ struct Dated {
     issue: Result<Issue, Error>,
 }
 
+/// Which list of Issues a refresh asks a Tracker for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssueList {
+    /// Mine, with the other Issues of the Worktrees.
+    Mine,
+    /// Everybody's, which the usual refresh leaves out.
+    Everybodys,
+}
+
 /// How the refresh of one Project went.
 pub struct Refresh<'a> {
     /// The path of its main worktree.
     pub project: &'a str,
     pub scope: &'a [Text],
+    pub list: IssueList,
     /// When it began to ask the source.
     pub began: Time,
     pub result: Result<Found, Error>,
@@ -268,7 +278,7 @@ pub struct Refresh<'a> {
 
 /// What a refresh found for one Project.
 pub struct Found {
-    /// Mine, or everybody's if the refresh was for those.
+    /// Those of the list it asked for.
     pub issues: Vec<Issue>,
     /// The other Issues of its Worktrees, by the key moira asked for.
     pub others: Vec<(String, Result<Issue, Error>)>,
@@ -325,6 +335,16 @@ impl Found {
     }
 }
 
+impl Fetched {
+    /// How the last refresh of this list went.
+    pub fn last_of(&self, list: IssueList) -> &LastRefresh {
+        match list {
+            IssueList::Mine => &self.last,
+            IssueList::Everybodys => &self.every_issue.last,
+        }
+    }
+}
+
 impl TrackerSource {
     /// Whether the last refresh of a Project also asked for these Issues.
     pub fn has_asked_for(&self, path: &str, scope: &[Text], keys: &[String]) -> bool {
@@ -359,47 +379,33 @@ impl TrackerSource {
         let Refresh {
             project: path,
             scope,
+            list,
             began,
             result,
         } = refresh;
-        let is_newer = |at| is_newer(at, began, now);
         let project = self.project_mut(path, scope);
-        if project.last.at.is_some_and(is_newer) {
+        let (last, keys) = match list {
+            IssueList::Mine => (&mut project.last, &mut project.mine),
+            IssueList::Everybodys => {
+                let every = &mut project.every_issue;
+                (&mut every.last, &mut every.keys)
+            }
+        };
+        if last.at.is_some_and(|at| is_newer(at, began, now)) {
             return;
         }
-        project.last.note(began, &result);
+        last.note(began, &result);
         let Ok(Found { issues, others }) = result else {
             return;
         };
-        project.mine = issues.iter().map(|issue| issue.key.clone()).collect();
-        project.others = others.iter().map(|(key, _)| key.clone()).collect();
+        *keys = issues.iter().map(|issue| issue.key.clone()).collect();
+        if list == IssueList::Mine {
+            project.others = others.iter().map(|(key, _)| key.clone()).collect();
+        }
         let issues = issues.into_iter();
         let issues = issues.map(|issue| (issue.key.clone(), Ok(issue)));
         for (key, issue) in issues.chain(others) {
             self.put(issue_id(scope, &key), began, issue, now);
-        }
-        self.drop_unused(began, now);
-    }
-
-    /// The same for a refresh of everybody's Issues.
-    fn add_every(&mut self, refresh: Refresh, now: Time) {
-        let Refresh {
-            project: path,
-            scope,
-            began,
-            result,
-        } = refresh;
-        let every = &mut self.project_mut(path, scope).every_issue;
-        if every.last.at.is_some_and(|at| is_newer(at, began, now)) {
-            return;
-        }
-        every.last.note(began, &result);
-        let Ok(Found { issues, .. }) = result else {
-            return;
-        };
-        every.keys = issues.iter().map(|issue| issue.key.clone()).collect();
-        for issue in issues {
-            self.put(issue_id(scope, &issue.key), began, Ok(issue), now);
         }
         self.drop_unused(began, now);
     }
@@ -609,11 +615,6 @@ impl TrackerFile {
         self.change(facts, |source| source.add(refresh, clock::now()));
     }
 
-    /// The same for a refresh of everybody's Issues.
-    pub fn save_every(&self, refresh: Refresh, facts: Option<Value>) {
-        self.change(facts, |source| source.add_every(refresh, clock::now()));
-    }
-
     /// Saves one Issue, or why it can't be read, as moira began to ask for it
     /// at this time. If the reason is a rate limit, it holds for everyone.
     pub fn save_issue(&self, key: &str, began: Time, issue: Result<Issue, Error>, facts: Value) {
@@ -676,8 +677,17 @@ mod tests {
         Refresh {
             project,
             scope: &[],
+            list: IssueList::Mine,
             began,
             result,
+        }
+    }
+
+    /// The same for everybody's Issues.
+    fn refresh_every(began: Time, result: Result<Found, Error>) -> Refresh<'static> {
+        Refresh {
+            list: IssueList::Everybodys,
+            ..refresh(PROJECT, began, result)
         }
     }
 
@@ -750,7 +760,7 @@ mod tests {
     fn everybodys_issues_stay_next_to_mine() {
         let mut source = TrackerSource::default();
         let all = found(&[issue("A-1", "old"), issue("A-2", "")]);
-        source.add_every(refresh(PROJECT, 100, all), 100);
+        source.add(refresh_every(100, all), 100);
         source.add(refresh(PROJECT, 200, found(&[issue("A-1", "new")])), 200);
 
         assert_eq!(state(&source, "A-1"), Some("new"));
@@ -763,7 +773,7 @@ mod tests {
 
         // A failure keeps them, and an answer without one drops it.
         let error = Error::new(Kind::Unavailable, "down");
-        source.add_every(refresh(PROJECT, 300, Err(error)), 300);
+        source.add(refresh_every(300, Err(error)), 300);
         let last = |source: &TrackerSource| {
             let last = &source.project(PROJECT, &[]).unwrap().every_issue.last;
             (last.at, last.tried, last.error.is_some())
@@ -771,7 +781,7 @@ mod tests {
         assert_eq!(last(&source), (Some(100), Some(300), true));
         assert_eq!(state(&source, "A-2"), Some(""));
         let all = found(&[issue("A-1", "")]);
-        source.add_every(refresh(PROJECT, 400, all), 400);
+        source.add(refresh_every(400, all), 400);
         assert_eq!(last(&source), (Some(400), Some(400), false));
         assert_eq!(state(&source, "A-2"), None);
     }
