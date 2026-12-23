@@ -21,7 +21,7 @@ use crate::http::{Github, Linear, Orbit, USER_ID};
 use crate::sandbox::{LIST_SOCKETS, STATUS, Sandbox, listed, refresh, sandbox, wait_until};
 use crate::{github, linear};
 
-const LINES: NonZero<u16> = NonZero::new(20).unwrap();
+const LINES: NonZero<u16> = NonZero::new(32).unwrap();
 const COLUMNS: NonZero<u16> = NonZero::new(150).unwrap();
 
 /// moira in a terminal of its own.
@@ -655,7 +655,7 @@ fn at_issue_9(sandbox: &Sandbox) -> Terminal {
     let mut terminal = Terminal::start(sandbox, &[]);
     terminal.wait_for(" lab ");
     terminal.type_text("\t");
-    terminal.wait_for("▌MOIRA-9");
+    terminal.wait_for("▌ MOIRA-9");
     terminal
 }
 
@@ -731,7 +731,7 @@ fn without_rex_the_start_dialog_still_makes_a_worktree() {
     assert_eq!(orbit.take_changes().len(), 1);
     // It has a row at once, which only a new reading gives it.
     terminal.type_text("\x1b[Z");
-    terminal.wait_for("▌moira-9-write-the-guide-now");
+    terminal.wait_for("▌ moira-9-write-the-guide-now");
 }
 
 #[test]
@@ -909,7 +909,7 @@ fn the_start_dialog_suggests_the_name_of_linear() {
     let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.wait_for(" lab ");
     terminal.type_text("\t");
-    terminal.wait_for("▌ENG-12");
+    terminal.wait_for("▌ ENG-12");
     terminal.type_text("\r");
     terminal.wait_for(suggested.as_str().unwrap());
 

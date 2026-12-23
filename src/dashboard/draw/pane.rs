@@ -11,7 +11,7 @@ use crate::clock::Time;
 use crate::dashboard::app::App;
 use crate::dashboard::draw::{
     age_line, block, checks_line, checks_sign, current_checks, failure_mark, git_line, kind_color,
-    one_line, pr_state, shorten, spinner, start_hint, tabs_line, wrap,
+    none, one_line, pr_state, shorten, spinner, start_hint, tabs_line, wrap,
 };
 use crate::dashboard::shown::{Item, Shown, names, worktrees_of};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
@@ -194,7 +194,7 @@ fn pr_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
                 Some(Reviews::ReviewRequired) => "waiting for one".yellow(),
             },
         ));
-        let mut checks = checks_line(Some(pr));
+        let mut checks = checks_line(Some(pr)).unwrap_or_else(none);
         if let Some(found) = &pr.checks {
             checks.push_span(format!("  {}", describe_counts(&found.counts)).dark_gray());
         }
@@ -294,7 +294,8 @@ fn sync_lines(app: &App, shown: &Shown, now: Time) -> Vec<Line<'static>> {
     let forge = project.forge.as_ref().filter(|_| shown.projects.len() == 1);
     let mut lines = Vec::new();
     if let Some(worktree) = shown.worktree() {
-        lines.push(field("tabs", tabs_line(&worktree.tabs, &app.tabs)));
+        let tabs = tabs_line(&worktree.tabs, &app.tabs).unwrap_or_else(none);
+        lines.push(field("tabs", tabs));
         let listed = if project.old {
             "old, because wt fails".yellow()
         } else {

@@ -162,7 +162,7 @@ fn detail(project: Row) -> App {
 }
 
 fn draw_at(app: &mut App, width: u16, now: Time) -> TestBackend {
-    draw_in(app, (width, 16), now)
+    draw_in(app, (width, 24), now)
 }
 
 fn draw_in(app: &mut App, size: (u16, u16), now: Time) -> TestBackend {
@@ -275,11 +275,21 @@ fn a_search() {
     type_text(&mut app, "/login");
     let screen = draw(&mut app);
     insta::assert_snapshot!(screen);
-    // In the title of the Issue, before the Tabs.
-    let found = cell_of(&screen, "login  ▣");
-    assert!(found.modifier.contains(Modifier::UNDERLINED));
-    let other = cell_of(&screen, "the login  ▣");
-    assert!(!other.modifier.contains(Modifier::UNDERLINED));
+    // In the title of the Issue.
+    let title = line_of(&screen, "Fix the login");
+    let line = screen.to_string();
+    let line = line.lines().nth(usize::from(title)).unwrap();
+    let (before, _) = line.split_once("Fix the login").unwrap();
+    // After the quote of the line.
+    let start = u16::try_from(before.chars().count()).unwrap() - 1;
+    let is_found = |at: u16| {
+        let cell = &screen.buffer()[(start + at, title)];
+        cell.modifier.contains(Modifier::UNDERLINED)
+    };
+    assert_eq!(
+        (0..13).map(is_found).collect::<Vec<_>>(),
+        [vec![false; 8], vec![true; 5]].concat()
+    );
 }
 
 #[test]
@@ -308,14 +318,16 @@ fn a_tab_that_rex_was_not_asked_about_is_not_closed() {
         (vec![], "…"),
         (vec![("window:1", false)], "…"),
         (vec![("window:1", true)], "▣ 1"),
-        (vec![("window:1", false), ("window:2", false)], "–"),
+        // Nothing says so.
+        (vec![("window:1", false), ("window:2", false)], ""),
     ] {
         let known = known.into_iter();
         app.tabs = OpenTabs::Known(known.map(|(id, open)| (id.to_owned(), open)).collect());
         let screen = draw(&mut app).to_string();
-        let row = screen.lines().find(|line| line.contains("ENG-12")).unwrap();
-        let (_, after) = row.split_once("Fix the login").unwrap();
-        assert!(after.trim_start().starts_with(tabs), "{screen}");
+        let row = screen.lines().find(|line| line.contains("eng-12-login"));
+        let (_, after) = row.unwrap().split_once("#51 open").unwrap();
+        let after = after.trim_end_matches(['"', '│']);
+        assert_eq!(after.trim(), tabs, "{screen}");
     }
 }
 
@@ -448,21 +460,28 @@ fn rows_being_fetched_have_a_spinner() {
 
 #[test]
 fn an_age_gets_yellow_then_red() {
-    for (age, text, color) in [
-        (119 * SECOND, "1m", Color::DarkGray),
-        (2 * MINUTE, "2m", Color::Yellow),
-        (10 * MINUTE - 1, "9m", Color::Yellow),
-        (10 * MINUTE, "⚠ 10m", Color::Red),
-        (3 * 60 * MINUTE, "⚠ 3h", Color::Red),
+    for (age, all, row, color) in [
+        (119 * SECOND, "up to date", "", Color::DarkGray),
+        (2 * MINUTE, "fetched 2m ago", "", Color::Yellow),
+        (10 * MINUTE - 1, "fetched 9m ago", "", Color::Yellow),
+        (10 * MINUTE, "⚠ fetched 10m ago", "⚠ 10m", Color::Red),
+        (3 * 60 * MINUTE, "⚠ fetched 3h ago", "⚠ 3h", Color::Red),
     ] {
         let mut app = app();
         app.show(Snapshot {
             projects: vec![fixtures::project_with_pr(fixtures::pr(), NOW - age)],
             ..Snapshot::default()
         });
-        // The one of the row, not of the header.
         let screen = draw(&mut app);
-        assert_eq!(cell_of(&screen, &format!("{text}  ")).fg, color, "{text}");
+        assert_eq!(cell_of(&screen, all).fg, color, "{all}");
+        // The row only says it when that is too old to trust.
+        let text = screen.to_string();
+        let below = text.lines().find(|line| line.contains("✓ 7")).unwrap();
+        let (_, after) = below.split_once("✓ 7").unwrap();
+        assert_eq!(after.trim_end_matches(['"', '│']).trim(), row, "{screen}");
+        if !row.is_empty() {
+            assert_eq!(cell_of(&screen, &format!("{row} ")).fg, color, "{row}");
+        }
     }
 }
 
@@ -625,6 +644,11 @@ fn the_other_keys() {
 #[test]
 fn my_issues() {
     insta::assert_snapshot!(draw(&mut busy_issues()));
+}
+
+#[test]
+fn my_issues_in_a_narrow_terminal() {
+    insta::assert_snapshot!(draw_at(&mut busy_issues(), 90, NOW));
 }
 
 #[test]
@@ -966,6 +990,10 @@ fn an_issue_with_several_worktrees_shows_the_one_with_a_stored_link() {
         projects: vec![row],
         ..Snapshot::default()
     });
+    // Below the title, with the guess marked.
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("~ENG-12 shared · Started"), "{screen}");
+    assert!(screen.contains(" ENG-12 shared · Started"), "{screen}");
     press(&mut app, KeyCode::Tab);
     let screen = draw(&mut app).to_string();
     assert!(screen.contains("login +1"), "{screen}");
@@ -1251,15 +1279,96 @@ fn a_long_list_scrolls_with_the_selection() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&mut app).to_string();
-    assert!(screen.contains("▌branch-30"), "{screen}");
+    assert!(screen.contains("▌ branch-30"), "{screen}");
     assert!(!screen.contains("branch-10"), "{screen}");
     for _ in 0..20 {
         press(&mut app, KeyCode::Up);
     }
     let screen = draw(&mut app).to_string();
-    assert!(screen.contains("▌branch-10"), "{screen}");
+    assert!(screen.contains("▌ branch-10"), "{screen}");
     // With the title of its group.
     assert!(screen.contains("30 worktrees"), "{screen}");
+}
+
+/// The line of the screen that has this text first.
+fn line_of(screen: &TestBackend, text: &str) -> u16 {
+    let lines = screen.to_string();
+    let at = lines.lines().position(|line| line.contains(text));
+    let at = at.unwrap_or_else(|| panic!("{text} isn't on the screen:\n{screen}"));
+    u16::try_from(at).unwrap()
+}
+
+#[test]
+fn the_selection_covers_both_lines_of_a_row() {
+    let screen = draw(&mut busy());
+    let top = line_of(&screen, "ops-7-limits");
+    assert_eq!(line_of(&screen, "OPS-7 · Doing"), top + 1);
+    let buffer = screen.buffer();
+    for y in [top, top + 1] {
+        assert_eq!(buffer[(1, y)].symbol(), "▌");
+        for x in 1..buffer.area.width - 1 {
+            assert_eq!(buffer[(x, y)].bg, Color::Rgb(44, 50, 72), "{x} {y}");
+        }
+    }
+    assert_eq!(buffer[(1, top + 2)].bg, Color::Reset);
+}
+
+#[test]
+fn the_title_of_a_group_is_grey_across_the_whole_width() {
+    let screen = draw(&mut busy());
+    let title = line_of(&screen, "▾ shop");
+    // Right below the row before it.
+    assert_eq!(line_of(&screen, "spike"), title - 2);
+    let buffer = screen.buffer();
+    for x in 1..buffer.area.width - 1 {
+        assert_eq!(buffer[(x, title)].bg, Color::Rgb(28, 28, 36), "{x}");
+    }
+}
+
+#[test]
+fn what_says_nothing_is_left_out() {
+    let screen = draw(&mut busy());
+    let text = screen.to_string();
+    assert!(!text.contains('–'), "{text}");
+    // Of the Tracker of api, which is new enough.
+    assert!(!text.contains("3m"), "{text}");
+    assert_eq!(text.matches("⚠ 12m").count(), 3, "{text}");
+    assert!(text.contains("no issue"), "{text}");
+    // An empty line would look like a gap.
+    assert_eq!(line_of(&screen, "clean"), line_of(&screen, "spike") + 1);
+    assert_eq!(cell_of(&screen, "clean").fg, Color::DarkGray);
+}
+
+#[test]
+fn the_selected_row_is_whole_in_a_small_terminal() {
+    let worktrees = (10..40).map(|number| worktree("shop", &format!("branch-{number}")));
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![project("shop", worktrees.collect())],
+        ..Snapshot::default()
+    });
+    let is_whole = |screen: &TestBackend, number: u16| {
+        let top = line_of(screen, &format!("▌ branch-{number}"));
+        assert_eq!(line_of(screen, "▌ clean"), top + 1, "{screen}");
+        // The names of the columns stay.
+        assert_eq!(line_of(screen, "worktree"), 4, "{screen}");
+    };
+    for number in 10..40 {
+        // With room for three lines of rows.
+        is_whole(&draw_in(&mut app, (130, 10), NOW), number);
+        press(&mut app, KeyCode::Down);
+    }
+    for _ in 0..30 {
+        press(&mut app, KeyCode::Up);
+    }
+    let screen = draw_in(&mut app, (130, 10), NOW);
+    is_whole(&screen, 10);
+    // With the title of its group.
+    assert!(screen.to_string().contains("30 worktrees"), "{screen}");
+    // Which gives way when there is only room for the row.
+    let screen = draw_in(&mut app, (130, 9), NOW);
+    is_whole(&screen, 10);
+    assert!(!screen.to_string().contains("30 worktrees"), "{screen}");
 }
 
 /// This Project uses another account.
@@ -1502,7 +1611,7 @@ fn issues_are_grouped_by_the_name_and_kind_of_their_state() {
             ("Doing", vec!["A-4"]),
         ]
     );
-    let screen = draw_in(&mut app, (130, 26), NOW);
+    let screen = draw_in(&mut app, (130, 40), NOW);
     assert_eq!(cell_of(&screen, "● Review").fg, Color::Blue);
     assert_eq!(cell_of(&screen, "● Doing").fg, Color::Yellow);
 }
