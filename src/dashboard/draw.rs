@@ -199,7 +199,7 @@ fn columns(app: &App, table: u16) -> Vec<(Column, Constraint)> {
         let names = app.snapshot.projects.iter().map(|row| &row.name);
         let width = names.map(|name| Line::from(name.as_str()).width()).max();
         // Room for the name of the column, or for "3 Projects".
-        let least = if app.view == View::Worktrees { 7 } else { 10 };
+        let least = if app.view.shows_issues() { 10 } else { 7 };
         let width = width
             .unwrap_or(0)
             .clamp(least, if is_wide { 20 } else { 10 });
@@ -634,8 +634,8 @@ fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let [_, _, in_key, in_title] = &shown.matches;
     let mut spans = Vec::new();
     let details = match &shown.item {
-        Item::Issue { issue, details, .. } => {
-            spans.extend(highlight(&issue.key, in_key, Style::new().bold()));
+        Item::Issue { key, details, .. } => {
+            spans.extend(highlight(key, in_key, Style::new().bold()));
             *details
         }
         Item::Worktree(worktree) => {
@@ -667,7 +667,7 @@ fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     // The title of the group says it already, unless that is a State category and the
     // Tracker has its own name.
     let is_said = app.grouping() == Grouping::State
-        && (app.view != View::Worktrees || details.is_state_named_like_category());
+        && (app.view.shows_issues() || details.is_state_named_like_category());
     if !is_said {
         let state = details.state.clone().fg(kind_color(details.kind));
         spans.extend([" ".into(), state]);
@@ -718,7 +718,7 @@ fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     }
     let worktree = match &shown.item {
         Item::Worktree(worktree) => worktree,
-        Item::Issue { issue, .. } => return age_line(issue.fetched, now),
+        Item::Issue { fetched, .. } => return age_line(*fetched, now),
     };
     // A Tracker has nothing to do with a row without an Issue.
     let tracker = project.tracker.as_ref().zip(worktree.issue.as_ref());
@@ -793,7 +793,7 @@ fn keys_line(app: &App) -> Line<'static> {
             (Action::SwitchLayout, "layout"),
             (Action::SwitchView, "view"),
         ];
-        if app.view != View::Worktrees {
+        if app.view.shows_issues() {
             let whose = if app.shows_every_issue {
                 "mine"
             } else {

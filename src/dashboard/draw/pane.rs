@@ -60,8 +60,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
 fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
     let worktree = shown.worktree();
     let title = match (&shown.item, worktree) {
-        (Item::Issue { issue, details, .. }, None) => vec![
-            format!("{} ", issue.key).cyan().bold(),
+        (Item::Issue { key, details, .. }, None) => vec![
+            format!("{key} ").cyan().bold(),
             details.title.clone().bold(),
         ],
         (_, worktree) => {

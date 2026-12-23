@@ -1,8 +1,9 @@
 //! A row of the dashboard: a Worktree, or an Issue with its Worktrees.
 
 use crate::cache::LastRefresh;
+use crate::clock::Time;
 use crate::dashboard::search::Matches;
-use crate::list::{Details, Issue, ListedIssue, Row, Worktree};
+use crate::list::{Details, Issue, Row, Worktree};
 use crate::mismatch::KnownPr;
 
 /// A Worktree or an Issue that the search found.
@@ -18,9 +19,11 @@ pub struct Shown<'a> {
 pub enum Item<'a> {
     Worktree(&'a Worktree),
     Issue {
-        issue: &'a ListedIssue,
+        key: &'a str,
         /// As the Project of the row has it, which can have its own State categories.
         details: &'a Details,
+        /// When those were fetched.
+        fetched: Option<Time>,
         /// Its Worktrees in all Projects, in the order of `worktrees_of`.
         worktrees: Vec<(&'a Row, &'a Worktree)>,
     },
@@ -30,7 +33,7 @@ impl<'a> Item<'a> {
     /// The key of its Issue, stored or guessed.
     pub fn key(&self) -> Option<&'a str> {
         match self {
-            Self::Issue { issue, .. } => Some(&issue.key),
+            Self::Issue { key, .. } => Some(key),
             Self::Worktree(worktree) => Some(&worktree.issue.as_ref()?.key),
         }
     }
@@ -93,10 +96,8 @@ impl<'a> Shown<'a> {
         let project = self.project();
         match &self.item {
             // The usual refresh fetches mine and those with a Worktree.
-            Item::Issue {
-                issue, worktrees, ..
-            } if worktrees.is_empty()
-                && !project.issues.iter().any(|mine| mine.key == issue.key) =>
+            Item::Issue { key, worktrees, .. }
+                if worktrees.is_empty() && !project.issues.iter().any(|mine| mine.key == *key) =>
             {
                 project.every_issue_refresh.as_ref()
             }

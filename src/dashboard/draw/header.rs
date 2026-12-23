@@ -23,6 +23,8 @@ struct Extent {
     has_filter: bool,
     /// The places of the views with their names.
     named: Range<usize>,
+    /// The signs that there are more views.
+    has_ellipses: bool,
 }
 
 /// The views, and which Issues are shown. What matters least gives way until the rest
@@ -45,6 +47,7 @@ pub fn views_line(app: &App, room: usize) -> Line<'static> {
         has_every_count: true,
         has_filter: true,
         named: 0..header.views.len(),
+        has_ellipses: true,
     };
     loop {
         let line = header.line(&extent);
@@ -61,6 +64,7 @@ impl Header<'_> {
             has_every_count,
             has_filter,
             named,
+            has_ellipses,
         } = extent;
         let before = self.current - named.start;
         let after = named.end - 1 - self.current;
@@ -72,6 +76,8 @@ impl Header<'_> {
             named.start += 1;
         } else if after > 0 {
             named.end -= 1;
+        } else if *has_ellipses {
+            *has_ellipses = false;
         } else {
             return false;
         }
@@ -81,7 +87,7 @@ impl Header<'_> {
     fn line(&self, extent: &Extent) -> Line<'static> {
         let named = &extent.named;
         let mut spans: Vec<Span> = vec![" ".into()];
-        if named.start > 0 {
+        if extent.has_ellipses && named.start > 0 {
             spans.push("… ".dark_gray());
         }
         for (view, count) in &self.views[named.clone()] {
@@ -89,10 +95,10 @@ impl Header<'_> {
             spans.extend(self.label(view, has_count.then_some(*count)));
             spans.push(" ".into());
         }
-        if named.end < self.views.len() {
+        if extent.has_ellipses && named.end < self.views.len() {
             spans.push("… ".dark_gray());
         }
-        if extent.has_filter && self.app.view != View::Worktrees {
+        if extent.has_filter && self.app.view.shows_issues() {
             spans.push(self.filter().yellow());
         }
         Line::from(spans)

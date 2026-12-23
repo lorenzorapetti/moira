@@ -220,7 +220,7 @@ fn keys(app: &App) -> Vec<&str> {
 
 fn key<'a>(shown: &Shown<'a>) -> &'a str {
     match &shown.item {
-        Item::Issue { issue, .. } => &issue.key,
+        Item::Issue { key, .. } => key,
         Item::Worktree(worktree) => panic!("{} is no Issue", worktree.branch),
     }
 }
@@ -1318,7 +1318,7 @@ fn the_project_of_the_worktree_decides_the_kind_also_of_an_issue_it_does_not_lis
     let started = states(&app);
     assert_eq!(started[0], todo(&["ENG-1", "OPS-9"]));
     assert!(started.contains(&todo(&["ENG-2"])), "{started:?}");
-    // It isn't listed because it is finished there.
+    // It isn't shown because it is done there.
     let app = show(StateKind::Done);
     assert_eq!(states(&app), [todo(&["ENG-1", "OPS-9"]), doing]);
 }
@@ -1409,6 +1409,28 @@ fn the_search_holds_for_every_view_and_the_selection_for_one() {
     assert_eq!(selected_key(&app), "OPS-9");
 }
 
+#[test]
+fn each_view_scrolls_by_itself() {
+    let mut app = with_accounts();
+    let draw_low = |app: &mut App| {
+        // With room for four lines of the table.
+        draw_in(app, (130, 11), NOW);
+        app.scrolled()
+    };
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Down);
+    }
+    let scrolled = draw_low(&mut app);
+    assert!(scrolled > 0);
+    // The selected row alone wouldn't need that any more.
+    press(&mut app, KeyCode::Up);
+    assert_eq!(draw_low(&mut app), scrolled);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(draw_low(&mut app), 0);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(draw_low(&mut app), scrolled);
+}
+
 /// `with_accounts` in the view of `home`, whose last refresh failed.
 fn failing() -> App {
     let mut app = with_accounts();
@@ -1469,7 +1491,8 @@ fn the_header_gives_way_in_order() {
         (43, "╭ …  home   lab 4  … "),
         (36, "╭ …  lab 4  … "),
         // Nothing more can go.
-        (32, "╭ …  lab 4  "),
+        (32, "╭  lab 4  "),
+        (30, "╭  lab 4  "),
     ] {
         let screen = draw_at(&mut app, width, NOW).to_string();
         let header = screen.lines().next().unwrap().trim_matches('"');

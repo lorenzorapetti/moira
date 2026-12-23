@@ -429,7 +429,7 @@ impl Github {
         let me = viewer.id;
         let state = match &issue.issue.status {
             Some(status) => {
-                let known = states.iter().find(|state| state.id == status.id);
+                let known = status.listed_in(&states);
                 // One that isn't listed counts as the last, so that it never
                 // moves back.
                 let last = || status.to_state(UNLISTED);
@@ -524,7 +524,7 @@ impl GithubIssue {
     fn into_issue(self, states: &[State]) -> Issue {
         let (name, kind, position) = match self.status {
             Some(status) => {
-                let known = states.iter().find(|state| state.id == status.id);
+                let known = status.listed_in(states);
                 let kind = status.kind();
                 (status.name, kind, known.map(|state| state.position))
             }
@@ -545,6 +545,11 @@ impl GithubIssue {
 }
 
 impl PlanningStatus {
+    /// The same one among the states of the repository.
+    fn listed_in<'a>(&self, states: &'a [State]) -> Option<&'a State> {
+        states.iter().find(|state| state.id == self.id)
+    }
+
     fn kind(&self) -> StateKind {
         match self.category.key.as_str() {
             "started" => StateKind::Started,

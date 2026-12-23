@@ -12,7 +12,7 @@ use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
 use crate::dashboard::states::{SharedState, by_state};
 use crate::error::Error;
 use crate::keys::{self, Action, Key, Keys};
-use crate::list::{ListedIssue, Row, SourceRow};
+use crate::list::{Details, ListedIssue, Row, SourceRow, Worktree};
 
 /// How long a message stays.
 const MESSAGE_TIME: Time = 5000;
@@ -52,6 +52,20 @@ pub enum View {
     Worktrees,
     /// The Issues of the Tracker account with this name.
     Tracker(String),
+}
+
+impl View {
+    /// Whether its rows are Issues, and not Worktrees.
+    pub fn shows_issues(&self) -> bool {
+        matches!(self, Self::Tracker(_))
+    }
+}
+
+/// Which view to switch to.
+#[derive(Clone, Copy)]
+enum Neighbour {
+    Previous,
+    Next,
 }
 
 /// Which Issues are shown.
@@ -176,8 +190,8 @@ impl App {
         views.into_iter().collect()
     }
 
-    /// Goes this many views to the right, and from the last one to the first.
-    fn switch_view(&mut self, steps: impl FnOnce(usize) -> usize, now: Time) {
+    /// Goes to the view next to the current one. The first and the last are neighbours too.
+    fn switch_view(&mut self, neighbour: Neighbour, now: Time) {
         let mut views = self.views();
         let count = views.len();
         if count == 1 {
@@ -185,7 +199,12 @@ impl App {
             return;
         }
         let at = views.iter().position(|view| *view == self.view);
-        self.view = views.swap_remove((at.unwrap_or(0) + steps(count)) % count);
+        let at = at.unwrap_or(0);
+        let wanted = match neighbour {
+            Neighbour::Previous => at.checked_sub(1).unwrap_or(count - 1),
+            Neighbour::Next => (at + 1) % count,
+        };
+        self.view = views.swap_remove(wanted);
         self.settle();
     }
 
@@ -296,11 +315,9 @@ impl App {
                     Layout::Detail => Layout::Table,
                 };
             }
-            Some(Action::SwitchView) => self.switch_view(|_| 1, now),
-            Some(Action::PreviousView) => self.switch_view(|count| count - 1, now),
-            Some(Action::ToggleEveryIssue | Action::FilterIssues)
-                if self.view == View::Worktrees =>
-            {
+            Some(Action::SwitchView) => self.switch_view(Neighbour::Next, now),
+            Some(Action::PreviousView) => self.switch_view(Neighbour::Previous, now),
+            Some(Action::ToggleEveryIssue | Action::FilterIssues) if !self.view.shows_issues() => {
                 self.say("That key is for the views with Issues", now);
             }
             Some(Action::ToggleEveryIssue) => {
@@ -581,25 +598,14 @@ impl App {
                         .collect()
                 }
             };
-            let mut all = listed.iter();
-            let own = all.find(|(project, _)| project.path == projects[0].path);
-            let issue = own.map_or(first, |(_, issue)| issue);
-            // A Project can have a Worktree for an Issue that it doesn't list, such as one
-            // that is done or cancelled by its own State categories.
-            let of_worktree = || {
-                let (_, worktree) = worktrees.first()?;
-                worktree.issue.as_ref()?.details.as_ref()
-            };
-            let details = match own {
-                Some((_, issue)) => &issue.details,
-                None => of_worktree().unwrap_or(&first.details),
-            };
+            let (details, fetched) = details_in(projects[0], &listed, &worktrees)?;
             if details.kind.is_done_or_cancelled() {
                 return None;
             }
             let item = Item::Issue {
-                issue,
+                key: &first.key,
                 details,
+                fetched,
                 worktrees,
             };
             Some((projects, item))
@@ -661,7 +667,7 @@ impl App {
 
     /// How the last refreshes of all Projects went, one for each of their sources.
     pub fn refreshes(&self) -> impl Iterator<Item = &LastRefresh> {
-        let shows_every = self.shows_every_issue && self.view != View::Worktrees;
+        let shows_every = self.shows_every_issue && self.view.shows_issues();
         self.snapshot.projects.iter().flat_map(move |project| {
             let every = project
                 .every_issue_refresh
@@ -670,6 +676,25 @@ impl App {
             project.tracker.iter().chain(&project.forge).chain(every)
         })
     }
+}
+
+/// What this Project says about an Issue that is listed in these and has these Worktrees,
+/// and when that was fetched.
+fn details_in<'a>(
+    project: &Row,
+    listed: &[(&'a Row, &'a ListedIssue)],
+    worktrees: &[(&'a Row, &'a Worktree)],
+) -> Option<(&'a Details, Option<Time>)> {
+    let mut listed = listed.iter();
+    if let Some((_, issue)) = listed.find(|(known, _)| known.path == project.path) {
+        return Some((&issue.details, issue.fetched));
+    }
+    // A Project can have a Worktree for an Issue that it doesn't list, such as one that is
+    // done or cancelled by its own State categories.
+    let mut worktrees = worktrees.iter();
+    let (_, worktree) = worktrees.find(|(known, _)| known.path == project.path)?;
+    let issue = worktree.issue.as_ref()?;
+    Some((issue.details.as_ref()?, issue.fetched))
 }
 
 impl Title<'_> {
