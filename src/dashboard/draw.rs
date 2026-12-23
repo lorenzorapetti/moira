@@ -1,5 +1,6 @@
 //! How the dashboard looks.
 
+mod dialog;
 mod header;
 mod pane;
 
@@ -11,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Tabl
 
 use crate::clock::Time;
 use crate::config::{self, StateKind};
+use crate::dashboard::actions::UPDATED;
 use crate::dashboard::app::{App, Group, Grouping, IssueFilter, OpenTabs, Title, View};
 use crate::dashboard::draw::header::views_line;
 use crate::dashboard::shown::{Item, Shown, names};
@@ -41,6 +43,8 @@ enum Column {
 
 /// How many notes are shown at most.
 const NOTES: usize = 4;
+/// The same for the lines of messages.
+const MESSAGES: usize = 6;
 /// From this width on, there is room for everything.
 const WIDE: u16 = 110;
 
@@ -52,12 +56,16 @@ const OLD: Time = 10 * MINUTE;
 
 pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     let notes = notes(app);
-    let height = u16::try_from(notes.len()).unwrap_or(u16::MAX);
+    let mut bottom = messages(app, frame.area().width, now);
+    if bottom.is_empty() {
+        bottom.push(keys_line(app));
+    }
+    let height = |lines: &[Line]| u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let [search, table, below, keys] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(4),
-        Constraint::Length(height),
-        Constraint::Length(1),
+        Constraint::Length(height(&notes)),
+        Constraint::Length(height(&bottom)),
     ])
     .areas(frame.area());
     draw_search(frame, search, app, now);
@@ -72,11 +80,47 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
         }
     }
     frame.render_widget(Paragraph::new(notes), below);
-    let line = match app.message(now) {
-        Some(message) => Line::from(format!(" ▸ {}", one_line(message))).cyan(),
-        None => keys_line(app),
-    };
-    frame.render_widget(Paragraph::new(line), keys);
+    frame.render_widget(Paragraph::new(bottom), keys);
+    if let Some(open) = &app.dialog {
+        dialog::draw(frame, open, app, now);
+    }
+}
+
+/// What moira does right now, and what the last actions said, in lines of this width.
+fn messages(app: &App, width: u16, now: Time) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if let Some(work) = &app.work {
+        lines.push(Line::from(format!(" {} {}", spinner(now), work.what)).cyan());
+    }
+    for said in app.messages(now) {
+        let color = if said.is_problem {
+            Color::Red
+        } else {
+            Color::Cyan
+        };
+        let text = wrap(&said.text, usize::from(width.saturating_sub(4)));
+        lines.extend(text.into_iter().enumerate().map(|(at, line)| {
+            let sign = if at == 0 { '▸' } else { ' ' };
+            Line::from(format!(" {sign} {line}")).fg(color)
+        }));
+    }
+    lines.truncate(MESSAGES);
+    lines
+}
+
+/// Breaks a text between its words into lines of at most this width.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if Span::raw(&*line).width() + 1 + Span::raw(word).width() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 fn notes(app: &App) -> Vec<Line<'static>> {
@@ -88,6 +132,11 @@ fn notes(app: &App) -> Vec<Line<'static>> {
     }
     let line = |note: String| Line::from(vec![" ⚠ ".red(), one_line(&note).dark_gray()]);
     let mut lines: Vec<Line> = notes.into_iter().map(line).collect();
+    // Never left out, because it says why keys don't work.
+    if app.snapshot.is_outdated {
+        let banner = format!(" {UPDATED}: until then it can't open or link anything ");
+        lines.insert(0, Line::from(banner.black().on_yellow().bold()));
+    }
     // Nothing failed, so it looks quieter, and the others don't push it out.
     if app.lacks_daemon {
         let note = "   daemon not running: moira doesn't notice new tabs";
@@ -788,6 +837,8 @@ fn keys_line(app: &App) -> Line<'static> {
         fixed(&[("↑↓", "move"), ("⏎", "keep"), ("ctrl-u", "clear")])
     } else {
         let mut actions = vec![
+            (Action::Open, "open"),
+            (Action::Start, "start"),
             (Action::Search, "search"),
             (Action::SwitchGrouping, "group"),
             (Action::SwitchLayout, "layout"),
@@ -813,9 +864,17 @@ fn keys_line(app: &App) -> Line<'static> {
             (Action::Refresh, "refresh"),
             (Action::Quit, "quit"),
         ]);
-        let key = |(action, label)| Some((app.key_of(action)?.as_str().to_owned(), label));
+        let key = |(action, label)| {
+            let key = app.key_of(action)?;
+            Some((key_label(key.as_str()).to_owned(), label))
+        };
         actions.into_iter().filter_map(key).collect()
     };
+    hints_line(hints)
+}
+
+/// Keys, each with what it does.
+fn hints_line(hints: impl IntoIterator<Item = (String, &'static str)>) -> Line<'static> {
     let hints = hints.into_iter().flat_map(|(key, label)| {
         [
             format!(" {key} ").black().on_gray().bold(),

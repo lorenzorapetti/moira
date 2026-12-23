@@ -1,0 +1,20 @@
+---
+source: src/dashboard/tests.rs
+expression: draw(&mut app)
+---
+"╭  Worktrees 5   lab 4  ────────────────────────────────────────────────────────────────────────────────────── ⚠ fetched 12m ago ╮"
+"│ / search projects, branches, issue keys and titles                                                                             │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+"╭──────────────────────────╭ Session for shop ────────────────────────────────────────────────────────╮──────────────────────────╮"
+"│ worktree                g│ Where its new Tabs open                                                  │             tabs  fetched│"
+"│ ▾ api  ~/api · 2 worktree│                                                                          │                          │"
+"│▌ops-7-limits            ↑│ ▌ work                                                                   │imits        –     3m     │"
+"│ spike                   c│   New session                                                            │             –     30s    │"
+"│ ▾ shop  ~/shop · 3 worktr│   backend  used by api                                                   │                          │"
+"│ eng-12-login            ↑│                                                                          │x the login  ▣ 2   ⚠ 12m  │"
+"│ eng-30-cart             ✗│  ⏎  choose   esc  cancel                                                 │the cart     –     ⚠ 12m  │"
+"│ eng-4-prices            c╰──────────────────────────────────────────────────────────────────────────╯ces          –     ⚠ 12m  │"
+"│                                                                                                                                │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+" ▸ Created Worktree eng-41-gift-cards                                                                                             "
+" ▸ can't move ENG-41 forward: Linear can't be reached                                                                             "

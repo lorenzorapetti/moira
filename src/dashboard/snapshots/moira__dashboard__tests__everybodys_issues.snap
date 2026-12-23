@@ -17,4 +17,4 @@ expression: draw(&mut app)
 "│ ENG-12 Fix the login                     shop        eng-12-login                    #51 open            ◌ 5/7    ▣ 2   3m     │"
 "│ ● Doing  1 issue                                                                                                               │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" /  search   g  group   v  layout   tab  view   a  mine   f  filter   o  PR   O  issue   r  refresh   q  quit                     "
+" ⏎  open   s  start   /  search   g  group   v  layout   tab  view   a  mine   f  filter   o  PR   O  issue   r  refresh   q  quit"

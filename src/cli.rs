@@ -372,6 +372,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             let request = Request {
                 target,
                 as_branch: *as_branch,
+                branch: None,
                 project: project.as_deref(),
                 base: base.as_deref(),
                 hooks: match (approve_hooks, no_hooks) {
@@ -875,7 +876,7 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
     warn(&opened.warnings);
     warn(&opened.writes.failures());
     if hand_off {
-        warn(&open::hand_off(&opened)?);
+        warn(&open::hand_off(&opened.project_path, &opened.branch, None)?);
     }
     Ok(())
 }

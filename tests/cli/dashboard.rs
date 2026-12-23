@@ -620,8 +620,279 @@ fn it_goes_on_without_rex_and_with_the_state_of_a_newer_moira() {
     fs::write(&file, r#"{"version": 2, "projects": []}"#).unwrap();
     terminal.wait_for("moira was updated, restart it");
     assert!(terminal.screen().contains("feature"));
+    terminal.type_text("\r");
+    terminal.wait_for("▸ moira was updated, restart it");
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
+}
+
+/// The call that has the plugin open the Tab of this branch.
+fn hand_off(sandbox: &Sandbox, project: &str, branch: &str, session: Option<&str>) -> String {
+    let mut args = json!({
+        "as_branch": true,
+        "no_hooks": true,
+        "project": sandbox.path(project),
+        "target": branch,
+    });
+    if let Some(session) = session {
+        args["session"] = json!(session);
+    }
+    format!("rex --autostart=false do moira_open --json --args {args}")
+}
+
+/// A sandbox with my Issues, of which MOIRA-9 can be started. Rex runs.
+fn sandbox_to_start(orbit: &Orbit) -> Sandbox {
+    orbit.has_issue_9();
+    let sandbox = sandbox(orbit);
+    assert_eq!(refresh(&sandbox).code, Some(0));
+    sandbox.rex_service("active");
+    sandbox.reply(STATUS, "echo '{}'");
+    sandbox
+}
+
+/// The dashboard with MOIRA-9 selected in the view of its account.
+fn at_issue_9(sandbox: &Sandbox) -> Terminal {
+    let mut terminal = Terminal::start(sandbox, &[]);
+    terminal.wait_for(" lab ");
+    terminal.type_text("\t");
+    terminal.wait_for("▌MOIRA-9");
+    terminal
+}
+
+const BRANCH: &str = "moira-9-write-the-guide";
+
+#[test]
+fn enter_goes_to_the_tab_of_a_worktree() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira_in("home/moira", &["list"]);
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("window:1", Some("session:1"))]);
+    let record = ["tab", "record", "feature", "--window", "window:1"];
+    sandbox.moira_in("home/moira", &record);
+    let call = hand_off(&sandbox, "home/moira", "feature", None);
+    sandbox.reply(&call, "echo '{\"window_id\":\"window:1\"}'");
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.wait_for("▣ 1");
+    terminal.type_text("\r");
+    terminal.wait_for("▸ Opened feature");
+    assert!(sandbox.rex_calls().contains(&call));
+
+    // What the plugin couldn't do.
+    sandbox.reply(&call, "echo '{\"warnings\":[\"no Rex app is connected\"]}'");
+    terminal.type_text("\r");
+    terminal.wait_for("▸ no Rex app is connected");
+
+    // A row can be older than what the user did elsewhere. The branch is still there,
+    // and gets no Worktree again.
+    sandbox.run_in(
+        "home/moira",
+        "git",
+        &["worktree", "remove", "../moira.feature"],
+    );
+    terminal.type_text("\r");
+    terminal.wait_for("▸ The Worktree feature isn't there any more");
+    assert!(!sandbox.dir("home/moira.feature").exists());
+}
+
+#[test]
+fn without_rex_the_start_dialog_still_makes_a_worktree() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    sandbox.rex_service("inactive");
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("-now\r");
+    terminal.wait_for(&format!("▸ Created Worktree {BRANCH}-now"));
+    let screen = terminal.screen();
+    assert!(
+        screen.contains("▸ Moved MOIRA-9 to In Progress"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("▸ MOIRA-9 is already assigned to you"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("▸ can't open a Tab: Rex isn't running"),
+        "{screen}"
+    );
+    let branch = format!("{BRANCH}-now");
+    assert!(sandbox.dir(&format!("home/moira.{branch}")).exists());
+    let state = sandbox.state_of("home/moira");
+    assert_eq!(state, json!({"worktrees": {branch: {"issue": "MOIRA-9"}}}));
+    assert_eq!(orbit.take_changes().len(), 1);
+    // It has a row at once, which only a new reading gives it.
+    terminal.type_text("\x1b[Z");
+    terminal.wait_for("▌moira-9-write-the-guide-now");
+}
+
+#[test]
+fn a_project_without_a_session_gets_the_one_the_user_chooses() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    sandbox.rex_windows(&json!({}), &[]);
+    let sessions = json!({"sessions": [
+        {"session_id": "session:a", "label": "work"},
+        {"session_id": "session:b", "label": "notes"},
+    ]});
+    let list = "rex --autostart=false api call session.list";
+    sandbox.reply(list, &format!("echo '{sessions}'"));
+    let call = hand_off(&sandbox, "home/moira", BRANCH, Some("session:a"));
+    sandbox.reply(&call, "echo '{\"window_id\":\"window:1\"}'");
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("\r");
+    terminal.wait_for("Session for moira");
+    let screen = terminal.screen();
+    assert!(screen.contains("▌ New session"), "{screen}");
+    assert!(sandbox.dir(&format!("home/moira.{BRANCH}")).exists());
+    // Leaving it opens nothing, and the next time it asks again.
+    terminal.type_text("\x1b");
+    terminal.wait_for("got no Tab, and its Worktree stays");
+    // Its row has the Worktree by now.
+    terminal.wait_for("● In Progress  2 issues");
+    terminal.type_text("\r");
+    terminal.wait_for("Session for moira");
+    terminal.type_text("j\r");
+    terminal.wait_for(&format!("▸ Opened {BRANCH}"));
+    assert!(sandbox.rex_calls().contains(&call));
+}
+
+/// Another Project, `home/other`, with the same scope.
+fn share_the_scope(sandbox: &Sandbox) {
+    sandbox.repo("home/other");
+    let path = sandbox.path("home/other");
+    let config = sandbox.read_config();
+    let table = format!("[project.{path:?}]\naccount = \"lab\"\nscope = [\"MOIRA\"]\n");
+    sandbox.config(&format!("{config}{table}"));
+    assert_eq!(refresh(sandbox).code, Some(0));
+}
+
+#[test]
+fn a_shared_issue_never_gets_a_second_worktree() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    share_the_scope(&sandbox);
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("\r");
+    terminal.wait_for("Choose the Project first");
+    let screen = terminal.screen();
+    assert!(screen.contains("○ moira"), "{screen}");
+    assert!(screen.contains("○ other"), "{screen}");
+
+    // Another process is faster, in the other Project.
+    sandbox.worktree("home/other", "moira-9-guide");
+    orbit.server.take_requests();
+    terminal.type_text("\x1b[A\x1b[A\r");
+    terminal.wait_for("▸ MOIRA-9 got a Worktree in the meantime: moira-9-guide in other");
+    assert!(!sandbox.dir(&format!("home/moira.{BRANCH}")).exists());
+    assert!(orbit.take_changes().is_empty());
+
+    // Now its row leads there.
+    terminal.wait_for("moira-9-guide  ");
+    sandbox.rex_service("inactive");
+    terminal.type_text("\r");
+    terminal.wait_for("▸ can't open a Tab: Rex isn't running");
+    assert!(!sandbox.dir(&format!("home/moira.{BRANCH}")).exists());
+}
+
+#[test]
+fn a_shared_issue_gets_its_worktree_in_the_chosen_project() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    share_the_scope(&sandbox);
+    sandbox.rex_service("inactive");
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("jj\r");
+    terminal.wait_for(&format!("▸ Created Worktree {BRANCH}"));
+    assert!(sandbox.dir(&format!("home/other.{BRANCH}")).exists());
+    assert!(!sandbox.dir(&format!("home/moira.{BRANCH}")).exists());
+}
+
+#[test]
+fn hooks_nobody_approved_wait_for_the_user() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    sandbox.rex_service("inactive");
+    sandbox.project_hooks("home/moira", "pre-start = \"touch ran\"\n");
+    sandbox.run_in("home/moira", "git", &["add", ".config"]);
+    sandbox.commit("home/moira", "Add hooks");
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("\r");
+    terminal.wait_for("pre-start: touch ran");
+    let folder = format!("home/moira.{BRANCH}");
+    assert!(!sandbox.dir(&folder).exists());
+    terminal.type_text("\r");
+    terminal.wait_for("▸ Created Worktree");
+    assert!(sandbox.dir(&folder).join("ran").exists());
+}
+
+#[test]
+fn a_branch_that_cannot_be_made_comes_back_to_the_dialog() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("\r");
+    terminal.wait_for(BRANCH);
+    terminal.type_text("..x\r");
+    terminal.wait_for(&format!("{BRANCH}..x isn't a branch name"));
+    // The branch of another Issue isn't taken over either.
+    sandbox.worktree("home/moira", "taken");
+    sandbox.moira_in("home/moira.taken", &["link", "MOIRA-3"]);
+    terminal.type_text("\x15taken\r");
+    terminal.wait_for("is linked to MOIRA-3");
+    let state = sandbox.state_of("home/moira");
+    assert_eq!(state["worktrees"], json!({"taken": {"issue": "MOIRA-3"}}));
+}
+
+#[test]
+fn the_start_dialog_suggests_the_name_of_linear() {
+    let linear = Linear::start();
+    linear.replies("SuggestedBranch", "branch");
+    let sandbox = linear::sandbox(&linear);
+    assert_eq!(refresh(&sandbox).code, Some(0));
+    let suggested = Linear::fixture("branch")["data"]["issue"]["branchName"].clone();
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
+    terminal.wait_for(" lab ");
+    terminal.type_text("\t");
+    terminal.wait_for("▌ENG-12");
+    terminal.type_text("\r");
+    terminal.wait_for(suggested.as_str().unwrap());
+
+    // Without it, the title has to do.
+    terminal.type_text("\x1b");
+    terminal.wait_until_gone("cancel");
+    let operation = Linear::operation("SuggestedBranch");
+    linear.server.reply(&operation, 500, "");
+    terminal.type_text("\r");
+    terminal.wait_for("The Tracker suggested no name");
+    terminal.wait_for("branch   eng-12-");
+}
+
+#[test]
+fn s_starts_an_issue_and_says_how_each_part_went() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("s");
+    terminal.wait_for("▸ Moved MOIRA-9 to In Progress");
+    terminal.wait_for("▸ MOIRA-9 is already assigned to you");
+    // The row says so without a refresh.
+    terminal.wait_until_gone("● Todo");
+
+    orbit.fails(&Orbit::issue("MOIRA-9"), 404, "not_found");
+    terminal.type_text("s");
+    terminal.wait_for("can't Start MOIRA-");
 }
 
 #[test]

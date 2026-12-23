@@ -7,7 +7,7 @@ use crate::error::{Error, Kind};
 use crate::issue_key;
 use crate::links;
 use crate::project;
-use crate::state;
+use crate::state::{self, State};
 use crate::tracker::{self, Issue, Tracker};
 use crate::wt::{Listing, Wt};
 
@@ -129,13 +129,17 @@ fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<Strin
     let branch = tracker
         .suggested_branch(key)?
         .unwrap_or_else(|| issue_key::branch_name(key, &issue.title));
-    let other = asked
-        .records
-        .issue_key(&branch)
-        .filter(|other| *other != key);
-    if let Some(other) = other
+    check_not_taken(asked, &branch)?;
+    Ok(branch)
+}
+
+/// Fails if the branch for the Issue is linked to another one.
+pub fn check_not_taken(asked: &Asked, branch: &str) -> Result<(), Error> {
+    let key = asked.key;
+    let linked = asked.records.issue_key(branch);
+    if let Some(other) = linked.filter(|other| *other != key)
         // The link of a branch that is gone means nothing.
-        && project::find_branch(asked.project, &branch)?.here
+        && project::find_branch(asked.project, branch)?.here
     {
         let message = format!(
             "{branch}, the branch for {key}, is linked to {other}: open it by its name, or link \
@@ -143,7 +147,57 @@ fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<Strin
         );
         return Err(Error::new(Kind::Usage, message));
     }
-    Ok(branch)
+    Ok(())
+}
+
+/// What to call the branch of an Issue's first Worktree, for the user to change.
+#[derive(Debug)]
+pub struct Suggested {
+    pub name: String,
+    /// The branch still linked to the Issue in each of the Projects, which comes first.
+    pub linked: Vec<Option<String>>,
+    /// Why the Tracker couldn't say its own name.
+    pub failure: Option<Error>,
+}
+
+/// Suggests a branch for an Issue that any of these Projects can get a Worktree for.
+/// They share its Tracker.
+pub fn suggest(
+    config: &Config,
+    state: &State,
+    projects: &[String],
+    key: &str,
+    title: &str,
+) -> Suggested {
+    let source = projects.first().and_then(|project| config.tracker(project));
+    let suggested = source.map_or(Ok(None), |source| {
+        let suggested = tracker::connect_if_allowed(&source, None)?.suggested_branch(key);
+        if let Err(error) = &suggested {
+            let file = TrackerFile::of(&source);
+            file.source_file().record_rate_limit(error);
+        }
+        suggested
+    });
+    let (name, failure) = match suggested {
+        Ok(name) => (name, None),
+        Err(error) => (None, Some(error)),
+    };
+    let linked = |project: &String| {
+        let records = state.projects.get(project)?;
+        let asked = Asked {
+            project,
+            records,
+            key,
+            named: None,
+        };
+        // Of several, the user has to name one.
+        find_linked(&asked).ok()?
+    };
+    Suggested {
+        name: name.unwrap_or_else(|| issue_key::branch_name(key, title)),
+        linked: projects.iter().map(linked).collect(),
+        failure,
+    }
 }
 
 /// Fetches the Issue from its Tracker, and caches it.

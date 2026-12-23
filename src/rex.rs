@@ -141,6 +141,28 @@ pub fn windows(only: Option<&Created>) -> Result<Vec<Window>, Unavailable> {
     Ok(answer.tabs)
 }
 
+/// A session of this machine's Rex.
+#[derive(Deserialize)]
+pub struct Session {
+    #[serde(rename = "session_id")]
+    pub id: String,
+    /// What the user calls it.
+    #[serde(default)]
+    pub label: String,
+}
+
+/// Every session, in Rex's order.
+pub fn sessions() -> Result<Vec<Session>, Unavailable> {
+    #[derive(Deserialize)]
+    struct Answer {
+        sessions: Option<Vec<Session>>,
+    }
+    let stdout = call(&["api", "call", "session.list"])?;
+    let answer: Answer = serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its sessions: {error}")))?;
+    Ok(answer.sessions.unwrap_or_default())
+}
+
 /// A program connected to Rex, such as an app.
 #[derive(Deserialize)]
 pub struct Client {

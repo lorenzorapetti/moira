@@ -22,6 +22,9 @@ pub struct Request<'a> {
     pub target: &'a str,
     /// The target is a branch, even one named like a key.
     pub as_branch: bool,
+    /// The branch for a new Worktree of the Issue, if the user chose one. The target is a
+    /// key then.
+    pub branch: Option<&'a str>,
     /// A name or a path. Without one, it is the Project moira runs in.
     pub project: Option<&'a str>,
     /// Where a new branch starts, if not at the default branch.
@@ -65,13 +68,20 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let (state, project, folder) = find_project(config, &store, request)?;
     let wt = Wt::find()?;
     let records = &state.projects[&project];
-    let format = config.key_format(&project);
-    let mut key = format
-        .filter(|_| !request.as_branch)
-        .and_then(|format| format.parse(request.target));
+    let mut key = match request.branch {
+        Some(_) => Some(links::parse_key(config, &project, request.target)?),
+        None => {
+            let format = config.key_format(&project).filter(|_| !request.as_branch);
+            format.and_then(|format| format.parse(request.target))
+        }
+    };
     // A branch can be named like a key. Its own link says what it is for.
     let named = match &key {
-        Some(_) if project::find_branch(&project, request.target)?.here => Some(request.target),
+        Some(_)
+            if request.branch.is_none() && project::find_branch(&project, request.target)?.here =>
+        {
+            Some(request.target)
+        }
         _ => None,
     };
     let linked = named.and_then(|branch| records.issue_key(branch));
@@ -87,9 +97,14 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
                 key,
                 named,
             };
-            let chosen = issue_branch::choose(config, &wt, &asked)?;
-            warnings.extend(chosen.warnings);
-            chosen.branch
+            if let Some(branch) = request.branch {
+                issue_branch::check_not_taken(&asked, branch)?;
+                branch.to_owned()
+            } else {
+                let chosen = issue_branch::choose(config, &wt, &asked)?;
+                warnings.extend(chosen.warnings);
+                chosen.branch
+            }
         }
         None => request.target.to_owned(),
     };
@@ -130,7 +145,7 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let warning = writes.warning().filter(is_new);
     warnings.extend(warning);
     let (tab, session_id) = if request.ask_rex {
-        find_tab_and_session(&store, &project, branch).map_err(|error| {
+        find_tab_and_session(&project, branch).map_err(|error| {
             for warning in warnings.iter().chain(&writes.failures()) {
                 eprintln!("warning: {warning}");
             }
@@ -156,16 +171,20 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     })
 }
 
-/// Has the Rex plugin go to the Worktree's Tab or make one (ADR 0002). Returns
-/// what the plugin couldn't do.
-pub fn hand_off(opened: &Opened) -> Result<Vec<String>, Error> {
-    let args = json!({
-        "target": opened.branch,
+/// Has the Rex plugin go to the Tab of the branch's Worktree or make one (ADR 0002).
+/// `session` is for a Project without one: a full ID, or `new`. Returns what the plugin
+/// couldn't do.
+pub fn hand_off(project: &str, branch: &str, session: Option<&str>) -> Result<Vec<String>, Error> {
+    let mut args = json!({
+        "target": branch,
         "as_branch": true,
-        "project": opened.project_path,
+        "project": project,
         // They ran when the Worktree was made or found.
         "no_hooks": true,
     });
+    if let Some(session) = session {
+        args["session"] = json!(session);
+    }
     let failed =
         |reason: String| Error::new(Kind::RexUnavailable, format!("can't open a Tab: {reason}"));
     let stdout =
@@ -186,13 +205,12 @@ struct HandedOff {
 /// The Worktree's Tab used last, or else its oldest living one, and the Project's
 /// session, if it is living. The records of closed Tabs stay, since Undo Close can
 /// bring them back.
-fn find_tab_and_session(
-    store: &Store,
+pub fn find_tab_and_session(
     project: &str,
     branch: &str,
 ) -> Result<(Option<Tab>, Option<String>), Error> {
     // Read again, because the switch can have taken long.
-    let state = store.read()?;
+    let state = Store::open()?.read()?;
     let Some(records) = state.projects.get(project) else {
         return Ok((None, None));
     };

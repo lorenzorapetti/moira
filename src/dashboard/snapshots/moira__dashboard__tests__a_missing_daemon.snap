@@ -17,4 +17,4 @@ expression: draw(&mut app)
 "│                                                                                                                                │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "   daemon not running: moira doesn't notice new tabs                                                                              "
-" /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                                           "
+" ⏎  open   s  start   /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                      "

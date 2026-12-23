@@ -218,7 +218,7 @@ impl Display for Hook {
 }
 
 /// What to do with the hooks of a switch.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hooks {
     /// Run them, but fail if a project hook isn't approved.
     Approved,

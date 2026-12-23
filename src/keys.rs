@@ -69,6 +69,8 @@ type Actions = &'static [(Action, &'static [&'static str])];
 /// The actions every screen has.
 const COMMON: &str = "common";
 pub const DASHBOARD: &str = "dashboard";
+/// The dialogs of the dashboard, of which the first makes a Worktree.
+pub const DIALOGS: &str = "new_worktree";
 
 const SCREENS: [(&str, Actions); 4] = [
     (
@@ -108,7 +110,7 @@ const SCREENS: [(&str, Actions); 4] = [
         ],
     ),
     (
-        "new_worktree",
+        DIALOGS,
         &[
             (Action::Confirm, &["enter"]),
             (Action::Cancel, &["esc"]),
@@ -204,6 +206,13 @@ impl Keys {
         let is_own = own.is_some_and(|own| own.contains_key(action.name()));
         let table = if is_own { screen } else { COMMON };
         ["keys", table, action.name()].map(str::to_owned).to_vec()
+    }
+
+    /// What the key someone pressed does on a screen, if anything.
+    pub fn pressed(&self, screen: &str, event: &KeyEvent) -> Option<Action> {
+        let key = Key::pressed(event)?;
+        let (action, _) = self.on(screen).find(|(_, keys)| keys.contains(&key))?;
+        Some(action)
     }
 
     /// The keys of each action on a screen: the screen's own, else the common

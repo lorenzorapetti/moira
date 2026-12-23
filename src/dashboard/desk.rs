@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::daemon;
+use crate::dashboard::actions::{self, Named, Order, Outcome, Said, ToName, ToStart};
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
@@ -98,7 +99,12 @@ impl Desk {
         let config = &*self.config();
         let (state, failure) = self.read_state(config);
         let has_state = failure.is_none();
-        let mut problems: Vec<String> = failure.iter().map(describe_state_failure).collect();
+        let is_outdated = failure
+            .as_ref()
+            .is_some_and(|error| error.kind == Kind::StateTooNew);
+        // That one has a line of its own.
+        let failure = failure.filter(|_| !is_outdated);
+        let mut problems: Vec<String> = failure.into_iter().map(|error| error.message).collect();
         let paths: Vec<&str> = state.projects.keys().map(String::as_str).collect();
         let due = max_age.map(|max_age| self.due(max_age));
         let mut known_wt = lock(&self.wt);
@@ -134,7 +140,31 @@ impl Desk {
             projects,
             sources,
             problems,
+            is_outdated,
         }
+    }
+
+    /// Opens a Worktree, and returns the Project it is new in, if it is.
+    pub fn open(&self, order: Order) -> (Outcome, Option<String>) {
+        let config = &*self.config();
+        let state = match self.read_state(config) {
+            (state, None) => state,
+            (_, Some(error)) => return (Outcome::Refused(actions::describe(&error)), None),
+        };
+        let project = order.opening.project().to_owned();
+        let (outcome, is_new) = actions::open(config, &state, order);
+        (outcome, is_new.then_some(project))
+    }
+
+    /// Starts an Issue. That never writes the state, so the last good one will do.
+    pub fn start(&self, to_start: &ToStart) -> Vec<Said> {
+        let config = &*self.config();
+        actions::start(config, &self.read_state(config).0, to_start)
+    }
+
+    pub fn suggest(&self, to_name: &ToName) -> Named {
+        let config = &*self.config();
+        actions::suggest(config, &self.read_state(config).0, to_name)
     }
 
     fn note_failures(&self, known: &Known) {
@@ -267,13 +297,6 @@ fn find_open(windows: &[String]) -> OpenTabs {
 /// False also when nobody can tell.
 fn daemon_is_stopped() -> bool {
     daemon::is_running().is_ok_and(|is_running| !is_running)
-}
-
-fn describe_state_failure(error: &Error) -> String {
-    match error.kind {
-        Kind::StateTooNew => "moira was updated, restart it".to_owned(),
-        _ => error.message.clone(),
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

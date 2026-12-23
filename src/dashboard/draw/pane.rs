@@ -11,7 +11,7 @@ use crate::clock::Time;
 use crate::dashboard::app::App;
 use crate::dashboard::draw::{
     age_line, block, checks_line, checks_sign, current_checks, failure_mark, git_line, kind_color,
-    one_line, pr_state, shorten, spinner, start_hint, tabs_line,
+    one_line, pr_state, shorten, spinner, start_hint, tabs_line, wrap,
 };
 use crate::dashboard::shown::{Item, Shown, names, worktrees_of};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
@@ -115,21 +115,6 @@ fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
 
 fn badge(text: String, color: Color) -> Span<'static> {
     format!(" {text} ").black().bg(color).bold()
-}
-
-/// Breaks a text between its words into lines of at most this width.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if Span::raw(&*line).width() + 1 + Span::raw(word).width() <= width => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    lines
 }
 
 /// A line with a name in front.

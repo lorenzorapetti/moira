@@ -11,15 +11,19 @@ use ratatui::style::{Color, Modifier};
 use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
+use crate::dashboard::actions::{
+    Destination, Named, Opening, Order, Outcome, Said, SessionChoice, ToName, ToStart,
+};
 use crate::dashboard::app::{App, Effect, Grouping, OpenTabs, Snapshot, Title, View};
 use crate::dashboard::draw;
 use crate::dashboard::fixtures::{self, issue, last, project, worktree};
 use crate::dashboard::shown::{self, Item, Shown};
 use crate::error::{Error, Kind};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
+use crate::issue_branch::Suggested;
 use crate::list::{ListedIssue, PrLookup, Row, Worktree};
 use crate::tracker::Position;
-use crate::wt::Unmanaged;
+use crate::wt::{Hook, Hooks, Unmanaged};
 
 const SECOND: Time = 1000;
 const MINUTE: Time = 60 * SECOND;
@@ -237,7 +241,13 @@ fn selected_key(app: &App) -> &str {
 /// What the dashboard says after this key, which opens nothing.
 fn message(app: &mut App, code: KeyCode) -> String {
     assert_eq!(press(app, code), None);
-    app.message(NOW).unwrap_or_default().to_owned()
+    said(app, NOW).unwrap_or_default().to_owned()
+}
+
+/// The first message at this time.
+fn said(app: &App, now: Time) -> Option<&str> {
+    let first = app.messages(now).first()?;
+    Some(&first.text)
 }
 
 #[test]
@@ -364,7 +374,7 @@ fn what_fails_blanks_only_its_own_columns() {
     app.show(Snapshot {
         projects: vec![api, gone, shop],
         sources: vec![source],
-        problems: Vec::new(),
+        ..Snapshot::default()
     });
     app.tabs = OpenTabs::Unknown("Rex isn't running".to_owned());
     insta::assert_snapshot!(draw(&mut app));
@@ -606,8 +616,8 @@ fn the_other_keys() {
     for key in ['a', 'f', 'C'] {
         assert_eq!(message(&mut app, KeyCode::Char(key)), said);
     }
-    assert_eq!(app.message(NOW + 5 * SECOND - 1), Some(said));
-    assert_eq!(app.message(NOW + 5 * SECOND), None);
+    assert_eq!(self::said(&app, NOW + 5 * SECOND - 1), Some(said));
+    assert_eq!(self::said(&app, NOW + 5 * SECOND), None);
 }
 
 #[test]
@@ -1088,7 +1098,7 @@ fn the_pr_and_the_issue_open_in_the_browser() {
     press(&mut app, KeyCode::Down);
     assert_eq!(selected(&app), "eng-12-login");
     assert_eq!(press(&mut app, KeyCode::Char('o')), browse(pr));
-    assert_eq!(app.message(NOW), Some(&*format!("Opening {pr}")));
+    assert_eq!(said(&app, NOW), Some(&*format!("Opening {pr}")));
     assert_eq!(
         press(&mut app, KeyCode::Char('O')),
         browse(&issue("ENG-12"))
@@ -1181,7 +1191,7 @@ toggle_every_issue = \"e\"
         assert_eq!(press(&mut app, KeyCode::Char(key)), None);
     }
     assert_eq!(selected(&app), "ops-7-limits");
-    assert!(app.message(NOW).is_none());
+    assert!(said(&app, NOW).is_none());
 
     press(&mut app, KeyCode::Char('t'));
     assert_eq!(selected(&app), "spike");
@@ -1195,7 +1205,7 @@ toggle_every_issue = \"e\"
     assert_eq!(app.press(&quit, NOW), Some(Effect::Quit));
 
     // What the screen says about the keys follows.
-    let screen = draw_at(&mut app, 130, NOW + MINUTE).to_string();
+    let screen = draw_at(&mut app, 140, NOW + MINUTE).to_string();
     for text in ["l to start", " w  view", " p  PR", " ctrl-q  quit"] {
         assert!(screen.contains(text), "{text}:\n{screen}");
     }
@@ -1315,7 +1325,7 @@ fn each_account_in_use_has_a_view() {
         visit(KeyCode::BackTab),
         ["work", "lab", "home", "Worktrees"]
     );
-    assert_eq!(app.message(NOW), None);
+    assert_eq!(said(&app, NOW), None);
 }
 
 #[test]
@@ -1635,4 +1645,364 @@ fn the_config_changes_the_key_of_the_previous_view() {
     assert_eq!(view(&app), "Worktrees");
     press(&mut app, KeyCode::Char('b'));
     assert_eq!(view(&app), "work");
+}
+
+/// Moves to the row of this Issue.
+fn select_issue(app: &mut App, wanted: &str) {
+    for _ in 0..20 {
+        press(app, KeyCode::Up);
+    }
+    while selected_key(app) != wanted {
+        press(app, KeyCode::Down);
+    }
+}
+
+/// The Issue ENG-1, which three Projects share, in the start dialog.
+fn sharing_dialog() -> App {
+    let mut app = sharing([vec![], vec![], vec![]]);
+    select_issue(&mut app, "ENG-1");
+    let projects = ["one", "two", "three"].map(|name| format!("/code/{name}"));
+    let to_name = ToName {
+        key: "ENG-1".to_owned(),
+        title: "Gift cards".to_owned(),
+        projects: projects.to_vec(),
+    };
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Effect::Suggest(to_name))
+    );
+    app
+}
+
+/// The names for ENG-1, which still has a branch in the second Project.
+fn names() -> Named {
+    Named {
+        key: "ENG-1".to_owned(),
+        suggested: Suggested {
+            name: "eng-1-gift-cards".to_owned(),
+            linked: vec![None, Some("gifts".to_owned()), None],
+            failure: None,
+        },
+        starts: vec![true, true, false],
+    }
+}
+
+/// What confirming the dialog of ENG-1 asks for.
+fn order(project: &str, branch: &str) -> Effect {
+    let sharing = ["one", "two", "three"].map(|name| format!("/code/{name}"));
+    Effect::Open(Order {
+        opening: Opening::Issue {
+            project: format!("/code/{project}"),
+            key: "ENG-1".to_owned(),
+            branch: branch.to_owned(),
+            sharing: sharing.to_vec(),
+        },
+        hooks: Hooks::Approved,
+    })
+}
+
+fn open_worktree(project: &str, branch: &str) -> Effect {
+    Effect::Open(Order {
+        opening: Opening::Worktree {
+            project: format!("/code/{project}"),
+            branch: branch.to_owned(),
+            path: format!("/code/{project}.{branch}"),
+        },
+        hooks: Hooks::Approved,
+    })
+}
+
+#[test]
+fn enter_opens_the_worktree_of_a_row() {
+    let mut app = busy();
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(open_worktree("api", "ops-7-limits")));
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("⠋ Opening ops-7-limits"), "{screen}");
+
+    // One at a time, and quitting would leave it half done.
+    for key in [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Char('q')] {
+        let said = message(&mut app, key);
+        assert!(
+            said.starts_with("Still busy: Opening ops-7-limits"),
+            "{said}"
+        );
+    }
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(app.press(&ctrl_c, NOW), Some(Effect::Quit));
+    app.opened(Outcome::Over(vec![Said::fine("Opened ops-7-limits")]), NOW);
+    assert_eq!(said(&app, NOW), Some("Opened ops-7-limits"));
+    assert_eq!(press(&mut app, KeyCode::Char('q')), Some(Effect::Quit));
+}
+
+#[test]
+fn enter_on_a_shared_issue_goes_to_the_worktree_its_row_shows() {
+    let mut app = sharing([vec![], vec![refunds("two", false)], vec![]]);
+    select_issue(&mut app, "ENG-2");
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(open_worktree("two", "eng-2-refunds")));
+}
+
+#[test]
+fn an_issue_of_one_project_only_needs_a_branch() {
+    let mut app = busy_issues();
+    select_issue(&mut app, "ENG-41");
+    let effect = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effect, Some(Effect::Suggest(_))));
+    assert!(draw(&mut app).to_string().contains("looking up a name"));
+    press(&mut app, KeyCode::Enter);
+    let screen = draw(&mut app).to_string();
+    assert!(
+        screen.contains("The name for the branch isn't there yet"),
+        "{screen}"
+    );
+
+    app.name(Named {
+        key: "ENG-41".to_owned(),
+        suggested: Suggested {
+            name: "eng-41-gift-cards".to_owned(),
+            linked: vec![None],
+            failure: None,
+        },
+        starts: vec![true],
+    });
+    insta::assert_snapshot!(draw(&mut app));
+    let effect = press(&mut app, KeyCode::Enter);
+    let Some(Effect::Open(Order { opening, .. })) = effect else {
+        panic!("{effect:?}");
+    };
+    assert_eq!(
+        (opening.project(), opening.branch()),
+        ("/code/shop", "eng-41-gift-cards")
+    );
+}
+
+#[test]
+fn a_shared_issue_needs_a_project_before_it_can_be_confirmed() {
+    let mut app = sharing_dialog();
+    app.name(names());
+    insta::assert_snapshot!(draw(&mut app));
+    for _ in 0..2 {
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let screen = draw(&mut app).to_string();
+        assert!(screen.contains("Choose the Project first"), "{screen}");
+    }
+    press(&mut app, KeyCode::Down);
+    assert!(draw(&mut app).to_string().contains("eng-1-gift-cards"));
+    // A branch still linked to the Issue comes first.
+    press(&mut app, KeyCode::Char('j'));
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("branch   gifts"), "{screen}");
+    assert!(screen.contains("moves the Issue forward"), "{screen}");
+    press(&mut app, KeyCode::Down);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("start_on_open is off"), "{screen}");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(order("two", "gifts")));
+}
+
+#[test]
+fn the_users_own_branch_stays() {
+    let mut app = sharing_dialog();
+    press(&mut app, KeyCode::Tab);
+    // These are keys of the dashboard and of the dialog too.
+    type_text(&mut app, "qjk");
+    app.name(names());
+    for key in [
+        KeyCode::Backspace,
+        KeyCode::Home,
+        KeyCode::Delete,
+        KeyCode::End,
+    ] {
+        press(&mut app, key);
+    }
+    app.paste("-é\n");
+    for key in [
+        KeyCode::Left,
+        KeyCode::Char('x'),
+        KeyCode::Right,
+        KeyCode::Char('y'),
+    ] {
+        press(&mut app, key);
+    }
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(order("one", "j-xéy")));
+}
+
+#[test]
+fn a_branch_needs_a_name() {
+    let mut app = sharing_dialog();
+    app.name(names());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    app.press(
+        &KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        NOW,
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("The branch needs a name"), "{screen}");
+}
+
+#[test]
+fn what_is_refused_comes_back_and_esc_leaves_it() {
+    let mut app = sharing_dialog();
+    app.name(names());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(!draw(&mut app).to_string().contains("branch   "));
+    app.opened(Outcome::Refused("a..b isn't a branch name".to_owned()), NOW);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("a..b isn't a branch name"), "{screen}");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(order("one", "eng-1-gift-cards"))
+    );
+    app.opened(Outcome::Refused("no".to_owned()), NOW);
+    press(&mut app, KeyCode::Esc);
+    // The keys are the dashboard's again.
+    assert_eq!(press(&mut app, KeyCode::Char('q')), Some(Effect::Quit));
+}
+
+#[test]
+fn the_user_decides_about_hooks_nobody_approved() {
+    let mut app = busy();
+    let Some(Effect::Open(order)) = press(&mut app, KeyCode::Enter) else {
+        panic!("it opens the Worktree");
+    };
+    let hook = r#"{"type": "pre-start", "name": "deps", "template": "npm install"}"#;
+    let hook: Hook = serde_json::from_str(hook).unwrap();
+    let hooks = || Outcome::HooksNeeded {
+        order: order.clone(),
+        hooks: vec![hook.clone()],
+    };
+    app.opened(hooks(), NOW);
+    insta::assert_snapshot!(draw(&mut app));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(press(&mut app, KeyCode::Char('r')), Some(Effect::Refresh));
+
+    for (moves, answer) in [(0, Hooks::All), (1, Hooks::Skip)] {
+        app.opened(hooks(), NOW);
+        for _ in 0..moves {
+            press(&mut app, KeyCode::Down);
+        }
+        let expected = Order {
+            hooks: answer,
+            ..order.clone()
+        };
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Effect::Open(expected))
+        );
+    }
+}
+
+#[test]
+fn the_user_chooses_a_session() {
+    let destination = Destination {
+        project: "/code/shop".to_owned(),
+        branch: "eng-41-gift-cards".to_owned(),
+    };
+    let session = |id: &str, label: &str, used_by: &[&str]| SessionChoice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        used_by: used_by.iter().map(|name| (*name).to_owned()).collect(),
+    };
+    let needed = || Outcome::SessionNeeded {
+        said: vec![
+            Said::fine("Created Worktree eng-41-gift-cards"),
+            Said::problem("can't move ENG-41 forward: Linear can't be reached"),
+        ],
+        destination: destination.clone(),
+        project: "shop".to_owned(),
+        sessions: vec![
+            session("session:a", "work", &[]),
+            session("new", "New session", &[]),
+            session("session:b", "backend", &["api"]),
+        ],
+    };
+    let mut app = busy();
+    app.opened(needed(), NOW);
+    insta::assert_snapshot!(draw(&mut app));
+    press(&mut app, KeyCode::Down);
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        effect,
+        Some(Effect::HandOff(destination.clone(), "new".to_owned()))
+    );
+
+    app.opened(needed(), NOW);
+    let said = message(&mut app, KeyCode::Esc);
+    assert_eq!(said, "eng-41-gift-cards got no Tab, and its Worktree stays");
+}
+
+#[test]
+fn s_starts_the_issue_of_a_row() {
+    let to_start = |project: &str, key: &str, branch: Option<&str>| {
+        Some(Effect::Start(ToStart {
+            project: format!("/code/{project}"),
+            key: key.to_owned(),
+            branch: branch.map(str::to_owned),
+        }))
+    };
+    let mut app = busy();
+    let effect = press(&mut app, KeyCode::Char('s'));
+    assert_eq!(effect, to_start("api", "OPS-7", Some("ops-7-limits")));
+    let said = [
+        Said::fine("Moved OPS-7 to Doing"),
+        Said::problem("can't assign OPS-7 to you: no"),
+    ];
+    app.done(said.to_vec(), NOW);
+    let screen = draw(&mut app);
+    assert_eq!(cell_of(&screen, "▸ Moved OPS-7 to Doing").fg, Color::Cyan);
+    assert_eq!(cell_of(&screen, "▸ can't assign").fg, Color::Red);
+
+    press(&mut app, KeyCode::Down);
+    let said = message(&mut app, KeyCode::Char('s'));
+    assert_eq!(said, "This Worktree has no Issue");
+    press(&mut app, KeyCode::Down);
+    let said = message(&mut app, KeyCode::Char('s'));
+    assert!(said.starts_with("ENG-12 is only a guess"), "{said}");
+
+    // Its row is the Issue itself, so there is nothing to guess.
+    let mut app = busy_issues();
+    select_issue(&mut app, "ENG-12");
+    let effect = press(&mut app, KeyCode::Char('s'));
+    assert_eq!(effect, to_start("shop", "ENG-12", None));
+}
+
+#[test]
+fn a_newer_state_blocks_opening_but_not_the_rest() {
+    let updated = "moira was updated, restart it";
+    let mut app = busy();
+    app.snapshot.is_outdated = true;
+    app.snapshot.problems = (1..=5).map(|number| format!("problem {number}")).collect();
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains(updated), "{screen}");
+    assert_eq!(message(&mut app, KeyCode::Enter), updated);
+    assert!(app.work.is_none());
+    let effect = press(&mut app, KeyCode::Char('s'));
+    assert!(matches!(effect, Some(Effect::Start(_))));
+
+    // Also if it was updated while the dialog was open.
+    let mut app = sharing_dialog();
+    app.name(names());
+    press(&mut app, KeyCode::Down);
+    app.snapshot.is_outdated = true;
+    assert_eq!(message(&mut app, KeyCode::Enter), updated);
+}
+
+#[test]
+fn the_config_changes_the_keys_of_the_dialogs() {
+    let config = "[keys.new_worktree]\nconfirm = \"ctrl-s\"\ncancel = \"ctrl-g\"";
+    let mut app = make_busy(app_with(config));
+    press(&mut app, KeyCode::Tab);
+    select_issue(&mut app, "ENG-41");
+    press(&mut app, KeyCode::Enter);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("ctrl-s  create"), "{screen}");
+    type_text(&mut app, "gifts");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let confirm = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(matches!(app.press(&confirm, NOW), Some(Effect::Open(_))));
 }

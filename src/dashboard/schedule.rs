@@ -101,6 +101,8 @@ pub struct Schedule {
     old: Slot,
     pending: Slot,
     every_issue: Slot,
+    /// The Projects that got a Worktree since their PRs were last asked for.
+    affected: Vec<String>,
     /// Everybody's Issues are shown.
     shows_every_issue: bool,
     /// The user just asked for them, so they are fetched even without automatic refreshes.
@@ -123,6 +125,7 @@ impl Schedule {
             old: Slot::default(),
             pending: Slot::default(),
             every_issue: Slot::default(),
+            affected: Vec::new(),
             shows_every_issue: false,
             wants_every_issue: false,
             unsettled: HashMap::new(),
@@ -148,6 +151,12 @@ impl Schedule {
     /// Something changed in the cache.
     pub fn cache_changed(&mut self) {
         self.wanted = self.wanted.max(Some(Reading::Cached));
+    }
+
+    /// The user opened a Worktree, which is new in the Project at this path, if any.
+    pub fn opened(&mut self, new_in: Option<String>) {
+        self.wanted = Some(Reading::Live);
+        self.affected.extend(new_in);
     }
 
     /// Whether to fetch everybody's Issues from now on.
@@ -212,6 +221,14 @@ impl Schedule {
             return Some(refresh);
         }
         self.max_age()?;
+        // The branch of a new Worktree can have a PR already.
+        if !self.affected.is_empty() && !self.pending.is_running {
+            self.pending.start();
+            return Some(Refresh::Pending {
+                projects: std::mem::take(&mut self.affected),
+                max_age: 0,
+            });
+        }
         if pending.is_empty() || !self.is_focused || !self.pending.is_free(now) {
             return None;
         }
@@ -407,6 +424,25 @@ mod tests {
             let later = end + 2 * MINUTE;
             assert_eq!(schedule.next_refresh(&pushed, &[], later), pending);
         }
+    }
+
+    #[test]
+    fn a_new_worktree_shows_at_once_and_its_pr_is_looked_up() {
+        let mut schedule = schedule();
+        read(&mut schedule, NOW);
+        schedule.opened(Some("/code/shop".to_owned()));
+        assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Live));
+        let refresh = Refresh::Pending {
+            projects: vec!["/code/shop".to_owned()],
+            max_age: 0,
+        };
+        assert_eq!(schedule.next_refresh(&[], &[], NOW), Some(refresh));
+        assert_eq!(schedule.next_refresh(&[], &[], NOW), None);
+
+        // One that was there already changes nothing on the network.
+        schedule.opened(None);
+        assert_eq!(read(&mut schedule, NOW + 2), Some(Reading::Live));
+        assert_eq!(schedule.next_refresh(&[], &[], NOW + MINUTE), None);
     }
 
     #[test]

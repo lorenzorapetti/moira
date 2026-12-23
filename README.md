@@ -12,7 +12,7 @@ It is still being built. Today it shows Projects, their Worktrees with their PRs
 - Optional: [gh](https://cli.github.com), as a source of the token for GitHub
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
 - Optional: `xdg-open`, to open PRs and Issues in the browser from the dashboard
-- Remote Control turned on in the settings of Rex's app, so that `moira open` typed in a terminal can switch to the Tab. Without it the Tab is still made.
+- Remote Control turned on in the settings of Rex's app, so that the dashboard, and `moira open` typed in a terminal, can switch to the Tab. Without it the Tab is still made.
 
 ## Installation
 
@@ -152,6 +152,7 @@ It shows what was last fetched and never waits for the network. The text field s
 
 - **From the picker.**
 - **From a key or the palette** (`moira_open`, "Open Worktree"): pick a branch of the focused pane's Project, or type a name for a new one.
+- **From the [dashboard](#dashboard):** `⏎` on a Worktree or an Issue.
 - **From a Rex terminal:** `moira open <key or branch>`. With `--no-tab` it only makes the Worktree.
 
 All go to the Worktree's Tab if it has one, and make one otherwise. If it has several, they go to the one used last, which `moira daemon` remembers while it runs. If moira doesn't know that one, or it is closed, they go to the oldest.
@@ -169,7 +170,7 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. Next to it, each Tracker account that a Project uses has a view of its own with your Issues there, also those without a Worktree. For now it only shows them: to open a Worktree or start an Issue, use the [picker](#the-picker) or `moira open`.
+`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. Next to it, each Tracker account that a Project uses has a view of its own with your Issues there, also those without a Worktree. From there you open a Worktree in its Tab, or start work on an Issue.
 
 To use it for the first time:
 
@@ -177,10 +178,13 @@ To use it for the first time:
 2. For the views with Issues, set the `account` and `scope` of those Projects, as under [Issues](#issues). Each account gets a view with the name it has in the config, such as `github` for `[tracker.github]`.
 3. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
 4. Press `tab` for your Issues in the first account, by their state in the Tracker, and again for the next account. `shift-tab` goes back, `g` groups them by Project instead, and `v` shows more about the selected row.
+5. Press `⏎` on an Issue to make its Worktree, or on one that has a Worktree to go to its Tab. The Tab needs the [Rex plugin](#rex-plugin), and Remote Control has to be on for Rex's app to switch to it, as under [Requirements](#requirements).
 
 | Key | What it does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
+| `⏎` | Go to the Tab of the Worktree, or make one. On an Issue without a Worktree, ask for its branch and make it |
+| `s` | [Start](#start) the Issue, without making a Worktree |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
 | `tab` / `shift-tab` | Go to the next / the previous view: the Worktrees, then the accounts by name, and around. `view_order` changes the order |
 | `v` | Switch between the table and the detail layout |
@@ -190,7 +194,17 @@ To use it for the first time:
 | `C` | In the views with Issues: show only those in the current cycle, or all again |
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `r` | Fetch everything now, with tokens read again |
-| `q` | Quit |
+| `q` | Quit, unless it is still opening or starting something. `ctrl-c` always quits |
+
+**Starting work on an Issue:** `⏎` suggests a branch, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. `⏎` again makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, choose one first with `↑` `↓`; `tab` goes to the branch and back. If one of them got a Worktree for the Issue in the meantime, moira makes no second one.
+
+- If the Project has worktrunk hooks nobody approved, it asks whether to run or skip them this time.
+- If it can't tell which [session](#sessions) the Tab belongs in, it asks. `esc` leaves the Worktree without a Tab.
+- If Rex isn't running, it still makes the Worktree, and says that there is no Tab.
+
+`s` on a Worktree only works with a stored [link](#issue-links), not with a guess.
+
+**`moira was updated, restart it`** means that a newer moira wrote its state. The dashboard goes on with what it last read, but opens nothing until you quit it and start it again.
 
 The view of an account is there even when it has no Issues. A red `⚠` by its name means that the last refresh of it failed, and a line at the bottom says why. In a narrow terminal, `…` stands for the views that have no room.
 
@@ -216,7 +230,7 @@ current_cycle = true
 
 Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
 
-The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins:
+The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins. `[keys.new_worktree]` does the same for all its dialogs, with `confirm`, `cancel` and `next_field`:
 
 ```toml
 [dashboard]
@@ -227,7 +241,7 @@ refresh = "ctrl-r"
 open_pr = "p"
 ```
 
-The other names are `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
+The other names are `open`, `start`, `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
 
 A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 
@@ -361,7 +375,8 @@ What was fetched, and which Tabs were used last, is in `~/.cache/moira`, which i
 To Start an Issue is to move it to In progress and to add you to its assignees. Linear has room for only one, so there an Issue of somebody else stays theirs. This happens:
 
 - when `moira open MOIRA-12`, or the same from Rex, makes the Issue's Worktree. Opening one that is there already changes nothing in the Tracker, and neither does opening a branch by its own name, even one named `moira-12`.
-- on **`moira start MOIRA-12`**, which makes no Worktree.
+- when you make the Issue's Worktree in the [dashboard](#dashboard).
+- on **`moira start MOIRA-12`**, or `s` in the dashboard, which make no Worktree.
 
 An Issue that is already further stays where it is, and one that is done or cancelled isn't changed at all. If the Tracker can't be reached or refuses, the Worktree stays and moira only warns: try again with `moira start`.
 
@@ -369,7 +384,7 @@ Both settings go in the `[tracker]` table, or in a `[project]` table, which wins
 
 ```toml
 start_state = "In Progress" # has to be of the kind started; the default is the first such state
-start_on_open = false       # only `moira start` Starts an Issue
+start_on_open = false       # only `moira start` and `s` Start an Issue
 ```
 
 `moira open --no-start` leaves the Issue alone once.

@@ -1,0 +1,20 @@
+---
+source: src/dashboard/tests.rs
+expression: draw(&mut app)
+---
+"╭  Worktrees 5   lab 4  ────────────────────────────────────────────────────────────────────────────────────── ⚠ fetched 12m ago ╮"
+"│ / search projects, branches, issue keys and titles                                                                             │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+"╭──────────────────────────╭ Run this Project's hooks? ───────────────────────────────────────────────╮──────────────────────────╮"
+"│ worktree                g│ Nobody approved these hooks of the Project yet:                          │             tabs  fetched│"
+"│ ▾ api  ~/api · 2 worktree│                                                                          │                          │"
+"│▌ops-7-limits            ↑│ pre-start deps: npm install                                              │imits        –     3m     │"
+"│ spike                   c│                                                                          │             –     30s    │"
+"│ ▾ shop  ~/shop · 3 worktr│ ▌ Run them this time                                                     │                          │"
+"│ eng-12-login            ↑│   Skip every hook                                                        │x the login  ▣ 2   ⚠ 12m  │"
+"│ eng-30-cart             ✗│                                                                          │the cart     –     ⚠ 12m  │"
+"│ eng-4-prices            c│  ⏎  choose   esc  cancel                                                 │ces          –     ⚠ 12m  │"
+"│                          ╰──────────────────────────────────────────────────────────────────────────╯                          │"
+"│                                                                                                                                │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+" ⏎  open   s  start   /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                      "

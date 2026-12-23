@@ -1,10 +1,13 @@
 //! The dashboard: every Worktree of all Projects in the terminal, kept up to date.
 
+mod actions;
 mod app;
 mod desk;
+mod dialog;
 mod draw;
 #[cfg(test)]
 mod fixtures;
+mod input;
 mod schedule;
 mod screen;
 mod search;
@@ -27,6 +30,7 @@ use signal_hook::low_level::emulate_default_handler;
 use crate::browser;
 use crate::clock;
 use crate::config::{Config, Layout};
+use crate::dashboard::actions::{Named, Outcome, Said};
 use crate::dashboard::app::{App, Effect, Snapshot};
 use crate::dashboard::desk::{Desk, RexReport};
 use crate::dashboard::schedule::{Reading, Refresh, Schedule};
@@ -52,6 +56,10 @@ enum Message {
     Rex(RexReport),
     /// The browser couldn't be opened, for this reason.
     NoBrowser(String),
+    /// With the path of the Project the Worktree is new in, if it is.
+    Opened(Outcome, Option<String>),
+    Started(Vec<Said>),
+    Named(Named),
 }
 
 /// Why the dashboard ends.
@@ -118,7 +126,7 @@ impl Dashboard {
                 self.read(reading);
             }
             screen.draw(|frame| draw::draw(frame, &mut self.app, now))?;
-            let timeout = if self.app.fetching() > 0 {
+            let timeout = if self.app.is_animated() {
                 Duration::from_millis(draw::SPINNER_STEP)
             } else {
                 TICK
@@ -188,6 +196,16 @@ impl Dashboard {
                 self.app.lacks_daemon = report.lacks_daemon;
             }
             Message::NoBrowser(reason) => self.app.say(reason, clock::now()),
+            Message::Opened(outcome, new_in) => {
+                self.schedule.opened(new_in);
+                self.app.opened(outcome, clock::now());
+            }
+            Message::Started(said) => {
+                // What the Tracker answered is in the cache now.
+                self.schedule.cache_changed();
+                self.app.done(said, clock::now());
+            }
+            Message::Named(named) => self.app.name(named),
         }
         Ok(None)
     }
@@ -200,23 +218,42 @@ impl Dashboard {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 // Whatever the terminal says, the user is here.
                 self.schedule.set_focused(true);
-                match self.app.press(&key, clock::now()) {
-                    Some(Effect::Quit) => return Some(End::Quit),
-                    Some(Effect::Refresh) => {
-                        if let Some(refresh) = self.schedule.refresh_now() {
-                            self.refresh(refresh);
-                        }
-                    }
-                    Some(Effect::ShowEveryIssue(shows)) => self.schedule.show_every_issue(shows),
-                    Some(Effect::Browse(url)) => self.work(move |_, sender| {
-                        if let Err(reason) = browser::open(&url) {
-                            let _ = sender.send(Message::NoBrowser(reason));
-                        }
-                    }),
-                    None => {}
-                }
+                let effect = self.app.press(&key, clock::now())?;
+                return self.perform(effect);
             }
             Event::Key(_) | Event::Mouse(_) | Event::Resize(..) => {}
+        }
+        None
+    }
+
+    fn perform(&mut self, effect: Effect) -> Option<End> {
+        match effect {
+            Effect::Quit => return Some(End::Quit),
+            Effect::Refresh => {
+                if let Some(refresh) = self.schedule.refresh_now() {
+                    self.refresh(refresh);
+                }
+            }
+            Effect::ShowEveryIssue(shows) => self.schedule.show_every_issue(shows),
+            Effect::Browse(url) => self.work(move |_, sender| {
+                if let Err(reason) = browser::open(&url) {
+                    let _ = sender.send(Message::NoBrowser(reason));
+                }
+            }),
+            Effect::Open(order) => self.work(move |desk, sender| {
+                let (outcome, new_in) = desk.open(order);
+                let _ = sender.send(Message::Opened(outcome, new_in));
+            }),
+            Effect::HandOff(destination, session) => self.work(move |_, sender| {
+                let said = actions::hand_off(&destination, Some(&session));
+                let _ = sender.send(Message::Opened(Outcome::Over(said), None));
+            }),
+            Effect::Start(to_start) => self.work(move |desk, sender| {
+                let _ = sender.send(Message::Started(desk.start(&to_start)));
+            }),
+            Effect::Suggest(to_name) => self.work(move |desk, sender| {
+                let _ = sender.send(Message::Named(desk.suggest(&to_name)));
+            }),
         }
         None
     }

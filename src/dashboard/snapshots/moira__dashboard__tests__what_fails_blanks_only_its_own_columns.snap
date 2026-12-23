@@ -17,4 +17,4 @@ expression: draw(&mut app)
 " ⚠ Tabs unknown: Rex isn't running                                                                                                "
 " ⚠ api: wt list took too long                                                                                                     "
 " ⚠ lab (Orbit): Linear rejected the token                                                                                         "
-" /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                                           "
+" ⏎  open   s  start   /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                      "

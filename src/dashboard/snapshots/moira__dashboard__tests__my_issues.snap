@@ -17,4 +17,4 @@ expression: draw(&mut busy_issues())
 "│ OPS-7 Rate limits                        api         ops-7-limits                    #8 approved         ✓ 7      –     3m     │"
 "│                                                                                                                                │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" /  search   g  group   v  layout   tab  view   a  everybody's   f  filter   o  PR   O  issue   r  refresh   q  quit              "
+" ⏎  open   s  start   /  search   g  group   v  layout   tab  view   a  everybody's   f  filter   o  PR   O  issue   r  refresh   "
