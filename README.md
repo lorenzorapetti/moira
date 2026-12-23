@@ -183,6 +183,8 @@ To use it for the first time:
 | Key | What it does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
+| `]` `[` | Go to the first row of the next or the previous group |
+| `home` `end` | Go to the first or the last row |
 | `⏎` | Go to the Tab of the Worktree, or make one. On an Issue without a Worktree, ask for its branch and make it |
 | `s` | [Start](#start) the Issue, without making a Worktree |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
@@ -241,7 +243,7 @@ refresh = "ctrl-r"
 open_pr = "p"
 ```
 
-The other names are `open`, `start`, `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
+The other names are `open`, `start`, `open_issue`, `search`, `next_group`, `previous_group`, `first`, `last`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
 
 A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 

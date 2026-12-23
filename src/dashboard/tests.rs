@@ -589,6 +589,26 @@ fn the_selection_moves_and_stays_inside() {
 }
 
 #[test]
+fn the_selection_jumps_to_groups_and_to_the_ends() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Down);
+    assert_eq!(selected(&app), "spike");
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(selected(&app), "spike");
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(selected(&app), "eng-12-login");
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(selected(&app), "eng-12-login");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(selected(&app), "ops-7-limits");
+    press(&mut app, KeyCode::End);
+    assert_eq!(selected(&app), "eng-4-prices");
+    press(&mut app, KeyCode::Home);
+    assert_eq!(selected(&app), "ops-7-limits");
+}
+
+#[test]
 fn grouping_keeps_the_selection_on_its_row() {
     let mut app = busy();
     press(&mut app, KeyCode::Down);

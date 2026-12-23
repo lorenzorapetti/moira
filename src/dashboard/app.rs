@@ -431,6 +431,10 @@ impl App {
             Some(Action::Refresh) => return Some(Effect::Refresh),
             Some(Action::Up) => self.move_up(),
             Some(Action::Down) => self.move_down(),
+            Some(Action::NextGroup) => self.move_to_group(Neighbour::Next),
+            Some(Action::PreviousGroup) => self.move_to_group(Neighbour::Previous),
+            Some(Action::First) => self.select(0),
+            Some(Action::Last) => self.select(usize::MAX),
             Some(Action::Search) => self.is_searching = true,
             Some(Action::SwitchGrouping) => {
                 *self.grouping_mut() = match self.grouping() {
@@ -689,6 +693,29 @@ impl App {
 
     fn move_down(&mut self) {
         self.select(self.cursor().place + 1);
+    }
+
+    /// Selects the first row of the group before or after the selected one, if there is one.
+    fn move_to_group(&mut self, neighbour: Neighbour) {
+        let place = self.cursor().place;
+        let mut firsts = Vec::new();
+        let mut rows = 0;
+        for group in self.groups() {
+            if !group.rows.is_empty() {
+                firsts.push(rows);
+            }
+            rows += group.rows.len();
+        }
+        let first = match neighbour {
+            Neighbour::Next => firsts.into_iter().find(|first| *first > place),
+            Neighbour::Previous => {
+                let mut before = firsts.into_iter().rev().filter(|first| *first <= place);
+                before.nth(1)
+            }
+        };
+        if let Some(first) = first {
+            self.select(first);
+        }
     }
 
     /// Selects the row at this place, or else the last one.
