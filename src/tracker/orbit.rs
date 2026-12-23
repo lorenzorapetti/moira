@@ -1,6 +1,6 @@
 //! Orbit, through its public REST API.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::de::DeserializeOwned;
@@ -15,6 +15,10 @@ use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
 use crate::tracker::{Extra, Issue, Position, Priority, State, Tracker};
+
+/// How long a list of names is left alone after it was asked for, even if it lacks
+/// an ID or couldn't be read.
+const NAMES_REST: Time = 10 * 60 * 1000;
 
 pub struct Orbit {
     client: Client,
@@ -39,10 +43,11 @@ struct Facts {
     /// The names of labels and of members by their IDs, by the path of their list.
     #[serde(default)]
     names: BTreeMap<String, Dated<BTreeMap<String, String>>>,
-    /// The paths of the lists of names read in this run, so that an ID nobody knows
-    /// isn't asked for again and again.
-    #[serde(skip)]
-    names_read: BTreeSet<String>,
+    /// When the lists of names were asked for last, by their path, whatever came of
+    /// it. An ID nobody knows, or a list this token can't read, isn't a reason to ask
+    /// at every refresh.
+    #[serde(default)]
+    names_asked_at: BTreeMap<String, Time>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -303,8 +308,9 @@ impl Orbit {
 
     /// The names of what has these IDs in the list at this path, in their order. What
     /// Orbit doesn't name is left out. It reads the list for an ID it doesn't know yet,
-    /// once in a run. The names are only for show, so a list that can't be read, by this
-    /// token or right now, leaves the names it had and is no error.
+    /// unless it asked a short while ago. The names are only for show, so a list that
+    /// can't be read, by this token or right now, leaves the names it had and is no
+    /// error.
     fn names<T: Named + DeserializeOwned>(&self, path: &str, ids: &[String]) -> Vec<String> {
         if ids.is_empty() {
             return Vec::new();
@@ -312,7 +318,12 @@ impl Orbit {
         let mut facts = self.lock_facts();
         let known = facts.names.get(path).and_then(Dated::fresh);
         let knows_all = known.is_some_and(|known| ids.iter().all(|id| known.contains_key(id)));
-        if !knows_all && facts.names_read.insert(path.to_owned()) {
+        let now = clock::now();
+        let asked_at = facts.names_asked_at.get(path);
+        // A time in the future comes from a clock that was wrong.
+        let age = asked_at.map(|at| now.checked_sub(*at).unwrap_or(Time::MAX));
+        if !knows_all && age.is_none_or(|age| age >= NAMES_REST) {
+            facts.names_asked_at.insert(path.to_owned(), now);
             let listed: Result<Vec<T>, Error> = self.pages(path, &[("limit", "100")], "names");
             if let Ok(listed) = listed {
                 let names = listed.into_iter().map(Named::into_id_and_name).collect();

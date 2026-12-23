@@ -430,6 +430,22 @@ fn a_token_that_cannot_read_labels_or_members_still_gets_the_issues() {
 }
 
 #[test]
+fn labels_and_members_that_cannot_be_read_are_not_asked_for_at_every_refresh() {
+    let orbit = Orbit::start();
+    orbit.fails(&Orbit::labels(), 404, "not_found");
+    orbit.fails(&Orbit::members(), 403, "insufficient_scope");
+    let sandbox = sandbox(&orbit);
+    assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
+    orbit.server.take_paths();
+
+    assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
+
+    let paths = orbit.server.take_paths();
+    assert!(!paths.contains(&Orbit::labels()), "{paths:?}");
+    assert!(!paths.contains(&Orbit::members()), "{paths:?}");
+}
+
+#[test]
 fn states_and_my_user_id_are_not_read_again() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);

@@ -241,7 +241,7 @@ What an Issue lacks stays empty, and so does what its Tracker doesn't have:
 
 - **GitHub** has no priority for an Issue. The assignees are their logins, the first with `+1` for one more. moira asks for the first ten labels and assignees of an Issue, so it never shows more than `+9`.
 - **Linear** has one assignee. moira asks for the first five labels of an Issue, so it never shows more than `+4`.
-- **Orbit** needs a token that may read the labels of the project and the members of the workspace. Without that, or while Orbit can't be asked for them, the labels and the assignees stay empty or as they were.
+- **Orbit** needs a token that may read the labels of the project and the members of the workspace. Without that, or while Orbit can't be asked for them, the labels and the assignees stay empty or as they were. moira asks for these lists at most every ten minutes, so the name of a new label can take that long to show.
 
 A terminal with fewer than 112 columns has no room for `labels`. The Worktrees, the detail layout, the picker and `moira list` show none of this. Issues that were fetched before moira knew these facts get them with the next refresh.
 

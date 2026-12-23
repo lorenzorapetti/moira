@@ -404,8 +404,9 @@ fn ago(age: Time) -> String {
     match days {
         0..14 => format!("{} ago", describe_age(age)),
         14..70 => format!("{}w ago", days / 7),
-        70..365 => format!("{}mo ago", days / 30),
-        _ => format!("{}y ago", days / 365),
+        // Twelve months of thirty days are short of a year.
+        70..360 => format!("{}mo ago", days / 30),
+        _ => format!("{}y ago", (days / 365).max(1)),
     }
 }
 

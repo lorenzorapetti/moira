@@ -485,7 +485,6 @@ impl LinearIssue {
             assignees: self.assignee.into_iter().map(|user| user.name).collect(),
         };
         Issue {
-            extra,
             key: self.identifier,
             title: self.title,
             url: self.url,
@@ -493,6 +492,7 @@ impl LinearIssue {
             native_kind: state.kind,
             position: Some(state.position),
             is_in_current_cycle: current.map(|current| self.cycle == Some(current)),
+            extra,
         }
     }
 }
