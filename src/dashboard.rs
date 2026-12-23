@@ -8,6 +8,7 @@ mod fixtures;
 mod schedule;
 mod screen;
 mod search;
+mod shown;
 #[cfg(test)]
 mod tests;
 

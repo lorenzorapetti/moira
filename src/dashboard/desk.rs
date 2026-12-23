@@ -13,7 +13,7 @@ use crate::error::{Error, Kind};
 use crate::list::{self, Known, Listings, Row};
 use crate::project;
 use crate::reconcile;
-use crate::refresh::{self, Due, Job, Progress, Sources, Trigger};
+use crate::refresh::{self, Due, Job, Progress, Target, Trigger};
 use crate::rex;
 use crate::state::{State, Store};
 use crate::wt::Wt;
@@ -172,32 +172,32 @@ impl Desk {
         let mut only = |chosen: &[String]| {
             projects.retain(|path| chosen.iter().any(|chosen| chosen == path));
         };
-        let (trigger, sources) = match refresh {
+        let (trigger, targets) = match refresh {
             Refresh::Typed { every_issue } => {
-                let sources = if *every_issue {
+                let targets = if *every_issue {
                     // One after the other, because both ask the Trackers.
-                    &[Sources::All, Sources::EveryIssue][..]
+                    &[Target::Usual, Target::EveryIssue][..]
                 } else {
-                    &[Sources::All]
+                    &[Target::Usual]
                 };
-                (Trigger::Typed { at: clock::now() }, sources)
+                (Trigger::Typed { at: clock::now() }, targets)
             }
-            Refresh::Old { max_age } => (old(*max_age), &[Sources::All][..]),
+            Refresh::Old { max_age } => (old(*max_age), &[Target::Usual][..]),
             Refresh::Pending { projects, max_age } => {
                 only(projects);
-                (old(*max_age), &[Sources::Forges][..])
+                (old(*max_age), &[Target::Prs][..])
             }
             Refresh::EveryIssue { projects, max_age } => {
                 only(projects);
-                (old(*max_age), &[Sources::EveryIssue][..])
+                (old(*max_age), &[Target::EveryIssue][..])
             }
         };
         let mut failures: Vec<String> = Vec::new();
-        for sources in sources {
+        for target in targets {
             let refreshed = refresh::run(&Job {
                 config,
                 projects: &projects,
-                sources: *sources,
+                target: *target,
                 trigger,
                 read_state: &|| Ok(self.read_state(config).0),
                 on_progress,

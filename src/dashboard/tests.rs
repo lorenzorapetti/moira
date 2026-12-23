@@ -11,12 +11,13 @@ use ratatui::style::{Color, Modifier};
 use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
-use crate::dashboard::app::{App, Effect, Item, OpenTabs, Shown, Snapshot};
+use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
 use crate::dashboard::draw;
 use crate::dashboard::fixtures::{self, issue, last, project, worktree};
+use crate::dashboard::shown::{Item, Shown};
 use crate::error::{Error, Kind};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
-use crate::list::{MyIssue, PrLookup, Row, Worktree};
+use crate::list::{ListedIssue, PrLookup, Row, Worktree};
 use crate::wt::Unmanaged;
 
 const SECOND: Time = 1000;
@@ -65,7 +66,7 @@ fn api() -> Row {
     };
     let mut row = project("api", vec![limits, worktree("api", "spike")]);
     row.tracker = Some(last(NOW - 3 * MINUTE));
-    row.every = Some(LastRefresh::default());
+    row.every_refresh = Some(LastRefresh::default());
     row.forge = Some(last(NOW - 30 * SECOND));
     row.issues = vec![
         listed("OPS-9", "Rotate the keys", "Todo", StateKind::Open),
@@ -74,7 +75,7 @@ fn api() -> Row {
     row
 }
 
-fn listed(key: &str, title: &str, state: &str, kind: StateKind) -> MyIssue {
+fn listed(key: &str, title: &str, state: &str, kind: StateKind) -> ListedIssue {
     fixtures::listed(key, title, state, kind, NOW - 3 * MINUTE)
 }
 
@@ -131,7 +132,7 @@ fn shop() -> Row {
         listed("ENG-30", "Empty the cart", "Todo", StateKind::Open),
         listed("ENG-44", "Refunds", "Todo", StateKind::Open),
     ];
-    row.every = Some(last(NOW - 4 * MINUTE));
+    row.every_refresh = Some(last(NOW - 4 * MINUTE));
     row
 }
 
@@ -686,6 +687,72 @@ fn a_mismatch_shows_only_for_a_stored_link() {
 }
 
 #[test]
+fn a_long_mismatch_goes_on_in_the_next_line() {
+    let mut done = worktree("shop", "eng-30-cart");
+    done.issue = Some(issue("ENG-30", "Empty the cart", "Done", StateKind::Done));
+    done.git.has_unmerged_commits = true;
+    let mut app = detail(project("shop", vec![done]));
+    let screen = draw_in(&mut app, (90, 24), NOW).to_string();
+    let words: Vec<&str> = screen.split(['"', '\n', ' ', '│']).collect();
+    let words: Vec<&str> = words.into_iter().filter(|word| !word.is_empty()).collect();
+    let text = words.join(" ");
+    assert!(
+        text.contains("outside the default branch and no PR"),
+        "{screen}"
+    );
+}
+
+/// The Issues view with ENG-12 selected, which has these Worktrees.
+fn issue_with(worktrees: Vec<Worktree>) -> App {
+    let mut row = project("shop", worktrees);
+    let (title, state) = ("Fix the login", "Started");
+    row.issues = vec![listed("ENG-12", title, state, StateKind::Started)];
+    let mut app = detail(row);
+    press(&mut app, KeyCode::Tab);
+    app
+}
+
+#[test]
+fn an_issue_is_about_its_worktree_with_a_pr() {
+    let worktree = |branch: &str| Worktree {
+        issue: Some(issue(
+            "ENG-12",
+            "Fix the login",
+            "Started",
+            StateKind::Started,
+        )),
+        ..worktree("shop", branch)
+    };
+    let merged = |branch: &str| Worktree {
+        pr: Some(PullRequest {
+            state: PrState::Merged,
+            ..fixtures::pr()
+        }),
+        ..worktree(branch)
+    };
+    let mut app = issue_with(vec![worktree("one"), merged("two"), merged("three")]);
+    let screen = draw_detail(&mut app).to_string();
+    assert!(screen.contains("⎇ two"), "{screen}");
+    assert!(screen.contains("⚠ The PR was merged"), "{screen}");
+    assert!(screen.contains("⚠ three: The PR was merged"), "{screen}");
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('o')),
+        Some(Effect::Browse(_))
+    ));
+
+    // That one can have a PR, so nobody knows that there is none.
+    let failed = Worktree {
+        pr_lookup: PrLookup::Failed {
+            error: Error::new(Kind::Unavailable, "GitHub can't be reached"),
+        },
+        ..worktree("two")
+    };
+    let mut app = issue_with(vec![worktree("one"), failed]);
+    let said = message(&mut app, KeyCode::Char('o'));
+    assert_eq!(said, "The Forge couldn't be read: GitHub can't be reached");
+}
+
+#[test]
 fn the_issues_are_mine_or_everybodys() {
     let mut app = busy_issues();
     let mine = ["OPS-9", "OPS-7", "ENG-12", "ENG-41"];
@@ -908,7 +975,11 @@ toggle_every_issue = \"e\"
 fn a_failure_of_everybodys_issues_is_said_once() {
     let mut app = busy_issues();
     let error = || Error::new(Kind::Unavailable, "Linear can't be reached");
-    app.snapshot.projects[1].every.as_mut().unwrap().error = Some(error());
+    app.snapshot.projects[1]
+        .every_refresh
+        .as_mut()
+        .unwrap()
+        .error = Some(error());
     assert_eq!(app.notes(), [""; 0]);
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(
@@ -916,6 +987,7 @@ fn a_failure_of_everybodys_issues_is_said_once() {
         ["every Issue of shop: Linear can't be reached"]
     );
     // My Issues failed for the same reason.
+    app.snapshot.projects[1].tracker.as_mut().unwrap().error = Some(error());
     let mut source = fixtures::source(false);
     source.error = Some(error());
     app.snapshot.sources = vec![source];

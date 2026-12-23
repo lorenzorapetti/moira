@@ -211,6 +211,18 @@ impl LastRefresh {
     pub fn has_missed(&self, fetched: Option<Time>) -> bool {
         self.error.is_some() && fetched.is_none_or(|at| self.tried.is_none_or(|tried| at < tried))
     }
+
+    /// Notes what came of a refresh that began at this time.
+    fn note(&mut self, began: Time, result: &Result<Found, Error>) {
+        self.tried = Some(began);
+        self.error = match result {
+            Ok(found) => {
+                self.at = Some(began);
+                found.failure()
+            }
+            Err(error) => Some(error.clone()),
+        };
+    }
 }
 
 /// What was fetched for one Project.
@@ -225,12 +237,12 @@ pub struct Fetched {
     others: Vec<String>,
     /// Everybody's Issues, which are only fetched while the dashboard shows them.
     #[serde(default)]
-    pub every: Every,
+    pub every_issue: EveryIssue,
 }
 
 /// Everybody's Issues of one Project that aren't done or cancelled.
 #[derive(Default, Deserialize, Serialize)]
-pub struct Every {
+pub struct EveryIssue {
     #[serde(flatten)]
     pub last: LastRefresh,
     /// Their keys, in the Tracker's order.
@@ -355,20 +367,10 @@ impl TrackerSource {
         if project.last.at.is_some_and(is_newer) {
             return;
         }
-        project.last.tried = Some(began);
-        let found = match result {
-            Ok(found) => found,
-            Err(error) => {
-                project.last.error = Some(error);
-                return;
-            }
+        project.last.note(began, &result);
+        let Ok(Found { issues, others }) = result else {
+            return;
         };
-        project.last = LastRefresh {
-            at: Some(began),
-            tried: Some(began),
-            error: found.failure(),
-        };
-        let Found { issues, others } = found;
         project.mine = issues.iter().map(|issue| issue.key.clone()).collect();
         project.others = others.iter().map(|(key, _)| key.clone()).collect();
         let issues = issues.into_iter();
@@ -387,20 +389,14 @@ impl TrackerSource {
             began,
             result,
         } = refresh;
-        let every = &mut self.project_mut(path, scope).every;
+        let every = &mut self.project_mut(path, scope).every_issue;
         if every.last.at.is_some_and(|at| is_newer(at, began, now)) {
             return;
         }
-        every.last.tried = Some(began);
-        let issues = match result {
-            Ok(found) => found.issues,
-            Err(error) => {
-                every.last.error = Some(error);
-                return;
-            }
+        every.last.note(began, &result);
+        let Ok(Found { issues, .. }) = result else {
+            return;
         };
-        every.last.at = Some(began);
-        every.last.error = None;
         every.keys = issues.iter().map(|issue| issue.key.clone()).collect();
         for issue in issues {
             self.put(issue_id(scope, &issue.key), began, Ok(issue), now);
@@ -427,7 +423,7 @@ impl TrackerSource {
         let used: BTreeSet<String> = projects
             .flat_map(|project| {
                 let keys = project.mine.iter().chain(&project.others);
-                let keys = keys.chain(&project.every.keys);
+                let keys = keys.chain(&project.every_issue.keys);
                 keys.map(|key| issue_id(&project.scope, key))
             })
             .collect();
@@ -761,15 +757,15 @@ mod tests {
         assert_eq!(state(&source, "A-2"), Some(""));
         let project = source.project(PROJECT, &[]).unwrap();
         assert_eq!(project.mine, ["A-1"]);
-        assert_eq!(project.every.keys, ["A-1", "A-2"]);
+        assert_eq!(project.every_issue.keys, ["A-1", "A-2"]);
         assert_eq!(project.last.at, Some(200));
-        assert_eq!(project.every.last.at, Some(100));
+        assert_eq!(project.every_issue.last.at, Some(100));
 
         // A failure keeps them, and an answer without one drops it.
         let error = Error::new(Kind::Unavailable, "down");
         source.add_every(refresh(PROJECT, 300, Err(error)), 300);
         let last = |source: &TrackerSource| {
-            let last = &source.project(PROJECT, &[]).unwrap().every.last;
+            let last = &source.project(PROJECT, &[]).unwrap().every_issue.last;
             (last.at, last.tried, last.error.is_some())
         };
         assert_eq!(last(&source), (Some(100), Some(300), true));

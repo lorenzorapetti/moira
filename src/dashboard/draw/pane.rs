@@ -8,22 +8,25 @@ use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 
 use crate::cache::LastRefresh;
 use crate::clock::Time;
-use crate::dashboard::app::{App, Item, Shown, why_no_pr};
+use crate::dashboard::app::App;
 use crate::dashboard::draw::{
-    age_line, block, checks_line, failure_mark, git_line, kind_color, one_line, pr_state, shorten,
-    spinner, start_hint, tabs_line,
+    age_line, block, checks_line, checks_sign, current_checks, failure_mark, git_line, kind_color,
+    one_line, pr_state, shorten, spinner, start_hint, tabs_line,
 };
-use crate::forge::{ChecksState, Counts, Mergeability, PrState, PullRequest, Reviews};
-use crate::list::{Details, Row, Worktree};
+use crate::dashboard::shown::{Item, Shown, why_no_pr, worktrees_of};
+use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
+use crate::list::Row;
 
 const BAND: Color = Color::Rgb(30, 33, 46);
+/// How far its text is from each side.
+const BAND_PADDING: u16 = 2;
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
     let Some(shown) = app.selected() else {
         frame.render_widget(block(), area);
         return;
     };
-    let head = head(app, &shown);
+    let head = head(app, &shown, area.width.saturating_sub(2 * BAND_PADDING));
     let height = u16::try_from(head.len()).expect("it has few lines");
     let [band, top, bottom] = Layout::vertical([
         Constraint::Length(height),
@@ -33,7 +36,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
     .areas(area);
     let style = Block::new()
         .style(Style::new().bg(BAND))
-        .padding(Padding::horizontal(2));
+        .padding(Padding::horizontal(BAND_PADDING));
     frame.render_widget(Paragraph::new(head).block(style), band);
 
     let halves = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]);
@@ -53,8 +56,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
     }
 }
 
-/// What the row is, its badges, and what disagrees.
-fn head(app: &App, shown: &Shown) -> Vec<Line<'static>> {
+/// What the row is, its badges, and what disagrees, in lines of at most this width.
+fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
     let project = shown.project;
     let worktree = shown.worktree();
     let title = match (&shown.item, worktree) {
@@ -71,23 +74,18 @@ fn head(app: &App, shown: &Shown) -> Vec<Line<'static>> {
     let place = format!("{} · {}", project.name, shorten(place, app));
 
     let mut badges = Vec::new();
-    if let Some(details) = details(shown) {
+    if let Some(details) = shown.item.details() {
         badges.push(badge(details.state.clone(), kind_color(details.kind)));
     }
     if let Some(pr) = worktree.and_then(|worktree| worktree.pr.as_ref()) {
         let state = pr_state(pr);
         let color = state.style.fg.unwrap_or(Color::Gray);
         badges.push(badge(format!("PR #{} {}", pr.number, state.content), color));
-        // Those that are over say nothing.
-        if let Some(checks) = pr.checks.as_ref().filter(|_| pr.state == PrState::Open) {
-            let (text, color) = match checks.state {
-                ChecksState::Passed => ("checks ✓", Color::Green),
-                ChecksState::Failed => ("checks ✗", Color::Red),
-                ChecksState::Pending => ("checks ◌", Color::Yellow),
-                ChecksState::Cancelled => ("checks ⊘", Color::DarkGray),
-            };
-            badges.push(badge(text.to_owned(), color));
-        }
+    }
+    if let Some(checks) = current_checks(worktree.and_then(|worktree| worktree.pr.as_ref())) {
+        let sign = checks_sign(checks.state);
+        let color = sign.style.fg.unwrap_or(Color::Gray);
+        badges.push(badge(format!("checks {}", sign.content), color));
     }
     let badges = badges.into_iter().flat_map(|badge| [badge, " ".into()]);
 
@@ -96,8 +94,18 @@ fn head(app: &App, shown: &Shown) -> Vec<Line<'static>> {
         Line::from(place).dark_gray(),
         badges.collect(),
     ];
-    let mismatch = worktree.and_then(Worktree::mismatch);
-    lines.extend(mismatch.map(|mismatch| Line::from(format!("⚠ {mismatch}")).yellow()));
+    for (at, worktree) in shown.item.worktrees().iter().enumerate() {
+        let Some(mismatch) = worktree.mismatch() else {
+            continue;
+        };
+        let warning = match at {
+            0 => format!("⚠ {mismatch}"),
+            // The rest of the pane is about the first one.
+            _ => format!("⚠ {}: {mismatch}", worktree.branch),
+        };
+        let warning = wrap(&warning, usize::from(width)).into_iter();
+        lines.extend(warning.map(|line| Line::from(line).yellow()));
+    }
     lines
 }
 
@@ -105,11 +113,19 @@ fn badge(text: String, color: Color) -> Span<'static> {
     format!(" {text} ").black().bg(color).bold()
 }
 
-fn details<'a>(shown: &Shown<'a>) -> Option<&'a Details> {
-    match &shown.item {
-        Item::Issue { issue, .. } => Some(&issue.details),
-        Item::Worktree(worktree) => worktree.issue.as_ref()?.details.as_ref(),
+/// Breaks a text between its words into lines of at most this width.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if Span::raw(&*line).width() + 1 + Span::raw(word).width() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
     }
+    lines
 }
 
 /// A line with a name in front.
@@ -234,14 +250,10 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
     let link = shown
         .worktree()
         .and_then(|worktree| worktree.issue.as_ref());
-    let key = match &shown.item {
-        Item::Issue { issue, .. } => &issue.key,
-        Item::Worktree(_) => match link {
-            Some(issue) => &issue.key,
-            None => return vec![Line::from("No Issue for this Worktree").dark_gray()],
-        },
+    let Some(key) = shown.item.key() else {
+        return vec![Line::from("No Issue for this Worktree").dark_gray()];
     };
-    let details = details(shown);
+    let details = shown.item.details();
     let mut title = vec![format!("{key} ").bold()];
     title.extend(details.map(|details| details.title.clone().into()));
     let mut lines = vec![Line::from(title)];
@@ -261,17 +273,12 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
         "stored".dark_gray()
     };
     lines.push(field("link", kind));
-    let others = shown.project.worktrees.iter().filter(|worktree| {
-        let is_same = worktree
-            .issue
-            .as_ref()
-            .is_some_and(|issue| issue.key == *key);
-        let is_this = shown
-            .worktree()
-            .is_some_and(|this| this.path == worktree.path);
-        is_same && !is_this
-    });
-    let others: Vec<&str> = others.map(|worktree| &*worktree.branch).collect();
+    let this = shown.worktree().map(|worktree| &worktree.path);
+    let others: Vec<&str> = worktrees_of(shown.project, key)
+        .into_iter()
+        .filter(|worktree| Some(&worktree.path) != this)
+        .map(|worktree| &*worktree.branch)
+        .collect();
     if !others.is_empty() {
         lines.push(field(
             "shared",

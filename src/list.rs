@@ -144,8 +144,9 @@ pub struct Issue {
     pub error: Option<Error>,
 }
 
+/// An Issue of a Project's own list, mine or everybody's.
 #[derive(Serialize)]
-pub struct MyIssue {
+pub struct ListedIssue {
     pub key: String,
     #[serde(flatten)]
     pub details: Details,
@@ -200,17 +201,17 @@ pub struct Row {
     pub worktrees: Vec<Worktree>,
     pub unmanaged: Vec<Unmanaged>,
     /// My Issues that aren't done or cancelled, with a Worktree or not.
-    pub issues: Vec<MyIssue>,
+    pub issues: Vec<ListedIssue>,
     /// Everybody's Issues that aren't done or cancelled, as they were when the dashboard
     /// last showed them.
     #[serde(skip)]
-    pub every_issue: Vec<MyIssue>,
+    pub every_issue: Vec<ListedIssue>,
     /// How the last refresh of its Issues went. None without a Tracker.
     #[serde(skip)]
     pub tracker: Option<LastRefresh>,
     /// The same for everybody's.
     #[serde(skip)]
-    pub every: Option<LastRefresh>,
+    pub every_refresh: Option<LastRefresh>,
     /// The same for its PRs. None without a Forge.
     #[serde(skip)]
     pub forge: Option<LastRefresh>,
@@ -522,11 +523,11 @@ fn row(
         issues: source.filter(|_| fetched.is_some()),
         prs: forges.prs(path),
     };
-    let issues = |keys: &[String]| -> Vec<MyIssue> {
+    let issues = |keys: &[String]| -> Vec<ListedIssue> {
         keys.iter()
             .filter_map(|key| cached.issue(key)?.as_ref().ok())
             .filter(|issue| !config.is_done_or_cancelled(path, issue))
-            .map(|issue| MyIssue {
+            .map(|issue| ListedIssue {
                 key: issue.key.clone(),
                 details: Details::of(config, path, issue),
                 fetched: cached.issue_fetched(&issue.key),
@@ -548,9 +549,9 @@ fn row(
         worktrees: with_details(config, &cached, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
         issues: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.mine)),
-        every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every.keys)),
+        every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every_issue.keys)),
         tracker: last(|fetched| &fetched.last),
-        every: last(|fetched| &fetched.every.last),
+        every_refresh: last(|fetched| &fetched.every_issue.last),
         forge: cached.prs.last(),
     };
     (row, stale)

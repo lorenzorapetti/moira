@@ -221,7 +221,7 @@ impl Schedule {
         let max_age = self.max_age_unseen;
         let max_age = max_age.or(is_wanted.then_some(EVERY_ISSUE_MAX_AGE))?;
         let old = projects.iter().filter(|project| {
-            let last = project.every.as_ref();
+            let last = project.every_refresh.as_ref();
             last.is_some_and(|last| is_over(last.tried.max(last.at), max_age, now))
         });
         let projects: Vec<String> = old.map(|project| project.path.clone()).collect();
@@ -433,7 +433,7 @@ mod tests {
     /// The Project `shop`, whose Tracker was last asked for everybody's Issues then.
     fn project_with_every_issue(tried: Option<Time>) -> [Row; 1] {
         let mut project = fixtures::project("shop", Vec::new());
-        project.every = Some(tried.map_or_else(Default::default, fixtures::last));
+        project.every_refresh = Some(tried.map_or_else(Default::default, fixtures::last));
         [project]
     }
 

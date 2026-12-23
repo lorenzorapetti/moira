@@ -67,27 +67,42 @@ pub struct Job<'a> {
     pub config: &'a Config,
     /// The paths of the Projects.
     pub projects: &'a [&'a str],
-    pub sources: Sources,
+    pub target: Target,
     pub trigger: Trigger<'a>,
     /// Reads the state again, once a source's turn has come.
     pub read_state: &'a (dyn Fn() -> Result<State, Error> + Sync),
     pub on_progress: &'a (dyn Fn(Progress) + Sync),
 }
 
+/// What a refresh fetches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sources {
-    All,
-    Forges,
-    /// The Trackers, and only for everybody's Issues.
+pub enum Target {
+    /// My Issues, those of the Worktrees, and the PRs.
+    Usual,
+    Prs,
+    /// Everybody's Issues, which the usual refresh leaves out.
     EveryIssue,
 }
 
-impl Sources {
+impl Target {
     /// How the last refresh of these went, for a Project's Tracker.
     fn last(self, fetched: &Fetched) -> &LastRefresh {
         match self {
-            Self::All | Self::Forges => &fetched.last,
-            Self::EveryIssue => &fetched.every.last,
+            Self::Usual | Self::Prs => &fetched.last,
+            Self::EveryIssue => &fetched.every_issue.last,
+        }
+    }
+
+    /// Fetches these from a Project's Tracker.
+    fn fetch(
+        self,
+        config: &Config,
+        tracker: &dyn Tracker,
+        wanted: &Wanted,
+    ) -> Result<Found, Error> {
+        match self {
+            Self::Usual | Self::Prs => fetch(config, tracker, wanted),
+            Self::EveryIssue => fetch_every(config, tracker, wanted),
         }
     }
 }
@@ -164,7 +179,7 @@ pub fn refresh(
     run(&Job {
         config,
         projects: &project::select(config, &state, project)?,
-        sources: Sources::All,
+        target: Target::Usual,
         trigger,
         read_state: &read_state,
         on_progress: &|_| {},
@@ -175,7 +190,7 @@ pub fn refresh(
 pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
     let config = job.config;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    if job.sources != Sources::Forges {
+    if job.target != Target::Prs {
         for (path, tracker) in tracker::of_projects(config, job.projects) {
             sources
                 .entry(tracker.name)
@@ -184,7 +199,7 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
         }
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
-    if job.sources != Sources::EveryIssue {
+    if job.target != Target::EveryIssue {
         for (path, forge) in forge::of_projects(config, job.projects) {
             forges.entry(forge.host).or_default().push((path, forge));
         }
@@ -226,9 +241,9 @@ fn read_wanted<'a>(
     Ok(parallel::map(&known, |&(path, tracker, records)| Wanted {
         path,
         tracker,
-        keys: match context.job.sources {
-            Sources::EveryIssue => Vec::new(),
-            Sources::All | Sources::Forges => worktree_issues(context, path, records),
+        keys: match context.job.target {
+            Target::EveryIssue => Vec::new(),
+            Target::Usual | Target::Prs => worktree_issues(context, path, records),
         },
     }))
 }
@@ -266,8 +281,7 @@ fn refresh_tracker(
         lacks_token: false,
     };
     let file = TrackerFile::of(&source);
-    let sources = context.job.sources;
-    let is_every = sources == Sources::EveryIssue;
+    let target = context.job.target;
     let choose = |cached: &TrackerSource| {
         let mut chosen = projects.to_vec();
         let standing = &cached.standing;
@@ -275,7 +289,7 @@ fn refresh_tracker(
             .job
             .trigger
             .choose(standing, &mut chosen, |(path, tracker)| {
-                Some(sources.last(cached.project(path, tracker.scope)?))
+                Some(target.last(cached.project(path, tracker.scope)?))
             });
         chosen
     };
@@ -315,7 +329,7 @@ fn refresh_tracker(
         let _fetching = fetching.remove(wanted.path);
         let scope = wanted.tracker.scope;
         let fetched = cached.project(wanted.path, scope);
-        if turn.was_done(fetched.map(|fetched| sources.last(fetched)))
+        if turn.was_done(fetched.map(|fetched| target.last(fetched)))
             && cached.has_asked_for(wanted.path, scope, &wanted.keys)
         {
             let issues = wanted
@@ -334,8 +348,7 @@ fn refresh_tracker(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
-                let fetch = if is_every { fetch_every } else { fetch };
-                let result = fetch(context.job.config, tracker.as_ref(), wanted);
+                let result = target.fetch(context.job.config, tracker.as_ref(), wanted);
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),
@@ -367,10 +380,9 @@ fn refresh_tracker(
             began,
             result,
         };
-        if is_every {
-            file.save_every(refresh, facts);
-        } else {
-            file.save(refresh, facts);
+        match target {
+            Target::Usual | Target::Prs => file.save(refresh, facts),
+            Target::EveryIssue => file.save_every(refresh, facts),
         }
     }
     warnings.sort_unstable();

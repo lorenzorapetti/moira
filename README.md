@@ -11,6 +11,7 @@ It is still being built. Today it shows Projects, their Worktrees with their PRs
 - `moira`, `git`, `wt` and `rex` on the PATH of the Rex server
 - Optional: [gh](https://cli.github.com), as a source of the token for GitHub
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
+- Optional: `xdg-open`, to open PRs and Issues in the browser from the dashboard
 - Remote Control turned on in the settings of Rex's app, so that `moira open` typed in a terminal can switch to the Tab. Without it the Tab is still made.
 
 ## Installation

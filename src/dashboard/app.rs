@@ -8,9 +8,10 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory};
 use crate::dashboard::search::{Matches, search};
+use crate::dashboard::shown::{Item, RowId, Shown, worktrees_of};
 use crate::error::Error;
 use crate::keys::{self, Action, Key, Keys};
-use crate::list::{MyIssue, PrLookup, Row, SourceRow, Worktree};
+use crate::list::{Row, SourceRow};
 
 /// How long a message stays.
 const MESSAGE_TIME: Time = 5000;
@@ -76,105 +77,6 @@ pub enum Title<'a> {
     /// They have an Issue, but nothing was fetched about it.
     UnknownCategory,
     NoIssue,
-}
-
-/// A Worktree or an Issue that the search found.
-pub struct Shown<'a> {
-    pub project: &'a Row,
-    pub item: Item<'a>,
-    /// In the Project's name, the branch, the Issue's key and its title.
-    pub matches: Matches<4>,
-}
-
-pub enum Item<'a> {
-    Worktree(&'a Worktree),
-    Issue {
-        issue: &'a MyIssue,
-        /// Its Worktrees in this Project, those with a stored link first.
-        worktrees: Vec<&'a Worktree>,
-    },
-}
-
-impl<'a> Shown<'a> {
-    /// The Worktree the row is about. An Issue can be without one, and of several it is
-    /// the first.
-    pub fn worktree(&self) -> Option<&'a Worktree> {
-        match &self.item {
-            Item::Worktree(worktree) => Some(worktree),
-            Item::Issue { worktrees, .. } => worktrees.first().copied(),
-        }
-    }
-
-    fn id(&self) -> RowId {
-        let id = match &self.item {
-            Item::Worktree(worktree) => &worktree.path,
-            Item::Issue { issue, .. } => &issue.key,
-        };
-        RowId {
-            project: self.project.path.clone(),
-            id: id.clone(),
-        }
-    }
-
-    /// The URL of its PR, or else what to tell the user.
-    fn pr_url(&self) -> Result<String, String> {
-        let worktrees = match &self.item {
-            Item::Worktree(worktree) => &[*worktree][..],
-            Item::Issue { worktrees, .. } => worktrees,
-        };
-        if let Some(pr) = worktrees.iter().find_map(|worktree| worktree.pr.as_ref()) {
-            return Ok(pr.url.clone());
-        }
-        let worktree = worktrees.first();
-        Err(worktree.map_or_else(
-            || "This Issue has no Worktree, so it has no PR".to_owned(),
-            |worktree| why_no_pr(self.project, worktree),
-        ))
-    }
-
-    /// The URL of its Issue, or else what to tell the user.
-    fn issue_url(&self) -> Result<String, String> {
-        let worktree = match &self.item {
-            Item::Issue { issue, .. } => return Ok(issue.details.url.clone()),
-            Item::Worktree(worktree) => worktree,
-        };
-        let issue = worktree.issue.as_ref();
-        let issue = issue.ok_or("This Worktree has no Issue")?;
-        let details = issue.details.as_ref();
-        details
-            .map(|details| details.url.clone())
-            .ok_or_else(|| match &issue.error {
-                Some(error) => error.message.clone(),
-                None => format!("{} isn't fetched yet", issue.key),
-            })
-    }
-}
-
-/// Why nothing is known about a PR of this Worktree. A lookup that failed must not look
-/// like a branch without a PR.
-pub fn why_no_pr(project: &Row, worktree: &Worktree) -> String {
-    let last = project.forge.as_ref();
-    let error = match &worktree.pr_lookup {
-        PrLookup::Done => return "No PR for this branch".to_owned(),
-        PrLookup::NoForge => {
-            return "No PR for this branch: moira knows no Forge for its Project".to_owned();
-        }
-        PrLookup::Failed { error } => Some(error),
-        PrLookup::Never => last.and_then(|last| last.error.as_ref()),
-    };
-    match error {
-        Some(error) => format!("The Forge couldn't be read: {}", error.message),
-        None => "The PR of this branch isn't fetched yet".to_owned(),
-    }
-}
-
-/// What tells a row apart from all others of its view.
-#[derive(PartialEq, Eq)]
-struct RowId {
-    /// The path of the Project.
-    project: String,
-    /// The path of the Worktree, or the key of the Issue.
-    id: String,
 }
 
 /// Where the user is in a view.
@@ -550,32 +452,22 @@ impl App {
                 worktrees: worktrees_of(project, &issue.key),
             })
             .filter(move |item| match (filter, item) {
-                (IssueFilter::WithWorktree, Item::Issue { worktrees, .. }) => !worktrees.is_empty(),
-                (IssueFilter::WithoutWorktree, Item::Issue { worktrees, .. }) => {
-                    worktrees.is_empty()
-                }
-                _ => true,
+                (IssueFilter::WithWorktree, item) => !item.worktrees().is_empty(),
+                (IssueFilter::WithoutWorktree, item) => item.worktrees().is_empty(),
+                (IssueFilter::All, _) => true,
             })
     }
 
     fn search(&self, project: &Row, item: &Item) -> Option<Matches<4>> {
-        let name = project.name.as_str();
-        match item {
-            Item::Worktree(worktree) => {
-                let issue = worktree.issue.as_ref();
-                let key = issue.map_or("", |issue| &issue.key);
-                let details = issue.and_then(|issue| issue.details.as_ref());
-                let title = details.map_or("", |details| &details.title);
-                search(&self.query, [name, &worktree.branch, key, title])
-            }
-            Item::Issue { issue, worktrees } => {
-                // The first is the one shown.
-                let branches: Vec<&str> = worktrees.iter().map(|row| &*row.branch).collect();
-                let title = &issue.details.title;
-                let fields = [name, &branches.join(" "), &issue.key, title];
-                search(&self.query, fields)
-            }
-        }
+        let worktrees = item.worktrees().iter();
+        // The first is the one shown.
+        let branches: Vec<&str> = worktrees.map(|worktree| &*worktree.branch).collect();
+        let key = item.key().unwrap_or("");
+        let title = item.details().map_or("", |details| &details.title);
+        search(
+            &self.query,
+            [&project.name, &branches.join(" "), key, title],
+        )
     }
 
     /// What the user should know, apart from the rows.
@@ -592,18 +484,18 @@ impl App {
             notes.extend(warnings.map(|warning| format!("{}: {warning}", source.source)));
         }
         if self.shows_every_issue {
-            let failures = self.failures(|project| project.every.as_ref()?.error.as_ref());
-            // The same reason is there already if my Issues failed too.
-            let is_known = |failure: &str| {
-                let (_, reason) = failure.split_once(": ").unwrap_or(("", failure));
-                notes.iter().any(|note| note.contains(reason))
-            };
-            let new: Vec<String> = failures
-                .into_iter()
-                .filter(|failure| !is_known(failure))
-                .map(|failure| format!("every Issue of {failure}"))
-                .collect();
-            notes.extend(new);
+            let failures = self.failures(|project| {
+                let error = project.every_refresh.as_ref()?.error.as_ref()?;
+                // It is there already if my Issues failed for the same reason.
+                let mine = project
+                    .tracker
+                    .as_ref()
+                    .and_then(|last| last.error.as_ref());
+                mine.is_none_or(|mine| mine.message != error.message)
+                    .then_some(error)
+            });
+            let failures = failures.into_iter();
+            notes.extend(failures.map(|failure| format!("every Issue of {failure}")));
         }
         notes
     }
@@ -631,7 +523,7 @@ impl App {
     pub fn refreshes(&self) -> impl Iterator<Item = &LastRefresh> {
         let shows_every = self.shows_every_issue && self.view == View::Issues;
         self.snapshot.projects.iter().flat_map(move |project| {
-            let every = project.every.iter().filter(move |_| shows_every);
+            let every = project.every_refresh.iter().filter(move |_| shows_every);
             project.tracker.iter().chain(&project.forge).chain(every)
         })
     }
@@ -640,37 +532,16 @@ impl App {
 impl Title<'_> {
     /// Whether an item belongs under this title, if it is under none before it.
     fn is_of(&self, item: &Item) -> bool {
-        let (has_issue, details) = match item {
-            Item::Issue { issue, .. } => (true, Some(&issue.details)),
-            Item::Worktree(worktree) => {
-                let issue = worktree.issue.as_ref();
-                let details = issue.and_then(|issue| issue.details.as_ref());
-                (issue.is_some(), details)
-            }
-        };
         match self {
             Self::Project(_) => false,
             Self::Category(category) => {
+                let details = item.details();
                 details.is_some_and(|details| details.category == category.name.as_str())
             }
-            Self::UnknownCategory => has_issue,
+            Self::UnknownCategory => item.key().is_some(),
             Self::NoIssue => true,
         }
     }
-}
-
-/// The Worktrees of a Project for this Issue, those with a stored link first.
-fn worktrees_of<'a>(project: &'a Row, key: &str) -> Vec<&'a Worktree> {
-    let is_guess = |worktree: &Worktree| {
-        let issue = worktree.issue.as_ref().filter(|issue| issue.key == key);
-        issue.map(|issue| issue.guess)
-    };
-    let worktrees = project.worktrees.iter();
-    let mut found: Vec<&Worktree> = worktrees
-        .filter(|worktree| is_guess(worktree).is_some())
-        .collect();
-    found.sort_by_key(|worktree| is_guess(worktree));
-    found
 }
 
 fn is_ctrl(event: &KeyEvent, letter: char) -> bool {

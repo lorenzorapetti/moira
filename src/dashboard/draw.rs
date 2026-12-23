@@ -10,10 +10,9 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Tabl
 
 use crate::clock::Time;
 use crate::config::{self, StateKind};
-use crate::dashboard::app::{
-    App, Group, Grouping, IssueFilter, Item, OpenTabs, Shown, Title, View,
-};
-use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
+use crate::dashboard::app::{App, Group, Grouping, IssueFilter, OpenTabs, Title, View};
+use crate::dashboard::shown::{Item, Shown};
+use crate::forge::{Checks, ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::keys::Action;
 use crate::list::{self, PrLookup};
 use crate::project;
@@ -470,13 +469,7 @@ fn marks(app: &App, shown: &Shown, now: Time) -> Vec<Span<'static>> {
         if matches!(shown.item, Item::Issue { .. }) {
             marks.push("⎇".cyan());
         }
-        let checks = checks_line(worktree.pr.as_ref()).spans.into_iter().next();
-        // Only its sign, without the counts.
-        let sign = checks.and_then(|checks| {
-            let sign = checks.content.chars().next().filter(|sign| *sign != '–')?;
-            Some(Span::styled(sign.to_string(), checks.style))
-        });
-        marks.extend(sign);
+        marks.extend(current_checks(worktree.pr.as_ref()).map(|checks| checks_sign(checks.state)));
     }
     let is_before = matches!(shown.item, Item::Issue { .. });
     marks
@@ -594,23 +587,40 @@ fn pr_state(pr: &PullRequest) -> Span<'static> {
     }
 }
 
-/// The checks don't matter any more once the PR is over.
+/// The checks of a PR, which don't matter any more once it is over.
+fn current_checks(pr: Option<&PullRequest>) -> Option<&Checks> {
+    let pr = pr.filter(|pr| pr.state == PrState::Open)?;
+    pr.checks.as_ref()
+}
+
+fn checks_sign(state: ChecksState) -> Span<'static> {
+    match state {
+        ChecksState::Passed => "✓".green(),
+        ChecksState::Failed => "✗".red().bold(),
+        ChecksState::Pending => "◌".yellow(),
+        ChecksState::Cancelled => "⊘".dark_gray(),
+    }
+}
+
 fn checks_line(pr: Option<&PullRequest>) -> Line<'static> {
-    let Some(pr) = pr.filter(|pr| pr.state == PrState::Open) else {
-        return Line::default();
-    };
-    let Some(checks) = &pr.checks else {
-        return "–".dark_gray().into();
+    let Some(checks) = current_checks(pr) else {
+        let is_open = pr.is_some_and(|pr| pr.state == PrState::Open);
+        return if is_open {
+            "–".dark_gray().into()
+        } else {
+            Line::default()
+        };
     };
     let counts = &checks.counts;
     let all = counts.that_matter();
-    match checks.state {
-        ChecksState::Passed => format!("✓ {}", counts.passed).green(),
-        ChecksState::Failed => format!("✗ {}/{all}", counts.failed).red().bold(),
-        ChecksState::Pending => format!("◌ {}/{all}", all - counts.pending).yellow(),
-        ChecksState::Cancelled => format!("⊘ {}/{all}", counts.cancelled).dark_gray(),
-    }
-    .into()
+    let count = match checks.state {
+        ChecksState::Passed => counts.passed.to_string(),
+        ChecksState::Failed => format!("{}/{all}", counts.failed),
+        ChecksState::Pending => format!("{}/{all}", all - counts.pending),
+        ChecksState::Cancelled => format!("{}/{all}", counts.cancelled),
+    };
+    let sign = checks_sign(checks.state);
+    Span::styled(format!("{} {count}", sign.content), sign.style).into()
 }
 
 fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {

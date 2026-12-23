@@ -5,7 +5,7 @@ use crate::clock::Time;
 use crate::config::{StateKind, TrackerKind};
 use crate::error::Error;
 use crate::forge::{Checks, Counts, Mergeability, PrState, PullRequest};
-use crate::list::{Details, Issue, MyIssue, PrLookup, Row, SourceRow, Worktree};
+use crate::list::{Details, Issue, ListedIssue, PrLookup, Row, SourceRow, Worktree};
 use crate::wt::{Changes, Divergence, GitState};
 
 /// The Orbit account `lab`, which is due for a refresh or not.
@@ -119,7 +119,7 @@ pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
         issues: Vec::new(),
         every_issue: Vec::new(),
         tracker: None,
-        every: None,
+        every_refresh: None,
         forge: None,
     }
 }
@@ -166,8 +166,8 @@ pub fn issue(key: &str, title: &str, state: &str, kind: StateKind) -> Issue {
 }
 
 /// One of the listed Issues, fetched at this time.
-pub fn listed(key: &str, title: &str, state: &str, kind: StateKind, at: Time) -> MyIssue {
-    MyIssue {
+pub fn listed(key: &str, title: &str, state: &str, kind: StateKind, at: Time) -> ListedIssue {
+    ListedIssue {
         key: key.to_owned(),
         details: details(key, title, state, kind),
         fetched: Some(at),
