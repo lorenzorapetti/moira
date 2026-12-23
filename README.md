@@ -319,6 +319,18 @@ The default `scope` needs a remote with the host itself in its URL. With an alia
 
 An Issue's state is its [planning status](https://docs.github.com/graphql/reference/objects#planningstatus), such as "In progress". That is a public preview of GitHub's. An Issue without one is Open, Closed, Not planned or Duplicate. Where a repository has no planning statuses, a Start only assigns the Issue to you.
 
+### Hidden states
+
+To never see the Issues in some states, name those states in the `[tracker]` table, as the Tracker calls them. Case doesn't matter:
+
+```toml
+[tracker.work]
+kind = "linear"
+hidden_states = ["Icebox"]
+```
+
+Their Issues are left out of the dashboard's views of the account, of `moira list` and of the picker in Rex, mine and everybody's. A Worktree is always shown, with its Issue, and `moira open ENG-12` still works for a hidden one.
+
 ### Commands
 
 - **`moira open MOIRA-12`** opens the Worktree linked to that Issue, or else the one whose branch name has the key, and links it. If there is none, it makes one, on the branch still linked to the Issue or else on a new one: the Tracker's suggestion, or a name such as `moira-12-fix-the-login`. A branch named exactly as you typed wins over all of these, and is linked to the Issue unless you add `--as-branch`. Outside a Project, the key's prefix decides which one it is. In a shell, a GitHub key needs quotes: `moira open '#42'`.

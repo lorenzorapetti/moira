@@ -32,6 +32,7 @@ base_url = "https://orbit.example.com"
 token_file = "/run/secrets/orbit_token"
 start_state = "In Progress"
 start_on_open = true
+hidden_states = ["Icebox"]
 
 [forge."github.com"]
 token_command = "gh auth token"

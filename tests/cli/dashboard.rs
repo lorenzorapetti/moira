@@ -295,6 +295,44 @@ fn a_mapped_state_has_the_kind_of_its_category() {
     assert_eq!(states(&sandbox), ["Todo", "Backlog", "In Progress"]);
 }
 
+#[test]
+fn a_hidden_state_has_no_group() {
+    let orbit = Orbit::start();
+    has_issues_in(&orbit, &["Backlog", "Todo", "In Progress"]);
+    let sandbox = sandbox(&orbit);
+    sandbox.configure_start("hidden_states = [\"Backlog\"]", "");
+    // Not even when the Issue has a Worktree.
+    sandbox.worktree("home/moira", "moira-20-guide");
+    assert_eq!(states(&sandbox), ["Todo", "In Progress"]);
+}
+
+#[test]
+fn a_hidden_state_is_hidden_among_everybodys_issues_too() {
+    let orbit = Orbit::start();
+    let others = [
+        ("MOIRA-20", "Todo", "Rename the crate"),
+        ("MOIRA-21", "Backlog", "Buy a boat"),
+    ];
+    let others = others.map(|(key, state, title)| {
+        let mut issue = Orbit::issue_9(state, &[]);
+        issue["identifier"] = json!(key);
+        issue["url"] = json!(format!("https://orbit.example.com/tasks/{key}"));
+        issue["title"] = json!(title);
+        issue
+    });
+    let reply = json!({"items": others, "next_cursor": null});
+    orbit.server.reply(&Orbit::every(), 200, &reply.to_string());
+    let sandbox = sandbox(&orbit);
+    sandbox.configure_start("hidden_states = [\"Backlog\"]", "");
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
+    terminal.type_text("\ta");
+    terminal.wait_for("Rename the crate");
+    let screen = terminal.screen();
+    assert!(!screen.contains("Buy a boat"), "{screen}");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
 /// Before the views of the accounts, the cache had no positions.
 #[test]
 fn issues_of_an_old_cache_come_last_within_their_kind() {

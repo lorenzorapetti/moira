@@ -142,6 +142,9 @@ pub struct Account {
     token_command: Option<Text>,
     pub start_state: Option<Text>,
     pub start_on_open: Option<bool>,
+    /// The Tracker's own names of the states whose Issues are never listed.
+    #[serde(default)]
+    hidden_states: Vec<Text>,
     #[serde(default)]
     state_map: StateMap,
     #[serde(skip)]
@@ -530,6 +533,13 @@ impl Config {
     pub fn is_done_or_cancelled(&self, project: &str, issue: &Issue) -> bool {
         let category = self.state_category(project, &issue.state, issue.native_kind);
         category.kind.is_done_or_cancelled()
+    }
+
+    /// Whether the user never wants to see Issues in this state of the Tracker of the
+    /// Project at this path.
+    pub fn is_hidden(&self, project: &str, state: &str) -> bool {
+        let account = self.account(project);
+        account.is_some_and(|account| account.hidden_states.iter().any(|name| name.is(state)))
     }
 
     fn category_named(&self, name: &str) -> Option<&StateCategory> {

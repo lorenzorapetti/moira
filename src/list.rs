@@ -211,10 +211,9 @@ pub struct Row {
     /// The name of the account of its Tracker, if it has one.
     #[serde(skip)]
     pub account: Option<String>,
-    /// My Issues that aren't done or cancelled, with a Worktree or not.
+    /// My Issues that aren't done, cancelled or in a hidden state, with a Worktree or not.
     pub issues: Vec<ListedIssue>,
-    /// Everybody's Issues that aren't done or cancelled, as they were when the dashboard
-    /// last showed them.
+    /// The same of everybody's Issues, as they were when the dashboard last showed them.
     #[serde(skip)]
     pub every_issue: Vec<ListedIssue>,
     /// How the last refresh of its Issues went. None without a Tracker.
@@ -570,6 +569,7 @@ fn row(
         keys.iter()
             .filter_map(|key| cached.issue(key)?.as_ref().ok())
             .filter(|issue| !config.is_done_or_cancelled(path, issue))
+            .filter(|issue| !config.is_hidden(path, &issue.state))
             .map(|issue| ListedIssue {
                 key: issue.key.clone(),
                 details: Details::of(config, path, issue),

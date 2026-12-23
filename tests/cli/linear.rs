@@ -66,6 +66,24 @@ fn refresh_fetches_my_issues_that_are_not_done_for_list() {
 }
 
 #[test]
+fn issues_in_a_hidden_state_are_only_shown_with_their_worktree() {
+    let linear = Linear::start();
+    let sandbox = sandbox(&linear);
+    refresh(&sandbox);
+
+    sandbox.configure_start("hidden_states = [\"todo\"]", "");
+
+    // Without another refresh.
+    let project = listed(&sandbox);
+    assert_eq!(project["issues"], json!([my_issues()[1]]));
+
+    sandbox.worktree("home/moira", "eng-12-login");
+    let project = listed(&sandbox);
+    assert_eq!(project["issues"], json!([my_issues()[1]]));
+    assert_eq!(project["worktrees"][0]["issue"]["title"], "Fix the login");
+}
+
+#[test]
 fn my_issues_are_read_page_by_page() {
     let linear = Linear::start();
     let sandbox = sandbox(&linear);
