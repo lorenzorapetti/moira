@@ -228,6 +228,15 @@ impl Row {
         last.is_some_and(|last| last.has_missed(issue.fetched))
     }
 
+    /// Why the last refresh of everybody's Issues failed. None if that of my Issues failed
+    /// for the same reason, which says enough.
+    pub fn every_issue_error(&self) -> Option<&Error> {
+        let error = self.every_issue_refresh.as_ref()?.error.as_ref()?;
+        let mine = self.tracker.as_ref().and_then(|last| last.error.as_ref());
+        mine.is_none_or(|mine| mine.message != error.message)
+            .then_some(error)
+    }
+
     /// Whether the last refresh couldn't tell the PR of this Worktree, one of its own.
     pub fn has_missed_pr(&self, worktree: &Worktree) -> bool {
         match worktree.pr_lookup {

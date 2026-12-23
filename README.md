@@ -210,14 +210,14 @@ A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagr
 
 - The PR was merged or closed, but the Issue is still open or started.
 - The Issue is done or cancelled, but the PR is still open.
-- The Issue is done, but it has commits outside the default branch and no PR.
+- The Issue is done, but its branch has commits outside the default branch and no PR.
 
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
 - **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
 - **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
 - **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only what it couldn't fetch has a `⚠` in its columns, with the age of what they still show, and a line at the bottom says why.
 
-While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min.
+While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min, or at the interval if it is longer. `"off"` leaves only `r` and pressing `a`.
 
 ## Issue Links
 

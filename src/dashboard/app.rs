@@ -484,17 +484,7 @@ impl App {
             notes.extend(warnings.map(|warning| format!("{}: {warning}", source.source)));
         }
         if self.shows_every_issue {
-            let failures = self.failures(|project| {
-                let error = project.every_issue_refresh.as_ref()?.error.as_ref()?;
-                // It is there already if my Issues failed for the same reason.
-                let mine = project
-                    .tracker
-                    .as_ref()
-                    .and_then(|last| last.error.as_ref());
-                mine.is_none_or(|mine| mine.message != error.message)
-                    .then_some(error)
-            });
-            let failures = failures.into_iter();
+            let failures = self.failures(Row::every_issue_error).into_iter();
             notes.extend(failures.map(|failure| format!("every Issue of {failure}")));
         }
         notes

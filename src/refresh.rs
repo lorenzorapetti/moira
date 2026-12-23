@@ -90,7 +90,7 @@ impl Target {
         match self {
             Self::Usual => Some(IssueList::Mine),
             Self::Prs => None,
-            Self::EveryIssue => Some(IssueList::Everybodys),
+            Self::EveryIssue => Some(IssueList::EveryIssue),
         }
     }
 }
@@ -233,7 +233,7 @@ fn read_wanted<'a>(
         tracker,
         keys: match list {
             IssueList::Mine => worktree_issues(context, path, records),
-            IssueList::Everybodys => Vec::new(),
+            IssueList::EveryIssue => Vec::new(),
         },
     }))
 }
@@ -403,7 +403,7 @@ fn fetch(
 ) -> Result<Found, Error> {
     let mut issues = match list {
         IssueList::Mine => tracker.list_mine()?,
-        IssueList::Everybodys => tracker.list_all()?,
+        IssueList::EveryIssue => tracker.list_all()?,
     };
     issues.retain(|issue| {
         wanted.keys.contains(&issue.key) || !config.is_done_or_cancelled(wanted.path, issue)

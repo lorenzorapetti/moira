@@ -262,7 +262,7 @@ pub enum IssueList {
     /// Mine, with the other Issues of the Worktrees.
     Mine,
     /// Everybody's, which the usual refresh leaves out.
-    Everybodys,
+    EveryIssue,
 }
 
 /// How the refresh of one Project went.
@@ -340,7 +340,7 @@ impl Fetched {
     pub fn last_of(&self, list: IssueList) -> &LastRefresh {
         match list {
             IssueList::Mine => &self.last,
-            IssueList::Everybodys => &self.every_issue.last,
+            IssueList::EveryIssue => &self.every_issue.last,
         }
     }
 }
@@ -386,7 +386,7 @@ impl TrackerSource {
         let project = self.project_mut(path, scope);
         let (last, keys) = match list {
             IssueList::Mine => (&mut project.last, &mut project.mine),
-            IssueList::Everybodys => {
+            IssueList::EveryIssue => {
                 let every = &mut project.every_issue;
                 (&mut every.last, &mut every.keys)
             }
@@ -686,7 +686,7 @@ mod tests {
     /// The same for everybody's Issues.
     fn refresh_every(began: Time, result: Result<Found, Error>) -> Refresh<'static> {
         Refresh {
-            list: IssueList::Everybodys,
+            list: IssueList::EveryIssue,
             ..refresh(PROJECT, began, result)
         }
     }

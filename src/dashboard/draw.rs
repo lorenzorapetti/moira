@@ -455,6 +455,7 @@ fn key_label(key: &str) -> &str {
 /// What needs attention about a row of the list next to the pane, each with a space on
 /// the side of the text.
 fn marks(app: &App, shown: &Shown, now: Time) -> Vec<Span<'static>> {
+    let is_issue = matches!(shown.item, Item::Issue { .. });
     let mut marks: Vec<Span> = Vec::new();
     if app.is_fetching(shown.project) {
         marks.push(spinner(now).to_string().cyan());
@@ -466,16 +467,16 @@ fn marks(app: &App, shown: &Shown, now: Time) -> Vec<Span<'static>> {
         } else if changes.is_some_and(|changes| changes.is_any) {
             marks.push("●".magenta());
         }
-        if matches!(shown.item, Item::Issue { .. }) {
+        if is_issue {
             marks.push("⎇".cyan());
         }
         marks.extend(current_checks(worktree.pr.as_ref()).map(|checks| checks_sign(checks.state)));
     }
-    let is_before = matches!(shown.item, Item::Issue { .. });
+    // Those of an Issue are before its text.
     marks
         .into_iter()
         .flat_map(|mark| {
-            if is_before {
+            if is_issue {
                 [mark, " ".into()]
             } else {
                 [" ".into(), mark]
