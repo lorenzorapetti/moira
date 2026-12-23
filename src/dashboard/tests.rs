@@ -1302,6 +1302,28 @@ fn an_issue_that_two_accounts_list_is_in_both_views() {
 }
 
 #[test]
+fn the_project_of_the_worktree_decides_the_kind_also_of_an_issue_it_does_not_list() {
+    let show = |kind| {
+        let mut own = refunds("two", false);
+        let details = own.issue.as_mut().unwrap().details.as_mut();
+        details.unwrap().kind = kind;
+        let mut app = sharing([vec![], vec![own], vec![]]);
+        app.snapshot.projects[1].issues.remove(1);
+        press(&mut app, KeyCode::Char('g'));
+        app
+    };
+    let todo = |keys: &[&'static str]| ("Todo", keys.to_vec());
+    let doing = ("Doing", vec!["OPS-7"]);
+    let app = show(StateKind::Started);
+    let started = states(&app);
+    assert_eq!(started[0], todo(&["ENG-1", "OPS-9"]));
+    assert!(started.contains(&todo(&["ENG-2"])), "{started:?}");
+    // It isn't listed because it is finished there.
+    let app = show(StateKind::Done);
+    assert_eq!(states(&app), [todo(&["ENG-1", "OPS-9"]), doing]);
+}
+
+#[test]
 fn issues_are_grouped_by_the_name_and_kind_of_their_state() {
     let mut row = project("shop", Vec::new());
     let at = |key: &str, state: &str, kind, position: Option<f64>| {

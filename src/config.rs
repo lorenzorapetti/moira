@@ -119,6 +119,12 @@ pub enum StateKind {
     Cancelled,
 }
 
+impl StateKind {
+    pub fn is_done_or_cancelled(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
+}
+
 /// The name of a State category for each state name of a tracker. Case doesn't
 /// matter in either.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -523,7 +529,7 @@ impl Config {
     /// Whether an Issue of the Project at this path is done or cancelled.
     pub fn is_done_or_cancelled(&self, project: &str, issue: &Issue) -> bool {
         let category = self.state_category(project, &issue.state, issue.native_kind);
-        matches!(category.kind, StateKind::Done | StateKind::Cancelled)
+        category.kind.is_done_or_cancelled()
     }
 
     fn category_named(&self, name: &str) -> Option<&StateCategory> {

@@ -193,7 +193,7 @@ To use it for the first time:
 
 The view of an account is there even when it has no Issues. A red `⚠` by its name means that the last refresh of it failed, and a line at the bottom says why. In a narrow terminal, `…` stands for the views that have no room.
 
-It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started or finished comes from the category. Issues fetched before moira knew that order come last until the next refresh.
+It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group if they are of the same kind, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started, done or cancelled comes from the category. Issues fetched before moira knew that order come last until the next refresh.
 
 What `g`, `a` and `f` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
 

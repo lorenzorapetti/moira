@@ -60,9 +60,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
 fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
     let worktree = shown.worktree();
     let title = match (&shown.item, worktree) {
-        (Item::Issue { issue, .. }, None) => vec![
+        (Item::Issue { issue, details, .. }, None) => vec![
             format!("{} ", issue.key).cyan().bold(),
-            issue.details.title.clone().bold(),
+            details.title.clone().bold(),
         ],
         (_, worktree) => {
             let branch = worktree.map_or("", |worktree| &worktree.branch);

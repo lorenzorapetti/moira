@@ -229,6 +229,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether its Tracker is in the account with this name.
+    pub fn uses(&self, account: &str) -> bool {
+        self.account.as_deref() == Some(account)
+    }
+
     /// Whether the last refresh couldn't fetch this Issue of one of its Worktrees.
     pub fn has_missed_issue(&self, issue: &Issue) -> bool {
         let last = self.tracker.as_ref();

@@ -65,11 +65,11 @@ pub struct Position {
 }
 
 impl Position {
-    pub fn new(position: f64) -> Self {
+    pub const fn new(position: f64) -> Self {
         Self::in_stage(None, position)
     }
 
-    pub fn in_stage(stage: Option<usize>, position: f64) -> Self {
+    pub const fn in_stage(stage: Option<usize>, position: f64) -> Self {
         Self { stage, position }
     }
 }

@@ -19,6 +19,8 @@ pub enum Item<'a> {
     Worktree(&'a Worktree),
     Issue {
         issue: &'a ListedIssue,
+        /// As the Project of the row has it, which can have its own State categories.
+        details: &'a Details,
         /// Its Worktrees in all Projects, in the order of `worktrees_of`.
         worktrees: Vec<(&'a Row, &'a Worktree)>,
     },
@@ -36,7 +38,7 @@ impl<'a> Item<'a> {
     /// What is known about its Issue.
     pub fn details(&self) -> Option<&'a Details> {
         match self {
-            Self::Issue { issue, .. } => Some(&issue.details),
+            Self::Issue { details, .. } => Some(details),
             Self::Worktree(worktree) => worktree.issue.as_ref()?.details.as_ref(),
         }
     }
@@ -72,7 +74,7 @@ impl<'a> Shown<'a> {
     pub fn id(&self) -> RowId {
         RowId(match &self.item {
             Item::Worktree(worktree) => worktree.path.clone(),
-            Item::Issue { issue, .. } => issue.details.url.clone(),
+            Item::Issue { details, .. } => details.url.clone(),
         })
     }
 
@@ -91,9 +93,10 @@ impl<'a> Shown<'a> {
         let project = self.project();
         match &self.item {
             // The usual refresh fetches mine and those with a Worktree.
-            Item::Issue { issue, worktrees }
-                if worktrees.is_empty()
-                    && !project.issues.iter().any(|mine| mine.key == issue.key) =>
+            Item::Issue {
+                issue, worktrees, ..
+            } if worktrees.is_empty()
+                && !project.issues.iter().any(|mine| mine.key == issue.key) =>
             {
                 project.every_issue_refresh.as_ref()
             }
@@ -114,7 +117,7 @@ impl<'a> Shown<'a> {
     /// The URL of its Issue, or else what to tell the user.
     pub fn issue_url(&self) -> Result<String, String> {
         let worktree = match &self.item {
-            Item::Issue { issue, .. } => return Ok(issue.details.url.clone()),
+            Item::Issue { details, .. } => return Ok(details.url.clone()),
             Item::Worktree(worktree) => worktree,
         };
         let issue = worktree.issue.as_ref();

@@ -634,9 +634,9 @@ fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let [_, _, in_key, in_title] = &shown.matches;
     let mut spans = Vec::new();
     let details = match &shown.item {
-        Item::Issue { issue, .. } => {
+        Item::Issue { issue, details, .. } => {
             spans.extend(highlight(&issue.key, in_key, Style::new().bold()));
-            &issue.details
+            *details
         }
         Item::Worktree(worktree) => {
             let Some(issue) = &worktree.issue else {

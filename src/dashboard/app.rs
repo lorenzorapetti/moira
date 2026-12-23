@@ -197,18 +197,23 @@ impl App {
             is_tracker && source.source.name == account && source.error.is_some()
         });
         let mut projects = self.snapshot.projects.iter();
-        let mut lacks_others = || {
-            projects.any(|project| {
-                project.account.as_deref() == Some(account) && project.every_issue_error().is_some()
-            })
+        let mut every_issue_failed = || {
+            projects.any(|project| project.uses(account) && project.every_issue_error().is_some())
         };
-        is_failing || self.shows_every_issue && lacks_others()
+        is_failing || self.shows_every_issue && every_issue_failed()
     }
 
     pub fn grouping(&self) -> Grouping {
         match self.view {
             View::Worktrees => self.worktrees_grouping,
             View::Tracker(_) => self.issues_grouping,
+        }
+    }
+
+    fn grouping_mut(&mut self) -> &mut Grouping {
+        match self.view {
+            View::Worktrees => &mut self.worktrees_grouping,
+            View::Tracker(_) => &mut self.issues_grouping,
         }
     }
 
@@ -279,11 +284,7 @@ impl App {
             Some(Action::Down) => self.move_down(),
             Some(Action::Search) => self.is_searching = true,
             Some(Action::SwitchGrouping) => {
-                let grouping = match self.view {
-                    View::Worktrees => &mut self.worktrees_grouping,
-                    View::Tracker(_) => &mut self.issues_grouping,
-                };
-                *grouping = match grouping {
+                *self.grouping_mut() = match self.grouping() {
                     Grouping::Project => Grouping::State,
                     Grouping::State => Grouping::Project,
                 };
@@ -529,7 +530,6 @@ impl App {
     /// others if they are shown.
     fn issues(&self, account: &str) -> Vec<(Vec<&Row>, Item<'_>)> {
         let projects = &self.snapshot.projects;
-        let is_of_account = |project: &Row| project.account.as_deref() == Some(account);
         let mine = projects.iter().map(|project| (project, &project.issues));
         let others = projects.iter().filter(|_| self.shows_every_issue);
         let others = others.map(|project| (project, &project.every_issue));
@@ -553,7 +553,7 @@ impl App {
 
         let items = found.into_iter().filter_map(|listed| {
             // Another account can list it too, and even have its Worktree.
-            let mut here = listed.iter().filter(|(project, _)| is_of_account(project));
+            let mut here = listed.iter().filter(|(project, _)| project.uses(account));
             let (_, first) = here.next()?;
             let worktrees = worktrees_of(projects, |issue| {
                 let details = issue.details.as_ref();
@@ -577,15 +577,32 @@ impl App {
                         let mut listed = listed.iter();
                         listed.any(|(known, _)| known.path == project.path)
                     };
-                    all.filter(|project| is_of_account(project) && is_in(project))
+                    all.filter(|project| project.uses(account) && is_in(project))
                         .collect()
                 }
             };
-            // As its own Project lists it, which can have its own State categories.
             let mut all = listed.iter();
             let own = all.find(|(project, _)| project.path == projects[0].path);
             let issue = own.map_or(first, |(_, issue)| issue);
-            Some((projects, Item::Issue { issue, worktrees }))
+            // A Project can have a Worktree for an Issue that it doesn't list, such as one
+            // that is done or cancelled by its own State categories.
+            let of_worktree = || {
+                let (_, worktree) = worktrees.first()?;
+                worktree.issue.as_ref()?.details.as_ref()
+            };
+            let details = match own {
+                Some((_, issue)) => &issue.details,
+                None => of_worktree().unwrap_or(&first.details),
+            };
+            if details.kind.is_done_or_cancelled() {
+                return None;
+            }
+            let item = Item::Issue {
+                issue,
+                details,
+                worktrees,
+            };
+            Some((projects, item))
         });
         items.collect()
     }

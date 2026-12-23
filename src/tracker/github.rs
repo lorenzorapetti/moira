@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{BaseUrl, StateKind, TrackerOf};
@@ -135,6 +135,12 @@ const ASSIGN: Versions = versions!(
 }" [""] ""
 );
 
+/// Of an Issue without a planning status, which is before all of those.
+const NO_STATUS: Position = Position::new(-1.0);
+
+/// Of a planning status that the repository doesn't list.
+const UNLISTED: Position = Position::new(f64::MAX);
+
 pub struct Github {
     client: Client,
     repository: Repository,
@@ -173,14 +179,16 @@ struct RepositoryReply<T> {
 #[serde(rename_all = "camelCase")]
 struct OneIssue {
     issue: GithubIssue,
-    planning_statuses: Option<Nodes<PlanningStatus>>,
+    #[serde(default, deserialize_with = "in_order")]
+    planning_statuses: Vec<State>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ManyIssues {
     issues: Page<GithubIssue>,
-    planning_statuses: Option<Nodes<PlanningStatus>>,
+    #[serde(default, deserialize_with = "in_order")]
+    planning_statuses: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -193,7 +201,8 @@ struct ToStartReply {
 #[serde(rename_all = "camelCase")]
 struct ToStart {
     issue: AssignedIssue,
-    planning_statuses: Option<Nodes<PlanningStatus>>,
+    #[serde(default, deserialize_with = "in_order")]
+    planning_statuses: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -415,16 +424,15 @@ impl Github {
         let ToStartReply { viewer, repository } = self.read_issue(&ISSUE_TO_START, key)?;
         let ToStart {
             issue,
-            planning_statuses,
+            planning_statuses: states,
         } = repository;
         let me = viewer.id;
-        let states = in_order(planning_statuses);
         let state = match &issue.issue.status {
             Some(status) => {
                 let known = states.iter().find(|state| state.id == status.id);
                 // One that isn't listed counts as the last, so that it never
                 // moves back.
-                let last = || status.to_state(Position::new(f64::MAX));
+                let last = || status.to_state(UNLISTED);
                 known.cloned().unwrap_or_else(last)
             }
             None => issue.issue.closing.to_state(),
@@ -454,9 +462,8 @@ impl Github {
             let reply: RepositoryReply<ManyIssues> = self.read(&ISSUES, variables, "Issues")?;
             let ManyIssues {
                 issues,
-                planning_statuses,
+                planning_statuses: states,
             } = reply.repository;
-            let states = in_order(planning_statuses);
             Ok(issues.map(|issue| issue.into_issue(&states)))
         })
     }
@@ -467,9 +474,9 @@ impl Tracker for Github {
         let reply: RepositoryReply<OneIssue> = self.read_issue(&ISSUE, key)?;
         let OneIssue {
             issue,
-            planning_statuses,
+            planning_statuses: states,
         } = reply.repository;
-        Ok(issue.into_issue(&in_order(planning_statuses)))
+        Ok(issue.into_issue(&states))
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
@@ -503,13 +510,13 @@ impl AssignedIssue {
     }
 }
 
-/// The states of a repository, which GitHub sends in their order.
-fn in_order(statuses: Option<Nodes<PlanningStatus>>) -> Vec<State> {
+/// Reads the states of a repository, which GitHub sends in their order.
+fn in_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<State>, D::Error> {
+    let statuses: Option<Nodes<PlanningStatus>> = Deserialize::deserialize(deserializer)?;
     let statuses = statuses.map_or_else(Vec::new, |statuses| statuses.nodes);
-    let statuses = (0_u32..).zip(&statuses);
-    statuses
-        .map(|(place, status)| status.to_state(Position::new(place.into())))
-        .collect()
+    let states = (0_u32..).zip(&statuses);
+    let states = states.map(|(place, status)| status.to_state(Position::new(place.into())));
+    Ok(states.collect())
 }
 
 impl GithubIssue {
@@ -565,8 +572,7 @@ impl Closing {
         }
     }
 
-    /// The state of an Issue without a planning status, which is before all of
-    /// those.
+    /// The state of an Issue without a planning status.
     fn to_state(&self) -> State {
         let kind = self.kind();
         let name = match (kind, self.state_reason.as_deref()) {
@@ -579,7 +585,7 @@ impl Closing {
             id: String::new(),
             name: name.to_owned(),
             kind,
-            position: Position::new(-1.0),
+            position: NO_STATUS,
         }
     }
 }

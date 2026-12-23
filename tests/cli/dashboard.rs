@@ -283,6 +283,18 @@ fn the_states_of_orbit_are_in_its_order() {
     assert_eq!(states(&sandbox), in_order);
 }
 
+#[test]
+fn a_mapped_state_has_the_kind_of_its_category() {
+    let orbit = Orbit::start();
+    has_issues_in(&orbit, &["Backlog", "Todo", "In Progress"]);
+    let sandbox = sandbox(&orbit);
+    let config = sandbox.read_config();
+    // "Review" is a category of started Issues.
+    let config = config.replace("[state_map]\n", "[state_map]\nBacklog = \"Review\"\n");
+    sandbox.config(&config);
+    assert_eq!(states(&sandbox), ["Todo", "Backlog", "In Progress"]);
+}
+
 /// Before the views of the accounts, the cache had no positions.
 #[test]
 fn issues_of_an_old_cache_come_last_within_their_kind() {
