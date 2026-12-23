@@ -1,13 +1,7 @@
 //! Orbit, through its public REST API.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use crate::clock::{self, Time};
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
@@ -16,7 +10,10 @@ use crate::http::{Budget, Client, Limit};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::{Issue, Position, State, Tracker};
+use crate::tracker::{Extra, Issue, Position, Priority, State, Tracker};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub struct Orbit {
     client: Client,
@@ -38,6 +35,13 @@ struct Facts {
     /// runs, because the next cycle can begin at any time.
     #[serde(skip)]
     current_cycles: BTreeMap<String, Option<String>>,
+    /// The names of labels and of members by their IDs, by the path of their list.
+    #[serde(default)]
+    names: BTreeMap<String, Dated<BTreeMap<String, String>>>,
+    /// The paths of the lists of names read in this run, so that an ID nobody knows
+    /// isn't asked for again and again.
+    #[serde(skip)]
+    names_read: BTreeSet<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -78,6 +82,37 @@ struct Status {
     position: f64,
 }
 
+/// A label of a project.
+#[derive(Deserialize)]
+struct Label {
+    id: String,
+    name: String,
+}
+
+/// A member of the workspace.
+#[derive(Deserialize)]
+struct Member {
+    user_id: String,
+    display_name: String,
+}
+
+/// Something with a name that tasks know by its ID.
+trait Named {
+    fn into_id_and_name(self) -> (String, String);
+}
+
+impl Named for Label {
+    fn into_id_and_name(self) -> (String, String) {
+        (self.id, self.name)
+    }
+}
+
+impl Named for Member {
+    fn into_id_and_name(self) -> (String, String) {
+        (self.user_id, self.display_name)
+    }
+}
+
 #[derive(Deserialize)]
 struct Cycle {
     id: String,
@@ -97,6 +132,14 @@ struct Task {
     identifier: String,
     url: String,
     assignee_ids: Vec<String>,
+    #[serde(default)]
+    label_ids: Vec<String>,
+    /// Such as `high`, or `none`.
+    #[serde(default)]
+    priority: String,
+    /// As in RFC 3339.
+    #[serde(default)]
+    updated_at: Option<String>,
     /// Another one after each change.
     version: u64,
 }
@@ -257,6 +300,56 @@ impl Orbit {
         })
     }
 
+    /// The names of what has these IDs in the list at this path, in their order. What
+    /// Orbit doesn't name is left out. It reads the list for an ID it doesn't know yet,
+    /// once in a run.
+    fn names<T: Named + DeserializeOwned>(
+        &self,
+        path: &str,
+        ids: &[String],
+    ) -> Result<Vec<String>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_facts(|facts| {
+            let known = facts.names.get(path).and_then(Dated::fresh);
+            let knows_all = known.is_some_and(|known| ids.iter().all(|id| known.contains_key(id)));
+            if !knows_all && facts.names_read.insert(path.to_owned()) {
+                let listed: Result<Vec<T>, Error> = self.pages(path, &[("limit", "100")], "names");
+                let listed = match listed {
+                    // A token that can't see them is still good for the Issues.
+                    Err(error) if matches!(error.kind, Kind::NotFound | Kind::Auth) => Vec::new(),
+                    listed => listed?,
+                };
+                let names = listed.into_iter().map(Named::into_id_and_name).collect();
+                facts.names.insert(path.to_owned(), Dated::new(names));
+            }
+            let known = facts.names.get(path).map(Dated::value);
+            let names = ids.iter().filter_map(|id| known?.get(id).cloned());
+            Ok(names.collect())
+        })
+    }
+
+    /// What else there is to show about a task.
+    fn extra(&self, me: &Me, task: &Task) -> Result<Extra, Error> {
+        let workspace = format!("/workspaces/{}", me.workspace_id);
+        let labels = format!("{workspace}/projects/{}/labels", task.project_id);
+        let members = format!("{workspace}/members");
+        Ok(Extra {
+            priority: match task.priority.as_str() {
+                "urgent" => Some(Priority::Urgent),
+                "high" => Some(Priority::High),
+                "medium" => Some(Priority::Medium),
+                "low" => Some(Priority::Low),
+                // `none`, or one a newer Orbit added.
+                _ => None,
+            },
+            updated_at: task.updated_at.as_deref().and_then(clock::parse),
+            labels: self.names::<Label>(&labels, &task.label_ids)?,
+            assignees: self.names::<Member>(&members, &task.assignee_ids)?,
+        })
+    }
+
     /// Reads `what` is at this path. Orbit doesn't tell what is missing from
     /// what the token can't see.
     fn read<T: DeserializeOwned>(
@@ -321,7 +414,8 @@ impl Orbit {
     fn issue(&self, me: &Me, task: Task) -> Result<Issue, Error> {
         let state = self.state(me, &task.project_id, &task.status_id)?;
         let current_cycle = self.current_cycle(me, &task.project_id)?;
-        Ok(task.into_issue(state, current_cycle.as_deref()))
+        let extra = self.extra(me, &task)?;
+        Ok(task.into_issue(state, current_cycle.as_deref(), extra))
     }
 
     fn task(&self, me: &Me, key: &str) -> Result<Task, Error> {
@@ -355,7 +449,10 @@ impl Orbit {
         let plan = rules.plan(&state, stays_assigned, || {
             self.find_state(me, &task.project_id, |states| rules.target(states))
         })?;
-        let issue = task.clone().into_issue(state, current_cycle.as_deref());
+        let extra = self.extra(me, &task)?;
+        let issue = task
+            .clone()
+            .into_issue(state, current_cycle.as_deref(), extra);
         Ok(plan.follow(issue, |target, assigns| {
             let assignees = task.assignee_ids.iter().chain([&me.user_id]);
             let change = Change {
@@ -375,7 +472,7 @@ fn task_path(me: &Me, key: &str) -> String {
 
 impl Task {
     /// `current_cycle` is the one of its project.
-    fn into_issue(self, state: State, current_cycle: Option<&str>) -> Issue {
+    fn into_issue(self, state: State, current_cycle: Option<&str>, extra: Extra) -> Issue {
         let cycle = self.cycle_id.as_deref();
         Issue {
             is_in_current_cycle: current_cycle.map(|current| cycle == Some(current)),
@@ -385,6 +482,7 @@ impl Task {
             state: state.name,
             native_kind: state.kind,
             position: Some(state.position),
+            extra,
         }
     }
 }
@@ -420,15 +518,9 @@ impl Tracker for Orbit {
 
 impl Cycle {
     fn is_on(&self, now: Time) -> bool {
-        let bounds = (parse_time(&self.starts_at), parse_time(&self.ends_at));
+        let bounds = (clock::parse(&self.starts_at), clock::parse(&self.ends_at));
         matches!(bounds, (Some(start), Some(end)) if start <= now && now < end)
     }
-}
-
-/// Reads a time as in RFC 3339.
-fn parse_time(text: &str) -> Option<Time> {
-    let time = OffsetDateTime::parse(text, &Rfc3339).ok()?;
-    Time::try_from(time.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
 impl Status {

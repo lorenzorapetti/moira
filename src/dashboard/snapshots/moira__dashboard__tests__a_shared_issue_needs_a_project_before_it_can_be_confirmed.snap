@@ -6,7 +6,7 @@ expression: draw(&mut app)
 "│ / search projects, branches, issue keys and titles                                                                             │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
-"│  issue                                                             worktree                             PR               tabs  │"
+"│  issue                                       priority     labels           worktree                     PR               tabs  │"
 "│ ▾ api  ~/api · 2 issues                                                                                                        │"
 "│  Rotate the keys         ╭ New Worktree for ENG-1 ──────────────────────────────────────────────────╮                          │"
 "│  OPS-9 · Todo            │ Gift cards                                                               │                          │"

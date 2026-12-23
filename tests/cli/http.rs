@@ -184,7 +184,8 @@ pub const COLLEAGUE_ID: &str = "01a00000-0000-7000-8000-000000000005";
 
 /// Orbit's public API with the project `MOIRA`. My Issues there are MOIRA-9
 /// (Todo), MOIRA-6 (In Progress), MOIRA-8 (Done) and MOIRA-5 (Cancelled). Its
-/// replies follow the OpenAPI document of Orbit 0.6.0.
+/// replies follow the OpenAPI document of Orbit 0.6.0, and those with labels and
+/// members what a newer Orbit says.
 pub struct Orbit {
     pub server: Server,
 }
@@ -199,6 +200,8 @@ impl Orbit {
             (Self::projects(), "projects"),
             (Self::statuses(), "statuses"),
             (Self::cycles(), "cycles"),
+            (Self::labels(), "labels"),
+            (Self::members(), "members"),
             (Self::mine(), "mine_1"),
             (format!("{}&cursor=page-2", Self::mine()), "mine_2"),
         ] {
@@ -219,6 +222,16 @@ impl Orbit {
 
     pub fn cycles() -> String {
         format!("{WORKSPACE}/projects/{PROJECT_ID}/cycles")
+    }
+
+    /// The names of the labels.
+    pub fn labels() -> String {
+        format!("{WORKSPACE}/projects/{PROJECT_ID}/labels?limit=100")
+    }
+
+    /// The names of the members of the workspace.
+    pub fn members() -> String {
+        format!("{WORKSPACE}/members?limit=100")
     }
 
     /// The first page of my Issues.
@@ -365,7 +378,7 @@ impl Linear {
 /// (Done), #4 (Not planned) and #6 (Duplicate). Of three branches asked for
 /// together, the first has the open PR #51, the second the merged PR #47 and the
 /// last none. Its replies were recorded, and then the names, titles and numbers
-/// replaced.
+/// replaced. The last update, the labels and the assignees of #42 were added by hand.
 pub struct Github {
     pub server: Server,
 }

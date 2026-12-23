@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "user_id": "01a00000-0000-7000-8000-000000000002",
+      "display_name": "Ada Lovelace"
+    },
+    {
+      "user_id": "01a00000-0000-7000-8000-000000000005",
+      "display_name": "Grace Hopper"
+    }
+  ],
+  "next_cursor": null
+}

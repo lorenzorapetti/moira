@@ -24,11 +24,13 @@ use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
 use crate::issue_branch::Suggested;
 use crate::list::{ListedIssue, PrLookup, Row, Worktree};
 use crate::open::{ChosenSession, Destination};
-use crate::tracker::Position;
+use crate::tracker::{Extra, Position, Priority};
 use crate::wt::{Hook, Hooks, Unmanaged};
 
 const SECOND: Time = 1000;
 const MINUTE: Time = 60 * SECOND;
+const HOUR: Time = 60 * MINUTE;
+const DAY: Time = 24 * HOUR;
 /// The clock of every screen.
 const NOW: Time = 100_000 * MINUTE;
 
@@ -75,8 +77,13 @@ fn api() -> Row {
     row.tracker = Some(last(NOW - 3 * MINUTE));
     row.every_issue_refresh = Some(LastRefresh::default());
     row.forge = Some(last(NOW - 30 * SECOND));
+    let mut keys = listed("OPS-9", "Rotate the keys", "Todo", StateKind::Open);
+    // Too long for its column.
+    let labels = ["infrastructure", "security", "keys"];
+    keys.details.extra = extra(Some(Priority::Medium), 40 * DAY, &labels, &["Ada Lovelace"]);
     row.issues = vec![
-        listed("OPS-9", "Rotate the keys", "Todo", StateKind::Open),
+        keys,
+        // The Tracker says nothing else about it.
         listed("OPS-7", "Rate limits", "Doing", StateKind::Started),
     ];
     row
@@ -84,6 +91,17 @@ fn api() -> Row {
 
 fn listed(key: &str, title: &str, state: &str, kind: StateKind) -> ListedIssue {
     fixtures::listed(key, title, state, kind, NOW - 3 * MINUTE)
+}
+
+/// What else a Tracker says about an Issue that changed this long ago.
+fn extra(priority: Option<Priority>, age: Time, labels: &[&str], assignees: &[&str]) -> Extra {
+    let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    Extra {
+        priority,
+        updated_at: Some(NOW - age),
+        labels: owned(labels),
+        assignees: owned(assignees),
+    }
 }
 
 fn shop() -> Row {
@@ -129,16 +147,32 @@ fn shop() -> Row {
     row.unmanaged = vec![Unmanaged {
         path: "/code/shop.detached".to_owned(),
     }];
-    row.issues = vec![
-        listed("ENG-12", "Fix the login", "Started", StateKind::Started),
-        listed("ENG-41", "Gift cards", "Backlog", StateKind::Open),
-    ];
+    let mut login = listed("ENG-12", "Fix the login", "Started", StateKind::Started);
+    login.details.extra = extra(
+        Some(Priority::Urgent),
+        2 * HOUR,
+        &["bug"],
+        &["Ada Lovelace"],
+    );
+    let gift_cards = || {
+        let mut issue = listed("ENG-41", "Gift cards", "Backlog", StateKind::Open);
+        issue.details.extra = extra(
+            Some(Priority::Low),
+            3 * DAY,
+            &["feature", "shop"],
+            &["Ada Lovelace"],
+        );
+        issue
+    };
+    let mut cart = listed("ENG-30", "Empty the cart", "Todo", StateKind::Open);
+    let assignees = ["Grace Hopper", "Linus Torvalds"];
+    cart.details.extra = extra(Some(Priority::High), 20 * MINUTE, &[], &assignees);
+    let mut refunds = listed("ENG-44", "Refunds", "Todo", StateKind::Open);
+    // Nobody has it.
+    refunds.details.extra = extra(None, 65 * DAY, &["bug", "payments", "shop"], &[]);
+    row.issues = vec![login, gift_cards()];
     // Mine is in both lists.
-    row.every_issue = vec![
-        listed("ENG-41", "Gift cards", "Backlog", StateKind::Open),
-        listed("ENG-30", "Empty the cart", "Todo", StateKind::Open),
-        listed("ENG-44", "Refunds", "Todo", StateKind::Open),
-    ];
+    row.every_issue = vec![gift_cards(), cart, refunds];
     row.every_issue_refresh = Some(last(NOW - 4 * MINUTE));
     row
 }

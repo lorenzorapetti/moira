@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cache::TrackerFile;
-use crate::clock;
+use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::{Budget, Limit};
@@ -38,6 +38,36 @@ pub struct Issue {
     /// current cycle, or moira didn't learn it.
     #[serde(default)]
     pub is_in_current_cycle: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What else a Tracker says about an Issue, which only the dashboard shows. A part is
+/// empty if the Tracker has no such thing, the Issue lacks it, or moira didn't learn it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Extra {
+    #[serde(default)]
+    pub priority: Option<Priority>,
+    /// When it last changed, as the Tracker says.
+    #[serde(default)]
+    pub updated_at: Option<Time>,
+    /// The names of its labels in the Tracker's order, of which moira may know only the
+    /// first few.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The names of those it is assigned to.
+    #[serde(default)]
+    pub assignees: Vec<String>,
+}
+
+/// How much an Issue matters, where its Tracker says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Urgent,
+    High,
+    Medium,
+    Low,
 }
 
 impl Issue {
@@ -239,6 +269,22 @@ mod tests {
         });
         assert_eq!(answers.each.len(), questions);
         answers.down.is_some()
+    }
+
+    #[test]
+    fn an_issue_cached_before_moira_knew_more_about_it_still_loads() {
+        let cached = serde_json::json!({
+            "key": "ENG-12",
+            "title": "Fix the login",
+            "url": "https://linear.app/lab/issue/ENG-12",
+            "state": "Todo",
+            "native_kind": "open",
+            "position": {"stage": 2, "position": 2000.0},
+            "is_in_current_cycle": true,
+        });
+        let issue: Issue = serde_json::from_value(cached).unwrap();
+        assert_eq!(issue.key, "ENG-12");
+        assert_eq!(issue.extra, Extra::default());
     }
 
     #[test]

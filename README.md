@@ -230,6 +230,21 @@ What `g`, `a`, `f` and `C` choose holds for the views of all accounts, and the W
 current_cycle = true
 ```
 
+Between an Issue and its Worktree, the view of an account has two more columns with what else the Tracker says about the Issue:
+
+| Column | First line | Second line |
+| --- | --- | --- |
+| `priority` | Its priority: `‼ urgent`, `↑ high`, `= medium` or `↓ low` | How long ago it last changed in the Tracker, such as `2h ago` |
+| `labels` | Its first label, and `+2` for two more | Who it is assigned to, only while `a` shows everybody's Issues |
+
+What an Issue lacks stays empty, and so does what its Tracker doesn't have:
+
+- **GitHub** has no priority for an Issue. The assignees are their logins, the first with `+1` for one more.
+- **Linear** has one assignee. moira asks for the first five labels of an Issue, so it never shows more than `+4`.
+- **Orbit** needs a token that may read the labels of the project and the members of the workspace. Without that, the labels and the assignees stay empty.
+
+A terminal with fewer than 112 columns has no room for `labels`. The Worktrees, the detail layout, the picker and `moira list` show none of this. Issues that were fetched before moira knew these facts get them with the next refresh.
+
 Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
 
 The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins. `[keys.new_worktree]` does the same for all its dialogs, with `confirm`, `cancel` and `next_field`, except that only `ctrl-c` quits from a dialog:

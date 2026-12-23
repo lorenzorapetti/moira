@@ -4,18 +4,20 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clock;
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::graphql::{Nodes, Page, pages};
 use crate::http::{Budget, BudgetHeaders, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{Answers, Issue, Position, State, Tracker};
+use crate::tracker::{Answers, Extra, Issue, Position, Priority, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.
 const PAGE: usize = 250;
 
-/// The text of a query that reads what moira shows of an Issue.
+/// The text of a query that reads what moira shows of an Issue. Each label counts in
+/// Linear's budget of work whether the Issue has it or not, so it asks for few of them.
 macro_rules! with_issue_fields {
     ($text:literal) => {
         concat!(
@@ -24,6 +26,7 @@ macro_rules! with_issue_fields {
 fragment IssueFields on Issue {
   identifier title url state { id name type position }
   cycle { id } cycleTeam: team { activeCycle { id } }
+  priority updatedAt labels(first: 5) { nodes { name } } assignedTo: assignee { name }
 }"
         )
     };
@@ -230,6 +233,26 @@ struct LinearIssue {
     /// Its team, by another name than where moira also asks for the team's states.
     #[serde(default, rename = "cycleTeam")]
     team: CycleTeam,
+    /// From 1 for urgent to 4 for low. 0 without one.
+    #[serde(default)]
+    priority: f64,
+    #[serde(default, rename = "updatedAt")]
+    updated_at: Option<String>,
+    #[serde(default)]
+    labels: Labels,
+    /// By another name than where moira also asks who that is.
+    #[serde(default, rename = "assignedTo")]
+    assignee: Option<Named>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct Labels {
+    nodes: Vec<Named>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Named {
+    name: String,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -452,7 +475,23 @@ impl LinearIssue {
     fn into_issue(self) -> Issue {
         let state = self.state.into_state();
         let current = self.team.active_cycle;
+        let priorities = [
+            Priority::Urgent,
+            Priority::High,
+            Priority::Medium,
+            Priority::Low,
+        ];
+        let mut priorities = [1.0, 2.0, 3.0, 4.0].into_iter().zip(priorities);
+        let priority = priorities.find(|(number, _)| *number == self.priority);
+        let labels = self.labels.nodes.into_iter();
+        let extra = Extra {
+            priority: priority.map(|(_, priority)| priority),
+            updated_at: self.updated_at.as_deref().and_then(clock::parse),
+            labels: labels.map(|label| label.name).collect(),
+            assignees: self.assignee.into_iter().map(|user| user.name).collect(),
+        };
         Issue {
+            extra,
             key: self.identifier,
             title: self.title,
             url: self.url,

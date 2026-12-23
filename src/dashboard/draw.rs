@@ -398,6 +398,17 @@ fn describe_age(age: Time) -> String {
     }
 }
 
+/// How long ago something was, in words that stay short for years.
+fn ago(age: Time) -> String {
+    let days = age / (1440 * MINUTE);
+    match days {
+        0..14 => format!("{} ago", describe_age(age)),
+        14..70 => format!("{}w ago", days / 7),
+        70..365 => format!("{}mo ago", days / 30),
+        _ => format!("{}y ago", days / 365),
+    }
+}
+
 fn spinner(now: Time) -> char {
     let steps = u64::try_from(SPINNER.len()).expect("it is short");
     let step = usize::try_from(now / SPINNER_STEP % steps).expect("it is below the length");

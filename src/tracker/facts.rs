@@ -20,6 +20,11 @@ impl<T> Dated<T> {
         Self { read_at, value }
     }
 
+    /// The fact, however old it is.
+    pub fn value(&self) -> &T {
+        &self.value
+    }
+
     /// The fact, unless it is too old. One from the future comes from a clock
     /// that was wrong.
     pub fn fresh(&self) -> Option<&T> {

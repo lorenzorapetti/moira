@@ -15,6 +15,8 @@ use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::daemon::Daemon;
 use crate::http::{Github, Linear, Orbit, USER_ID};
@@ -500,6 +502,70 @@ fn a_started_github_issue_keeps_its_place() {
     let run = sandbox.moira_in("home/moira", &["start", "#42"]);
     assert_eq!(run.code, Some(0), "{run:?}");
     assert_eq!(shown_states(&sandbox), ["Open", "In progress", "In review"]);
+}
+
+/// This long ago, as the Trackers write a time.
+fn ago(time: Duration) -> String {
+    let then = OffsetDateTime::now_utc() - time;
+    then.format(&Rfc3339).expect("it is a time of this era")
+}
+
+/// A bit more than two hours.
+const TWO_HOURS: Duration = Duration::from_secs(2 * 60 * 60 + 60);
+
+/// Refreshes, and waits until the view of the only account shows `always`. What is in
+/// `of_everybody` must only be there once it shows everybody's Issues.
+fn wait_for_facts(sandbox: &Sandbox, always: &[&str], of_everybody: &[&str]) {
+    assert_eq!(refresh(sandbox).code, Some(0));
+    let mut terminal = Terminal::start_without_rex(sandbox, &["dashboard", "--view", "lab"]);
+    for text in always {
+        terminal.wait_for(text);
+    }
+    let screen = terminal.screen();
+    for text in of_everybody {
+        assert!(!screen.contains(text), "{screen}");
+    }
+    terminal.type_text("a");
+    for text in of_everybody {
+        terminal.wait_for(text);
+    }
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
+fn it_shows_what_else_linear_says_about_an_issue() {
+    let linear = Linear::start();
+    let mut mine = Linear::fixture("mine");
+    mine["data"]["issues"]["nodes"][0]["updatedAt"] = json!(ago(TWO_HOURS));
+    let operation = Linear::operation("Issues");
+    linear.server.reply(&operation, 200, &mine.to_string());
+    let sandbox = linear::sandbox(&linear);
+    wait_for_facts(&sandbox, &["↑ high", "2h ago", "bug +1"], &["Ada Lovelace"]);
+}
+
+#[test]
+fn it_shows_what_else_orbit_says_about_an_issue() {
+    let orbit = Orbit::start();
+    orbit.has_every_issue();
+    let mut mine: Value = serde_json::from_str(&crate::http::fixture("mine_1")).unwrap();
+    mine["items"][0]["updated_at"] = json!(ago(TWO_HOURS));
+    orbit.server.reply(&Orbit::mine(), 200, &mine.to_string());
+    let sandbox = sandbox(&orbit);
+    // Orbit knows labels and people by their IDs.
+    wait_for_facts(&sandbox, &["↑ high", "2h ago", "bug +1"], &["Grace Hopper"]);
+}
+
+/// It has no priorities.
+#[test]
+fn it_shows_what_else_github_says_about_an_issue() {
+    let github = Github::start();
+    let mut mine = Github::fixture("mine");
+    let issues = &mut mine["data"]["repository"]["issues"];
+    issues["nodes"][0]["updatedAt"] = json!(ago(TWO_HOURS));
+    github.answers("Issues", &mine);
+    let sandbox = github::sandbox(&github);
+    wait_for_facts(&sandbox, &["2h ago", "bug +1"], &["octocat +1"]);
 }
 
 #[test]

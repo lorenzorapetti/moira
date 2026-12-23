@@ -13,12 +13,14 @@ use crate::clock::Time;
 use crate::config::{self, StateKind};
 use crate::dashboard::app::{App, Group, Grouping, IssueFilter, Title, View};
 use crate::dashboard::draw::{
-    GROUP, OLD, SELECTED, age_line, block, checks_line, checks_sign, current_checks, failure_mark,
-    git_line, highlight, kind_color, pr_state, shorten, spaced, spinner, start_hint, tabs_line,
+    GROUP, OLD, SELECTED, age_line, ago, block, checks_line, checks_sign, current_checks,
+    failure_mark, git_line, highlight, kind_color, pr_state, shorten, spaced, spinner, start_hint,
+    tabs_line,
 };
 use crate::dashboard::shown::{Item, Shown, names};
 use crate::list::{Details, Issue, PrLookup, Worktree};
 use crate::project;
+use crate::tracker::Priority;
 
 /// The room between two columns.
 const GAP: usize = 3;
@@ -26,6 +28,10 @@ const GAP: usize = 3;
 const MARGIN: usize = 2;
 const PR_WIDTH: usize = 14;
 const TABS_WIDTH: usize = 6;
+const PRIORITY_WIDTH: usize = 10;
+const LABELS_WIDTH: usize = 14;
+/// From this many columns on, there is room for the labels.
+const WIDE: usize = 110;
 
 /// A column of the table layout. Each holds two facts that belong together, one above
 /// the other.
@@ -33,6 +39,10 @@ const TABS_WIDTH: usize = 6;
 enum Column {
     Worktree,
     Issue,
+    /// With the last update, only in the views of Issues.
+    Priority,
+    /// With the assignees, only in the views of Issues that are wide enough.
+    Labels,
     Pr,
     Tabs,
 }
@@ -42,7 +52,7 @@ enum Look {
     /// One line with a bit of everything, for the list next to the pane.
     List,
     /// Two lines, in columns of these widths.
-    Table([(Column, usize); 4]),
+    Table(Vec<(Column, usize)>),
 }
 
 /// The lines of the selected row among all of them.
@@ -124,23 +134,33 @@ impl Look {
         if matches!(app.layout, config::Layout::Detail) {
             return Self::List;
         }
-        let room = width.saturating_sub(MARGIN + 3 * GAP + PR_WIDTH + TABS_WIDTH);
-        // What the view lists comes first, and a title needs more room than a branch.
         let shows_issues = app.view.shows_issues();
-        let worktree = room * if shows_issues { 36 } else { 42 } / 100;
+        // More about each Issue, since most have no Worktree to say anything about.
+        let mut fixed = Vec::new();
+        if shows_issues {
+            fixed.push((Column::Priority, PRIORITY_WIDTH));
+            if width >= WIDE {
+                fixed.push((Column::Labels, LABELS_WIDTH));
+            }
+        }
+        let ends = [(Column::Pr, PR_WIDTH), (Column::Tabs, TABS_WIDTH)];
+        let taken = fixed.iter().chain(&ends).map(|(_, width)| width + GAP);
+        let room = width.saturating_sub(MARGIN + GAP + taken.sum::<usize>());
+        // What the view lists comes first, and a title needs more room than a branch.
+        let worktree = room * if shows_issues { 40 } else { 42 } / 100;
         let worktree = (Column::Worktree, worktree);
         let issue = (Column::Issue, room - worktree.1);
-        let (first, second) = if shows_issues {
-            (issue, worktree)
+        let mut columns = if shows_issues {
+            vec![issue]
         } else {
-            (worktree, issue)
+            vec![worktree, issue]
         };
-        Self::Table([
-            first,
-            second,
-            (Column::Pr, PR_WIDTH),
-            (Column::Tabs, TABS_WIDTH),
-        ])
+        columns.extend(fixed);
+        if shows_issues {
+            columns.push(worktree);
+        }
+        columns.extend(ends);
+        Self::Table(columns)
     }
 
     /// The names of the columns.
@@ -250,6 +270,8 @@ impl Column {
         match self {
             Self::Worktree => "worktree",
             Self::Issue => "issue",
+            Self::Priority => "priority",
+            Self::Labels => "labels",
             Self::Pr => "PR",
             Self::Tabs => "tabs",
         }
@@ -276,6 +298,31 @@ impl Column {
                 ]
             }
             Self::Issue => issue_cells(app, shown, now),
+            Self::Priority => {
+                let Some(extra) = shown.item.details().map(|details| &details.extra) else {
+                    return Default::default();
+                };
+                let updated = extra.updated_at.map(|at| ago(now.saturating_sub(at)));
+                [
+                    extra.priority.map(priority).unwrap_or_default().into(),
+                    updated.unwrap_or_default().dark_gray().into(),
+                ]
+            }
+            Self::Labels => {
+                let Some(extra) = shown.item.details().map(|details| &details.extra) else {
+                    return Default::default();
+                };
+                // Mine are all mine.
+                let assignees: &[String] = if app.shows_every_issue {
+                    &extra.assignees
+                } else {
+                    &[]
+                };
+                [
+                    first_of(&extra.labels, Style::new(), width),
+                    first_of(assignees, Style::new().dark_gray(), width),
+                ]
+            }
             Self::Pr => {
                 let Some(worktree) = worktree else {
                     return Default::default();
@@ -297,17 +344,27 @@ impl Column {
     }
 }
 
-/// The branch of a row, or how to get a Worktree for an Issue without one. How many more
-/// Worktrees there are stays when the branch is too long for the width.
+/// The branch of a row, or how to get a Worktree for an Issue without one.
 fn worktree_line(app: &App, shown: &Shown, style: Style, width: usize) -> Line<'static> {
     let [_, in_branch, ..] = &shown.matches;
     let Some(first) = shown.worktree() else {
         return start_hint(app).into();
     };
-    let mut spans = highlight(&first.branch, in_branch, style);
-    let more = shown.item.more_worktrees();
-    if !more.is_empty() {
-        let count = format!(" +{}", more.len()).yellow();
+    let branch = highlight(&first.branch, in_branch, style);
+    let more = shown.item.more_worktrees().len();
+    with_more(branch, more, Style::new().yellow(), width)
+}
+
+/// Something with how many more of it there are, which stays when the text is too long
+/// for the width.
+fn with_more(
+    mut spans: Vec<Span<'static>>,
+    more: usize,
+    style: Style,
+    width: usize,
+) -> Line<'static> {
+    if more > 0 {
+        let count = Span::styled(format!(" +{more}"), style);
         let room = width.saturating_sub(count.width());
         if Line::from(spans.clone()).width() > room {
             spans = fit(spans.into(), room);
@@ -315,6 +372,25 @@ fn worktree_line(app: &App, shown: &Shown, style: Style, width: usize) -> Line<'
         spans.push(count);
     }
     spans.into()
+}
+
+/// The first of some names, with how many more there are.
+fn first_of(names: &[String], style: Style, width: usize) -> Line<'static> {
+    let Some((first, more)) = names.split_first() else {
+        return Line::default();
+    };
+    let first = vec![Span::styled(first.clone(), style)];
+    with_more(first, more.len(), Style::new().dark_gray(), width)
+}
+
+/// How much an Issue matters, with a sign that tells it without its colour.
+fn priority(priority: Priority) -> Span<'static> {
+    match priority {
+        Priority::Urgent => "‼ urgent".red(),
+        Priority::High => "↑ high".yellow(),
+        Priority::Medium => "= medium".into(),
+        Priority::Low => "↓ low".dark_gray(),
+    }
 }
 
 /// The title of the Issue of a row, and below it the key with what else there is to say.

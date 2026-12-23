@@ -402,13 +402,35 @@ fn a_project_the_token_no_longer_sees_is_not_found() {
     assert!(orbit.server.take_paths().contains(&Orbit::ME.to_owned()));
 }
 
+/// Their names are only for the dashboard.
+#[test]
+fn a_token_that_cannot_read_labels_or_members_still_gets_the_issues() {
+    let orbit = Orbit::start();
+    orbit.fails(&Orbit::labels(), 404, "not_found");
+    orbit.fails(&Orbit::members(), 403, "insufficient_scope");
+    let sandbox = sandbox(&orbit);
+
+    for _ in 0..2 {
+        assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
+    }
+
+    assert_eq!(list(&sandbox, &orbit)["projects"][0]["issues"], my_issues());
+}
+
 #[test]
 fn states_and_my_user_id_are_not_read_again() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
     sandbox.moira(&["refresh"]);
     let paths = orbit.server.take_paths();
-    for path in [Orbit::ME, &Orbit::projects(), &Orbit::statuses()] {
+    let (labels, members) = (Orbit::labels(), Orbit::members());
+    for path in [
+        Orbit::ME,
+        &Orbit::projects(),
+        &Orbit::statuses(),
+        &labels,
+        &members,
+    ] {
         assert_eq!(paths.iter().filter(|asked| *asked == path).count(), 1);
     }
 

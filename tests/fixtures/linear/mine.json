@@ -21,6 +21,21 @@
             "name": "Todo",
             "type": "unstarted",
             "position": 2000
+          },
+          "priority": 2,
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "labels": {
+            "nodes": [
+              {
+                "name": "bug"
+              },
+              {
+                "name": "api"
+              }
+            ]
+          },
+          "assignedTo": {
+            "name": "Ada Lovelace"
           }
         },
         {
@@ -32,6 +47,14 @@
             "name": "In Progress",
             "type": "started",
             "position": 2.5
+          },
+          "priority": 0,
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "labels": {
+            "nodes": []
+          },
+          "assignedTo": {
+            "name": "Ada Lovelace"
           }
         },
         {

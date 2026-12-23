@@ -6,7 +6,7 @@ use crate::config::{StateKind, TrackerKind};
 use crate::error::Error;
 use crate::forge::{Checks, Counts, Mergeability, PrState, PullRequest};
 use crate::list::{Details, Issue, ListedIssue, PrLookup, Row, SourceRow, Worktree};
-use crate::tracker::Position;
+use crate::tracker::{Extra, Position};
 use crate::wt::{Changes, Divergence, GitState};
 
 /// The states of the Tracker, in its order. It has no position for any other.
@@ -198,5 +198,6 @@ fn details(key: &str, title: &str, state: &str, kind: StateKind) -> Details {
         category: category.to_owned(),
         kind,
         is_in_current_cycle: None,
+        extra: Extra::default(),
     }
 }

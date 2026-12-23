@@ -19,7 +19,7 @@ use crate::parallel;
 use crate::project;
 use crate::reconcile::{self, Stale};
 use crate::state::{self, State, Store};
-use crate::tracker::{self, Position};
+use crate::tracker::{self, Extra, Position};
 use crate::worktrees::{self, Worktrees};
 use crate::wt::{self, GitState, Unmanaged, Wt};
 use crate::zoxide;
@@ -175,6 +175,9 @@ pub struct Details {
     /// current cycle, as far as moira knows.
     #[serde(skip)]
     pub is_in_current_cycle: Option<bool>,
+    /// What only the dashboard shows.
+    #[serde(skip)]
+    pub extra: Extra,
 }
 
 impl Details {
@@ -188,6 +191,7 @@ impl Details {
             kind: category.kind,
             position: issue.position,
             is_in_current_cycle: issue.is_in_current_cycle,
+            extra: issue.extra.clone(),
         }
     }
 

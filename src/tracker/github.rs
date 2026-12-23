@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+use crate::clock;
 use crate::config::{BaseUrl, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::Repository;
@@ -18,7 +19,7 @@ use crate::http::{Budget, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::{Issue, Position, State, Tracker};
+use crate::tracker::{Extra, Issue, Position, State, Tracker};
 
 /// A query with planning statuses, and the same for a GitHub that doesn't know
 /// them.
@@ -32,7 +33,8 @@ macro_rules! issue_fields {
         concat!(
             "
 fragment IssueFields on Issue {
-  number title url state stateReason ",
+  number title url state stateReason updatedAt
+  labels(first: 10) { nodes { name } } assigned: assignees(first: 10) { nodes { login } } ",
             $status,
             "
 }"
@@ -246,6 +248,24 @@ struct GithubIssue {
     #[serde(flatten)]
     closing: Closing,
     status: Option<PlanningStatus>,
+    #[serde(default, rename = "updatedAt")]
+    updated_at: Option<String>,
+    /// The first few.
+    #[serde(default)]
+    labels: Option<Nodes<Label>>,
+    /// The first few, by another name than where moira also asks who they are.
+    #[serde(default, rename = "assigned")]
+    assignees: Option<Nodes<Assignee>>,
+}
+
+#[derive(Deserialize)]
+struct Assignee {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Label {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -533,6 +553,15 @@ impl GithubIssue {
                 (state.name, state.kind, Some(state.position))
             }
         };
+        let labels = self.labels.into_iter().flat_map(|labels| labels.nodes);
+        let assignees = self.assignees.into_iter().flat_map(|users| users.nodes);
+        let extra = Extra {
+            // An Issue has none.
+            priority: None,
+            updated_at: self.updated_at.as_deref().and_then(clock::parse),
+            labels: labels.map(|label| label.name).collect(),
+            assignees: assignees.map(|user| user.login).collect(),
+        };
         Issue {
             key: format!("#{}", self.number),
             title: self.title,
@@ -542,6 +571,7 @@ impl GithubIssue {
             position,
             // Its Issues have no cycles.
             is_in_current_cycle: None,
+            extra,
         }
     }
 }

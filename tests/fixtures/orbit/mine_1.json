@@ -7,11 +7,14 @@
       "status_id": "01a00000-0000-7000-8000-000000000011",
       "title": "Write the guide",
       "description": "Some *Markdown*.",
-      "priority": "none",
+      "priority": "high",
       "assignee_ids": [
         "01a00000-0000-7000-8000-000000000002"
       ],
-      "label_ids": [],
+      "label_ids": [
+        "01a00000-0000-7000-8000-000000000031",
+        "01a00000-0000-7000-8000-000000000032"
+      ],
       "due_start_at": null,
       "due_at": null,
       "recurrence": null,

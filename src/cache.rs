@@ -664,6 +664,7 @@ mod tests {
             native_kind: StateKind::Open,
             position: None,
             is_in_current_cycle: None,
+            extra: crate::tracker::Extra::default(),
         }
     }
 
