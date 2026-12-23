@@ -1,8 +1,8 @@
-//! Which branch `moira open KEY` opens for an Issue.
+//! Which branch `moira open KEY` opens for an Issue, and which one the dashboard suggests.
 
 use crate::cache::TrackerFile;
 use crate::clock;
-use crate::config::Config;
+use crate::config::{Config, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::issue_key;
 use crate::links;
@@ -54,13 +54,8 @@ pub fn choose(config: &Config, wt: &Wt, asked: &Asked) -> Result<IssueBranch, Er
         Some(branch) => branch,
         None => {
             let (tracker, issue) = fetched?;
-            let named = name_new(asked, tracker.as_ref(), &issue);
-            if let Err(error) = &named {
-                let source = config.tracker(project).expect("a key is of a Tracker");
-                let file = TrackerFile::of(&source);
-                file.source_file().record_rate_limit(error);
-            }
-            named?
+            let source = config.tracker(project).expect("a key is of a Tracker");
+            name_new(asked, &source, tracker.as_ref(), &issue)?
         }
     };
     Ok(IssueBranch { branch, warnings })
@@ -124,13 +119,31 @@ fn only_one(found: &[&str], several: &str) -> Result<Option<String>, Error> {
 
 /// Names the branch of a new Worktree. It can exist already, but not for
 /// another Issue.
-fn name_new(asked: &Asked, tracker: &dyn Tracker, issue: &Issue) -> Result<String, Error> {
+fn name_new(
+    asked: &Asked,
+    source: &TrackerOf,
+    tracker: &dyn Tracker,
+    issue: &Issue,
+) -> Result<String, Error> {
     let key = asked.key;
-    let branch = tracker
-        .suggested_branch(key)?
+    let branch = ask_for_name(source, tracker, key)?
         .unwrap_or_else(|| issue_key::branch_name(key, &issue.title));
     check_not_taken(asked, &branch)?;
     Ok(branch)
+}
+
+/// The Tracker's own name for the branch of an Issue, if it has one.
+fn ask_for_name(
+    source: &TrackerOf,
+    tracker: &dyn Tracker,
+    key: &str,
+) -> Result<Option<String>, Error> {
+    let suggested = tracker.suggested_branch(key);
+    if let Err(error) = &suggested {
+        let file = TrackerFile::of(source);
+        file.source_file().record_rate_limit(error);
+    }
+    suggested
 }
 
 /// Fails if the branch for the Issue is linked to another one.
@@ -171,12 +184,8 @@ pub fn suggest(
 ) -> Suggested {
     let source = projects.first().and_then(|project| config.tracker(project));
     let suggested = source.map_or(Ok(None), |source| {
-        let suggested = tracker::connect_if_allowed(&source, None)?.suggested_branch(key);
-        if let Err(error) = &suggested {
-            let file = TrackerFile::of(&source);
-            file.source_file().record_rate_limit(error);
-        }
-        suggested
+        let tracker = tracker::connect_if_allowed(&source, None)?;
+        ask_for_name(&source, tracker.as_ref(), key)
     });
     let (name, failure) = match suggested {
         Ok(name) => (name, None),

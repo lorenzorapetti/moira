@@ -1,5 +1,6 @@
 //! What the dashboard shows and what its keys do, without a terminal.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -8,15 +9,19 @@ use crate::cache::{LastRefresh, SourceKind};
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory, Text, WORKTREES};
 use crate::dashboard::actions::{
-    Destination, Named, Opening, Order, Outcome, Said, ToName, ToStart, UPDATED,
+    NameQuery, NamesFound, Opening, Order, Outcome, Said, ToStart, UPDATED,
 };
-use crate::dashboard::dialog::{Answer, Dialog, HooksDialog, Place, SessionDialog, StartDialog};
+use crate::dashboard::dialog::{
+    Answer, Dialog, HooksDialog, Left, Place, SessionDialog, StartDialog,
+};
+use crate::dashboard::input::Input;
 use crate::dashboard::search::{Matches, search};
 use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
 use crate::dashboard::states::{SharedState, by_state};
 use crate::error::{Error, Kind};
 use crate::keys::{self, Action, Key, Keys};
 use crate::list::{Details, ListedIssue, Row, SourceRow, Worktree};
+use crate::open::{ChosenSession, Destination};
 use crate::wt::Hooks;
 
 /// How long a message stays, for each of its lines.
@@ -110,10 +115,10 @@ pub enum Effect {
     Browse(String),
     Open(Order),
     /// Open the Tab of a Worktree, in this session.
-    HandOff(Destination, String),
+    HandOff(Destination, ChosenSession),
     Start(ToStart),
     /// Look up names for the branch in the dialog.
-    Suggest(ToName),
+    Suggest(NameQuery),
 }
 
 /// What an action does right now. There is only one at a time.
@@ -121,6 +126,8 @@ pub struct Work {
     pub what: String,
     /// The dialog to go back to if it is refused.
     start: Option<StartDialog>,
+    /// What was said about it before the user answered a question, to say it again.
+    said: Vec<Said>,
 }
 
 pub struct Group<'a> {
@@ -179,12 +186,14 @@ pub struct App {
     wants_current_cycle: bool,
     /// The names of the views that come first.
     view_order: Vec<Text>,
-    pub query: String,
+    pub query: Input,
     /// The keys go to the search box.
     pub is_searching: bool,
     /// Those of the views the user was in.
     cursors: BTreeMap<View, Cursor>,
     pub dialog: Option<Dialog>,
+    /// The one that shows once the user leaves the search box, whose keys it would get.
+    waiting: Option<Dialog>,
     pub work: Option<Work>,
     messages: Vec<Said>,
     /// Until when they stay.
@@ -209,10 +218,11 @@ impl App {
             issue_filter: IssueFilter::All,
             wants_current_cycle: config.dashboard.current_cycle,
             view_order: config.dashboard.view_order.clone(),
-            query: String::new(),
+            query: Input::default(),
             is_searching: false,
             cursors: BTreeMap::new(),
             dialog: None,
+            waiting: None,
             work: None,
             messages: Vec::new(),
             messages_until: 0,
@@ -384,8 +394,10 @@ impl App {
         self.tell(vec![Said::fine(message)], now);
     }
 
-    /// Shows several messages, which stay longer.
-    pub fn tell(&mut self, messages: Vec<Said>, now: Time) {
+    /// Shows several messages, which stay longer. Problems come first, because there may
+    /// be no room for all.
+    pub fn tell(&mut self, mut messages: Vec<Said>, now: Time) {
+        messages.sort_by_key(|said| !said.is_problem);
         let lines = Time::try_from(messages.len()).unwrap_or(1);
         self.messages = messages;
         self.messages_until = now + lines * MESSAGE_TIME;
@@ -423,8 +435,8 @@ impl App {
             return self.type_into_search(event);
         }
         // It clears the filter first, whatever else the user has on it.
-        if event.code == KeyCode::Esc && !self.query.is_empty() {
-            self.query.clear();
+        if event.code == KeyCode::Esc && !self.query.text().is_empty() {
+            self.query = Input::default();
             self.settle();
             return None;
         }
@@ -495,7 +507,7 @@ impl App {
             Some(Action::Open) => return self.open(),
             Some(Action::Start) => match self.to_start()? {
                 Ok(to_start) => {
-                    self.begin(format!("Starting {}", to_start.key), None);
+                    self.begin(format!("Starting {}", to_start.key), None, Vec::new());
                     return Some(Effect::Start(to_start));
                 }
                 Err(reason) => self.say(reason, now),
@@ -519,9 +531,9 @@ impl App {
         }
     }
 
-    fn begin(&mut self, what: String, start: Option<StartDialog>) {
+    fn begin(&mut self, what: String, start: Option<StartDialog>, said: Vec<Said>) {
         self.messages.clear();
-        self.work = Some(Work { what, start });
+        self.work = Some(Work { what, start, said });
     }
 
     /// Goes to the Worktree of the selected row, or asks how to make one for its Issue.
@@ -554,20 +566,21 @@ impl App {
             places.collect(),
             sharing.map(|project| project.path.clone()).collect(),
         );
-        let to_name = dialog.to_name();
+        let query = dialog.query();
         self.dialog = Some(Dialog::Start(dialog));
-        Some(Effect::Suggest(to_name))
+        Some(Effect::Suggest(query))
     }
 
     fn begin_opening(&mut self, order: Order, start: Option<StartDialog>) -> Effect {
-        self.begin(format!("Opening {}", order.opening.branch()), start);
+        let what = format!("Opening {}", order.opening.branch());
+        self.begin(what, start, Vec::new());
         Effect::Open(order)
     }
 
     /// The Issue of the selected row, or why it can't be Started.
     fn to_start(&self) -> Option<Result<ToStart, String>> {
         let shown = self.selected()?;
-        let project = shown.project().path.clone();
+        let projects = shown.projects.iter().map(|project| project.path.clone());
         let (key, branch) = match &shown.item {
             Item::Issue { key, .. } => ((*key).to_owned(), None),
             Item::Worktree(worktree) => match &worktree.issue {
@@ -575,7 +588,7 @@ impl App {
                 // Only a guess, and a Start changes the Tracker.
                 Some(issue) if issue.guess => {
                     return Some(Err(format!(
-                        "{} is only a guess: start it in the view of its account, or link it \
+                        "{} is only a guess: Start it in the view of its account, or link it \
                          with `moira link` first",
                         issue.key
                     )));
@@ -584,7 +597,7 @@ impl App {
             },
         };
         Some(Ok(ToStart {
-            project,
+            projects: projects.collect(),
             key,
             branch,
         }))
@@ -599,13 +612,9 @@ impl App {
         match action.filter(|_| !is_text) {
             Some(Action::Confirm) => return self.confirm(dialog, now),
             Some(Action::Cancel) => {
-                match dialog.cancel() {
-                    Ok(before) => self.dialog = Some(before),
-                    Err(message) => {
-                        if let Some(message) = message {
-                            self.say(message, now);
-                        }
-                    }
+                match dialog.leave() {
+                    Left::Back(before) => self.dialog = Some(*before),
+                    Left::Gone(said) => self.tell(said, now),
                 }
                 return None;
             }
@@ -620,13 +629,17 @@ impl App {
 
     fn confirm(&mut self, dialog: Dialog, now: Time) -> Option<Effect> {
         if self.snapshot.is_outdated {
-            self.tell(vec![Said::problem(UPDATED)], now);
+            let mut said = vec![Said::problem(UPDATED)];
+            if let Left::Gone(before) = dialog.leave() {
+                said.extend(before);
+            }
+            self.tell(said, now);
             return None;
         }
         match dialog.confirm() {
             Answer::Open(order, start) => Some(self.begin_opening(order, start)),
-            Answer::HandOff(destination, session) => {
-                self.begin(format!("Opening {}", destination.branch), None);
+            Answer::HandOff(destination, session, said) => {
+                self.begin(format!("Opening {}", destination.branch), None, said);
                 Some(Effect::HandOff(destination, session))
             }
             Answer::NotYet(dialog) => {
@@ -636,38 +649,52 @@ impl App {
         }
     }
 
-    /// Fills in the names that were looked up, if the dialog is still about that Issue.
-    pub fn name(&mut self, named: Named) {
+    /// Gives the names that were looked up to the dialog that asked for them, if it is
+    /// still there.
+    pub fn names_found(&mut self, names: NamesFound) {
+        let dialog = self.dialog.as_mut().or(self.waiting.as_mut());
         let refused = self.work.as_mut().and_then(|work| work.start.as_mut());
-        let start = match &mut self.dialog {
-            Some(Dialog::Start(start)) => Some(start),
-            _ => refused,
-        };
-        if let Some(start) = start {
-            start.name(named);
+        if let Some(start) = dialog.and_then(Dialog::start_mut).or(refused) {
+            start.take_names(names);
         }
+    }
+
+    /// Shows a dialog that nobody waits for, with what came of the action before it.
+    fn ask(&mut self, dialog: Dialog, mut said: Vec<Said>, now: Time) {
+        if self.is_searching {
+            said.push(Said::fine(
+                "There is a question: leave the search to see it",
+            ));
+            self.waiting = Some(dialog);
+        } else {
+            self.dialog = Some(dialog);
+        }
+        self.tell(said, now);
     }
 
     /// Ends the current action, and says what came of it.
     pub fn done(&mut self, said: Vec<Said>, now: Time) {
-        self.work = None;
-        self.tell(said, now);
+        let before = self.work.take().map(|work| work.said);
+        self.tell([before.unwrap_or_default(), said].concat(), now);
     }
 
     /// The same for a Worktree the user opened, which can lead to another question.
     pub fn opened(&mut self, outcome: Outcome, now: Time) {
-        let start = self.work.take().and_then(|work| work.start);
+        let start = self.work.as_mut().and_then(|work| work.start.take());
         match outcome {
             Outcome::Over(said) => self.done(said, now),
             Outcome::Refused(reason) => match start {
                 Some(mut start) => {
+                    self.work = None;
                     start.problem = Some(reason);
-                    self.dialog = Some(Dialog::Start(start));
+                    self.ask(Dialog::Start(start), Vec::new(), now);
                 }
                 None => self.done(vec![Said::problem(reason)], now),
             },
             Outcome::HooksNeeded { order, hooks } => {
-                self.dialog = Some(Dialog::Hooks(HooksDialog::new(order, hooks, start)));
+                self.work = None;
+                let dialog = HooksDialog::new(order, hooks, start);
+                self.ask(Dialog::Hooks(dialog), Vec::new(), now);
             }
             Outcome::SessionNeeded {
                 said,
@@ -675,9 +702,9 @@ impl App {
                 project,
                 sessions,
             } => {
-                self.done(said, now);
-                let dialog = SessionDialog::new(project, sessions, destination);
-                self.dialog = Some(Dialog::Session(dialog));
+                self.work = None;
+                let dialog = SessionDialog::new(project, sessions, destination, said.clone());
+                self.ask(Dialog::Session(dialog), said, now);
             }
         }
     }
@@ -698,23 +725,22 @@ impl App {
 
     fn type_into_search(&mut self, event: &KeyEvent) -> Option<Effect> {
         match event.code {
-            KeyCode::Esc | KeyCode::Enter => self.is_searching = false,
+            KeyCode::Esc | KeyCode::Enter => {
+                self.is_searching = false;
+                self.dialog = self.waiting.take();
+            }
             KeyCode::Up => self.move_up(),
             KeyCode::Down => self.move_down(),
-            KeyCode::Backspace => {
-                self.query.pop();
-                self.settle();
-            }
             _ if is_ctrl(event, 'c') => return Some(Effect::Quit),
-            _ if is_ctrl(event, 'u') => {
-                self.query.clear();
-                self.settle();
+            _ => {
+                let length = self.query.text().len();
+                self.query.press(event);
+                match self.query.text().len().cmp(&length) {
+                    Ordering::Less => self.settle(),
+                    Ordering::Equal => {}
+                    Ordering::Greater => self.query_grew(),
+                }
             }
-            KeyCode::Char(character) if (event.modifiers - KeyModifiers::SHIFT).is_empty() => {
-                self.query.push(character);
-                self.query_grew();
-            }
-            _ => {}
         }
         None
     }
@@ -727,8 +753,7 @@ impl App {
                 true
             });
         } else if self.is_searching {
-            self.query
-                .extend(text.chars().filter(|character| !character.is_control()));
+            self.query.insert(text);
             self.query_grew();
         }
     }
@@ -839,7 +864,7 @@ impl App {
             });
             groups[at].rows.push(shown);
         }
-        let shows_more = self.view == View::Worktrees && self.query.trim().is_empty();
+        let shows_more = self.view == View::Worktrees && self.query.text().trim().is_empty();
         groups.retain(|group| {
             let has_more = match &group.title {
                 Title::Project(project) => project.missing || !project.unmanaged.is_empty(),
@@ -957,7 +982,7 @@ impl App {
         let key = item.key().unwrap_or("");
         let title = item.details().map_or("", |details| &details.title);
         search(
-            &self.query,
+            self.query.text(),
             [&names(projects), &branches.join(" "), key, title],
         )
     }

@@ -2,8 +2,9 @@
 
 use ratatui::crossterm::event::KeyEvent;
 
-use crate::dashboard::actions::{Destination, Named, Opening, Order, SessionChoice, ToName};
+use crate::dashboard::actions::{NameQuery, NamesFound, Opening, Order, Said, SessionChoice};
 use crate::dashboard::input::Input;
+use crate::open::{ChosenSession, Destination};
 use crate::wt::{Hook, Hooks};
 
 pub enum Dialog {
@@ -25,7 +26,7 @@ pub struct StartDialog {
     /// The user changed the branch, so it stays.
     is_edited: bool,
     /// None until they are looked up.
-    pub named: Option<Named>,
+    pub names: Option<NamesFound>,
     pub field: Field,
     /// Why it couldn't go on.
     pub problem: Option<String>,
@@ -54,7 +55,7 @@ impl StartDialog {
             chosen: is_clear.then_some(0),
             branch: Input::default(),
             is_edited: false,
-            named: None,
+            names: None,
             field: if is_clear {
                 Field::Branch
             } else {
@@ -65,8 +66,8 @@ impl StartDialog {
     }
 
     /// What to look up for it.
-    pub fn to_name(&self) -> ToName {
-        ToName {
+    pub fn query(&self) -> NameQuery {
+        NameQuery {
             key: self.key.clone(),
             title: self.title.clone(),
             projects: self
@@ -77,24 +78,26 @@ impl StartDialog {
         }
     }
 
-    pub fn name(&mut self, named: Named) {
-        if named.key == self.key {
+    /// Takes the names, unless they are for another Issue. Two Trackers can use the same
+    /// key.
+    pub fn take_names(&mut self, names: NamesFound) {
+        if names.query == self.query() {
             if self.is_waiting() {
                 self.problem = None;
             }
-            self.named = Some(named);
+            self.names = Some(names);
             self.suggest();
         }
     }
 
     /// Whether the name for the branch is still being looked up.
     pub fn is_waiting(&self) -> bool {
-        self.named.is_none() && !self.is_edited
+        self.names.is_none() && !self.is_edited
     }
 
     /// Whether confirming Starts the Issue, once that is known.
     pub fn starts(&self) -> Option<bool> {
-        self.named.as_ref()?.starts.get(self.chosen?).copied()
+        self.names.as_ref()?.starts.get(self.chosen?).copied()
     }
 
     /// Fills in the branch for the chosen Project, unless the user has their own.
@@ -102,7 +105,7 @@ impl StartDialog {
         if self.is_edited {
             return;
         }
-        if let Some(Named { suggested, .. }) = &self.named {
+        if let Some(NamesFound { suggested, .. }) = &self.names {
             let linked = self
                 .chosen
                 .and_then(|at| suggested.linked.get(at)?.as_ref());
@@ -141,7 +144,8 @@ impl StartDialog {
 /// Asks what to do with hooks nobody approved.
 pub struct HooksDialog {
     pub hooks: Vec<Hook>,
-    pub selected: usize,
+    /// None until the user chooses, so that a stray key never runs them.
+    pub selected: Option<usize>,
     order: Order,
     /// The dialog that led to it, to go back to.
     start: Option<StartDialog>,
@@ -156,7 +160,7 @@ impl HooksDialog {
     pub fn new(order: Order, hooks: Vec<Hook>, start: Option<StartDialog>) -> Self {
         Self {
             hooks,
-            selected: 0,
+            selected: None,
             order,
             start,
         }
@@ -171,15 +175,23 @@ pub struct SessionDialog {
     pub sessions: Vec<SessionChoice>,
     pub selected: usize,
     destination: Destination,
+    /// What came of opening the Worktree so far, to say it again at the end.
+    said: Vec<Said>,
 }
 
 impl SessionDialog {
-    pub fn new(project: String, sessions: Vec<SessionChoice>, destination: Destination) -> Self {
+    pub fn new(
+        project: String,
+        sessions: Vec<SessionChoice>,
+        destination: Destination,
+        said: Vec<Said>,
+    ) -> Self {
         Self {
             project,
             sessions,
             selected: 0,
             destination,
+            said,
         }
     }
 }
@@ -188,12 +200,30 @@ impl SessionDialog {
 pub enum Answer {
     /// To open this. The dialog comes back if that is refused.
     Open(Order, Option<StartDialog>),
-    HandOff(Destination, String),
+    /// With what was said about the Worktree before.
+    HandOff(Destination, ChosenSession, Vec<Said>),
     /// Something is missing, so the dialog stays.
     NotYet(Dialog),
 }
 
+/// What leaving a dialog leads to.
+pub enum Left {
+    /// The dialog before it.
+    Back(Box<Dialog>),
+    /// Nothing more, and this is what to say.
+    Gone(Vec<Said>),
+}
+
 impl Dialog {
+    /// The start dialog, also if another one covers it.
+    pub fn start_mut(&mut self) -> Option<&mut StartDialog> {
+        match self {
+            Self::Start(start) => Some(start),
+            Self::Hooks(hooks) => hooks.start.as_mut(),
+            Self::Session(_) => None,
+        }
+    }
+
     /// Whether a key only types a character, whatever else it does.
     pub fn takes(&self, event: &KeyEvent) -> bool {
         self.is_typing() && Input::is_character(event)
@@ -245,7 +275,7 @@ impl Dialog {
                 start.suggest();
             }
             Self::Hooks(hooks) => {
-                hooks.selected = choose(Some(hooks.selected), HooksDialog::CHOICES.len());
+                hooks.selected = Some(choose(hooks.selected, HooksDialog::CHOICES.len()));
             }
             Self::Session(session) => {
                 session.selected = choose(Some(session.selected), session.sessions.len());
@@ -260,7 +290,10 @@ impl Dialog {
                 None => Answer::NotYet(Self::Start(start)),
             },
             Self::Hooks(dialog) => {
-                let (_, hooks) = HooksDialog::CHOICES[dialog.selected];
+                let Some(selected) = dialog.selected else {
+                    return Answer::NotYet(Self::Hooks(dialog));
+                };
+                let (_, hooks) = HooksDialog::CHOICES[selected];
                 let order = Order {
                     hooks,
                     ..dialog.order
@@ -268,20 +301,23 @@ impl Dialog {
                 Answer::Open(order, dialog.start)
             }
             Self::Session(mut dialog) => {
-                let session = dialog.sessions.swap_remove(dialog.selected);
-                Answer::HandOff(dialog.destination, session.id)
+                let choice = dialog.sessions.swap_remove(dialog.selected);
+                Answer::HandOff(dialog.destination, choice.session, dialog.said)
             }
         }
     }
 
-    /// The dialog to go back to, or what to say about leaving this one.
-    pub fn cancel(self) -> Result<Self, Option<String>> {
+    pub fn leave(self) -> Left {
         match self {
-            Self::Start(_) => Err(None),
-            Self::Hooks(dialog) => dialog.start.map(Self::Start).ok_or(None),
-            Self::Session(dialog) => {
+            Self::Start(_) | Self::Hooks(HooksDialog { start: None, .. }) => Left::Gone(Vec::new()),
+            Self::Hooks(HooksDialog {
+                start: Some(start), ..
+            }) => Left::Back(Box::new(Self::Start(start))),
+            Self::Session(mut dialog) => {
                 let branch = dialog.destination.branch;
-                Err(Some(format!("{branch} got no Tab, and its Worktree stays")))
+                let text = format!("{branch} got no Tab, and its Worktree stays");
+                dialog.said.push(Said::fine(text));
+                Left::Gone(dialog.said)
             }
         }
     }

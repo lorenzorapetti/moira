@@ -30,7 +30,7 @@ use signal_hook::low_level::emulate_default_handler;
 use crate::browser;
 use crate::clock;
 use crate::config::{Config, Layout};
-use crate::dashboard::actions::{Named, Outcome, Said};
+use crate::dashboard::actions::{NamesFound, Outcome, Said};
 use crate::dashboard::app::{App, Effect, Snapshot};
 use crate::dashboard::desk::{Desk, RexReport};
 use crate::dashboard::schedule::{Reading, Refresh, Schedule};
@@ -59,7 +59,7 @@ enum Message {
     /// With the path of the Project the Worktree is new in, if it is.
     Opened(Outcome, Option<String>),
     Started(Vec<Said>),
-    Named(Named),
+    NamesFound(NamesFound),
 }
 
 /// Why the dashboard ends.
@@ -205,7 +205,7 @@ impl Dashboard {
                 self.schedule.cache_changed();
                 self.app.done(said, clock::now());
             }
-            Message::Named(named) => self.app.name(named),
+            Message::NamesFound(names) => self.app.names_found(names),
         }
         Ok(None)
     }
@@ -251,8 +251,8 @@ impl Dashboard {
             Effect::Start(to_start) => self.work(move |desk, sender| {
                 let _ = sender.send(Message::Started(desk.start(&to_start)));
             }),
-            Effect::Suggest(to_name) => self.work(move |desk, sender| {
-                let _ = sender.send(Message::Named(desk.suggest(&to_name)));
+            Effect::Suggest(query) => self.work(move |desk, sender| {
+                let _ = sender.send(Message::NamesFound(desk.suggest(query)));
             }),
         }
         None

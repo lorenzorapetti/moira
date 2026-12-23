@@ -37,7 +37,8 @@ pub enum Refresh {
     /// The PRs of the Projects at these paths, if they are older than this.
     Pending {
         projects: Vec<String>,
-        max_age: Time,
+        /// None if the user just made a Worktree there.
+        max_age: Option<Time>,
     },
     /// Everybody's Issues in the Projects at these paths, if they are older than this.
     EveryIssue {
@@ -226,7 +227,9 @@ impl Schedule {
             self.pending.start();
             return Some(Refresh::Pending {
                 projects: std::mem::take(&mut self.affected),
-                max_age: 0,
+                // It waits for its turn: an automatic one would do nothing while
+                // something else asks the Forge.
+                max_age: None,
             });
         }
         if pending.is_empty() || !self.is_focused || !self.pending.is_free(now) {
@@ -235,7 +238,7 @@ impl Schedule {
         self.pending.start();
         Some(Refresh::Pending {
             projects: pending,
-            max_age: PENDING_MAX_AGE,
+            max_age: Some(PENDING_MAX_AGE),
         })
     }
 
@@ -401,7 +404,7 @@ mod tests {
             let projects = |tried| [fixtures::project_with_pr(pr.clone(), tried)];
             let pending = Some(Refresh::Pending {
                 projects: vec!["/code/shop".to_owned()],
-                max_age: 15 * SECOND,
+                max_age: Some(15 * SECOND),
             });
             let next = |schedule: &mut Schedule, age, now| {
                 let next = schedule.next_refresh(&projects(now - age), &[], now);
@@ -434,8 +437,10 @@ mod tests {
         assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Live));
         let refresh = Refresh::Pending {
             projects: vec!["/code/shop".to_owned()],
-            max_age: 0,
+            max_age: None,
         };
+        // Its failure isn't an answer to the user.
+        assert!(!refresh.is_typed());
         assert_eq!(schedule.next_refresh(&[], &[], NOW), Some(refresh));
         assert_eq!(schedule.next_refresh(&[], &[], NOW), None);
 

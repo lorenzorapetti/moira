@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::issue_branch::{self, Suggested};
 use crate::links;
-use crate::open::{self, Opened, Request};
+use crate::open::{self, ChosenSession, Destination, Opened, Request};
 use crate::parallel;
 use crate::project;
 use crate::rex;
@@ -62,25 +62,19 @@ impl Opening {
 /// An Issue to Start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToStart {
-    pub project: String,
+    /// Those the Issue can be for. Never empty, and several only without a Worktree.
+    pub projects: Vec<String>,
     pub key: String,
     /// The Worktree whose stored link says so, if the user didn't choose the Issue itself.
     pub branch: Option<String>,
 }
 
-/// An Issue whose Worktree needs a name for its branch.
+/// The Issue to find names for a branch for, and the Projects that can get it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToName {
+pub struct NameQuery {
     pub key: String,
     pub title: String,
     pub projects: Vec<String>,
-}
-
-/// The Worktree that gets a Tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Destination {
-    pub project: String,
-    pub branch: String,
 }
 
 /// What an action tells the user.
@@ -108,8 +102,7 @@ impl Said {
 
 /// A session the user can choose for a Project.
 pub struct SessionChoice {
-    /// A full ID, or `new`.
-    pub id: String,
+    pub session: ChosenSession,
     pub label: String,
     /// The names of the other Projects that have it.
     pub used_by: Vec<String>,
@@ -204,11 +197,7 @@ pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
         Err(error) => return refused(describe(&error)),
     };
     let said = describe_opened(&opened);
-    let destination = Destination {
-        project: opened.project_path,
-        branch: opened.branch,
-    };
-    (go_to(config, destination, said), opened.created)
+    (go_to(config, opened.destination(), said), opened.created)
 }
 
 /// The name of the Project and the branch of a Worktree for this Issue in any of these
@@ -249,8 +238,8 @@ fn describe_opened(opened: &Opened) -> Vec<Said> {
 
 /// Has the plugin open the Tab, if it is clear where. `said` is about the Worktree.
 fn go_to(config: &Config, destination: Destination, mut said: Vec<Said>) -> Outcome {
-    let Destination { project, branch } = &destination;
-    let needs_session = match open::find_tab_and_session(project, branch) {
+    let project = destination.project.as_str();
+    let needs_session = match open::find_tab_and_session(&destination) {
         Ok((tab, session)) => tab.is_none() && session.is_none(),
         Err(error) => {
             let reason = describe(&error);
@@ -309,7 +298,7 @@ fn list_sessions(
                 .map(|(path, _)| project::name(config, path).to_owned())
                 .collect(),
             label: session.label,
-            id: session.id,
+            session: ChosenSession::Living(session.id),
         }
     };
     let mut choices = Vec::new();
@@ -319,7 +308,7 @@ fn list_sessions(
         }
     }
     choices.push(SessionChoice {
-        id: "new".to_owned(),
+        session: ChosenSession::New,
         label: "New session".to_owned(),
         used_by: Vec::new(),
     });
@@ -328,9 +317,9 @@ fn list_sessions(
 }
 
 /// Has the plugin open the Tab, in this session if the Project has none.
-pub fn hand_off(destination: &Destination, session: Option<&str>) -> Vec<Said> {
-    let Destination { project, branch } = destination;
-    match open::hand_off(project, branch, session) {
+pub fn hand_off(destination: &Destination, session: Option<&ChosenSession>) -> Vec<Said> {
+    let branch = &destination.branch;
+    match open::hand_off(destination, session) {
         Ok(warnings) if warnings.is_empty() => vec![Said::fine(format!("Opened {branch}"))],
         Ok(warnings) => warnings.into_iter().map(Said::problem).collect(),
         Err(error) => vec![Said::problem(error.message)],
@@ -340,10 +329,23 @@ pub fn hand_off(destination: &Destination, session: Option<&str>) -> Vec<Said> {
 /// Starts an Issue, and says how each part went.
 pub fn start(config: &Config, state: &State, to_start: &ToStart) -> Vec<Said> {
     let ToStart {
-        project,
+        projects,
         key,
         branch,
     } = to_start;
+    let project = &projects[0];
+    if projects
+        .iter()
+        .any(|other| !config.starts_alike(project, other))
+    {
+        let names = projects.iter().map(|path| project::name(config, path));
+        let names: Vec<&str> = names.collect();
+        let text = format!(
+            "{} share {key} and Start it differently: make its Worktree to choose one of them",
+            names.join(", ")
+        );
+        return vec![Said::problem(text)];
+    }
     if let Some(branch) = branch {
         let records = state.projects.get(project);
         let linked = records.and_then(|records| records.issue_key(branch));
@@ -367,24 +369,24 @@ fn describe_writes(writes: &Writes) -> Vec<Said> {
 }
 
 /// Names for the branch of an Issue, and whether each Project Starts it then.
-pub struct Named {
-    pub key: String,
+pub struct NamesFound {
+    pub query: NameQuery,
     pub suggested: Suggested,
     pub starts: Vec<bool>,
 }
 
-pub fn suggest(config: &Config, state: &State, to_name: &ToName) -> Named {
-    let ToName {
+pub fn suggest(config: &Config, state: &State, query: NameQuery) -> NamesFound {
+    let NameQuery {
         key,
         title,
         projects,
-    } = to_name;
-    Named {
-        key: key.clone(),
+    } = &query;
+    NamesFound {
         suggested: issue_branch::suggest(config, state, projects, key, title),
         starts: projects
             .iter()
             .map(|project| config.starts_on_open(project))
             .collect(),
+        query,
     }
 }

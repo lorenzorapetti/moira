@@ -832,7 +832,8 @@ fn hooks_nobody_approved_wait_for_the_user() {
     terminal.wait_for("pre-start: touch ran");
     let folder = format!("home/moira.{BRANCH}");
     assert!(!sandbox.dir(&folder).exists());
-    terminal.type_text("\r");
+    // None is selected, so that a stray key never runs them.
+    terminal.type_text("\rj\r");
     terminal.wait_for("▸ Created Worktree");
     assert!(sandbox.dir(&folder).join("ran").exists());
 }
@@ -893,6 +894,21 @@ fn s_starts_an_issue_and_says_how_each_part_went() {
     orbit.fails(&Orbit::issue("MOIRA-9"), 404, "not_found");
     terminal.type_text("s");
     terminal.wait_for("can't Start MOIRA-");
+}
+
+#[test]
+fn s_does_not_guess_between_projects_that_start_an_issue_differently() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    share_the_scope(&sandbox);
+    let config = sandbox.read_config();
+    // The table of the other Project is the last one.
+    sandbox.config(&format!("{config}start_state = \"In Review\"\n"));
+    orbit.server.take_requests();
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.type_text("s");
+    terminal.wait_for("▸ moira, other share MOIRA-9 and Start it differently");
+    assert!(orbit.take_changes().is_empty());
 }
 
 #[test]

@@ -143,14 +143,14 @@ fn start_content(start: &StartDialog, app: &App, width: usize, now: Time) -> Con
     }
     below.extend(start.starts().map(|starts| {
         let text = if starts {
-            "It also moves the Issue forward and assigns it to you"
+            "It also Starts the Issue"
         } else {
             "The Issue stays as it is, because start_on_open is off"
         };
         Line::from(text).dark_gray()
     }));
-    let failure = start.named.as_ref();
-    let failure = failure.and_then(|named| named.suggested.failure.as_ref());
+    let failure = start.names.as_ref();
+    let failure = failure.and_then(|names| names.suggested.failure.as_ref());
     if let Some(error) = failure {
         let text = format!("The Tracker suggested no name: {}", error.message);
         below.extend(lines(&text, width).map(Line::yellow));
@@ -208,7 +208,7 @@ fn session_content(dialog: &SessionDialog, app: &App) -> Content {
         format!("Session for {}", dialog.project),
         above,
         labels.collect(),
-        dialog.selected,
+        Some(dialog.selected),
         app,
     )
 }
@@ -217,11 +217,11 @@ fn list(
     title: String,
     above: Vec<Line<'static>>,
     labels: Vec<Line<'static>>,
-    selected: usize,
+    selected: Option<usize>,
     app: &App,
 ) -> Content {
     let choices = labels.into_iter().enumerate().map(|(at, mut line)| {
-        let is_selected = at == selected;
+        let is_selected = selected == Some(at);
         let sign = if is_selected {
             "▌ ".cyan()
         } else {
@@ -230,13 +230,18 @@ fn list(
         line.spans.insert(0, sign);
         if is_selected { line.bg(SELECTED) } else { line }
     });
+    let mut below = vec![Line::default()];
+    if selected.is_none() {
+        below.push(Line::from("Select one of them first").yellow());
+    }
     let actions = [(Action::Confirm, "choose"), (Action::Cancel, "cancel")];
+    below.push(keys(app, &actions));
     Content {
         title,
         above,
         choices: choices.collect(),
-        selected: Some(selected),
-        below: vec![Line::default(), keys(app, &actions)],
+        selected,
+        below,
         cursor: None,
     }
 }

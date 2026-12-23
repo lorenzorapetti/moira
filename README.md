@@ -198,11 +198,11 @@ To use it for the first time:
 
 **Starting work on an Issue:** `⏎` suggests a branch, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. `⏎` again makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, choose one first with `↑` `↓`; `tab` goes to the branch and back. If one of them got a Worktree for the Issue in the meantime, moira makes no second one.
 
-- If the Project has worktrunk hooks nobody approved, it asks whether to run or skip them this time.
+- If the Project has worktrunk hooks nobody approved, it asks whether to run them this time or to skip every hook.
 - If it can't tell which [session](#sessions) the Tab belongs in, it asks. `esc` leaves the Worktree without a Tab.
 - If Rex isn't running, it still makes the Worktree, and says that there is no Tab.
 
-`s` on a Worktree only works with a stored [link](#issue-links), not with a guess.
+`s` on a Worktree only works with a stored [link](#issue-links), not with a guess. If several Projects share an Issue without a Worktree and their `start_state` or `state_map` differ, `s` changes nothing: make its Worktree to choose the Project.
 
 **`moira was updated, restart it`** means that a newer moira wrote its state. The dashboard goes on with what it last read, but opens nothing until you quit it and start it again.
 

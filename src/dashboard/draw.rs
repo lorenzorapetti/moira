@@ -43,8 +43,6 @@ enum Column {
 
 /// How many notes are shown at most.
 const NOTES: usize = 4;
-/// The same for the lines of messages.
-const MESSAGES: usize = 6;
 /// From this width on, there is room for everything.
 const WIDE: u16 = 110;
 
@@ -56,7 +54,7 @@ const OLD: Time = 10 * MINUTE;
 
 pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     let notes = notes(app);
-    let mut bottom = messages(app, frame.area().width, now);
+    let mut bottom = messages(app, frame.area(), now);
     if bottom.is_empty() {
         bottom.push(keys_line(app));
     }
@@ -86,8 +84,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     }
 }
 
-/// What moira does right now, and what the last actions said, in lines of this width.
-fn messages(app: &App, width: u16, now: Time) -> Vec<Line<'static>> {
+/// What moira does right now, and what the last actions said, in at most half of the
+/// screen.
+fn messages(app: &App, screen: Rect, now: Time) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(work) = &app.work {
         lines.push(Line::from(format!(" {} {}", spinner(now), work.what)).cyan());
@@ -98,13 +97,13 @@ fn messages(app: &App, width: u16, now: Time) -> Vec<Line<'static>> {
         } else {
             Color::Cyan
         };
-        let text = wrap(&said.text, usize::from(width.saturating_sub(4)));
+        let text = wrap(&said.text, usize::from(screen.width.saturating_sub(4)));
         lines.extend(text.into_iter().enumerate().map(|(at, line)| {
             let sign = if at == 0 { '▸' } else { ' ' };
             Line::from(format!(" {sign} {line}")).fg(color)
         }));
     }
-    lines.truncate(MESSAGES);
+    lines.truncate(usize::from(screen.height / 2));
     lines
 }
 
@@ -167,10 +166,12 @@ fn draw_search(frame: &mut Frame, area: Rect, app: &App, now: Time) {
         block = block.border_style(Style::new().yellow());
     }
     let mut line = vec![" / ".yellow().bold()];
-    if app.query.is_empty() && !app.is_searching {
+    let (before, after) = app.query.parts();
+    let cursor = 3 + Span::raw(before).width();
+    if app.query.text().is_empty() && !app.is_searching {
         line.push("search projects, branches, issue keys and titles".dark_gray());
     } else {
-        line.push(app.query.as_str().into());
+        line.extend([before.into(), after.into()]);
         if !app.is_searching {
             line.push("   esc clears".dark_gray());
         }
@@ -178,7 +179,7 @@ fn draw_search(frame: &mut Frame, area: Rect, app: &App, now: Time) {
     let line = Line::from(line);
     let inner = block.inner(area);
     if app.is_searching {
-        let end = u16::try_from(line.width()).unwrap_or(u16::MAX);
+        let end = u16::try_from(cursor).unwrap_or(u16::MAX);
         let last = inner.right().saturating_sub(1);
         frame.set_cursor_position(Position::new(
             inner.x.saturating_add(end).min(last),
@@ -332,7 +333,7 @@ fn scroll(
 
 /// What to say without any row.
 fn nothing(app: &App) -> Line<'static> {
-    let text = if !app.query.trim().is_empty() {
+    let text = if !app.query.text().trim().is_empty() {
         "Nothing matches"
     } else if app.snapshot.projects.is_empty() {
         project::NONE_YET

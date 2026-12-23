@@ -16,5 +16,5 @@ expression: draw(&mut app)
 "│ eng-4-prices            c╰──────────────────────────────────────────────────────────────────────────╯ces          –     ⚠ 12m  │"
 "│                                                                                                                                │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" ▸ Created Worktree eng-41-gift-cards                                                                                             "
 " ▸ can't move ENG-41 forward: Linear can't be reached                                                                             "
+" ▸ Created Worktree eng-41-gift-cards                                                                                             "

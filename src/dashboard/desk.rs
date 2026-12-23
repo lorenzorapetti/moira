@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::daemon;
-use crate::dashboard::actions::{self, Named, Order, Outcome, Said, ToName, ToStart};
+use crate::dashboard::actions::{self, NameQuery, NamesFound, Order, Outcome, Said, ToStart};
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
@@ -162,9 +162,9 @@ impl Desk {
         actions::start(config, &self.read_state(config).0, to_start)
     }
 
-    pub fn suggest(&self, to_name: &ToName) -> Named {
+    pub fn suggest(&self, query: NameQuery) -> NamesFound {
         let config = &*self.config();
-        actions::suggest(config, &self.read_state(config).0, to_name)
+        actions::suggest(config, &self.read_state(config).0, query)
     }
 
     fn note_failures(&self, known: &Known) {
@@ -224,7 +224,7 @@ impl Desk {
             Refresh::Old { max_age } => (old(*max_age), &[Target::Usual][..]),
             Refresh::Pending { projects, max_age } => {
                 only(projects);
-                (old(*max_age), &[Target::Prs][..])
+                (max_age.map_or(typed, old), &[Target::Prs][..])
             }
             Refresh::EveryIssue { projects, max_age } => {
                 only(projects);

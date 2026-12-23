@@ -12,7 +12,7 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
 use crate::dashboard::actions::{
-    Destination, Named, Opening, Order, Outcome, Said, SessionChoice, ToName, ToStart,
+    NameQuery, NamesFound, Opening, Order, Outcome, Said, SessionChoice, ToStart,
 };
 use crate::dashboard::app::{App, Effect, Grouping, OpenTabs, Snapshot, Title, View};
 use crate::dashboard::draw;
@@ -22,6 +22,7 @@ use crate::error::{Error, Kind};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
 use crate::issue_branch::Suggested;
 use crate::list::{ListedIssue, PrLookup, Row, Worktree};
+use crate::open::{ChosenSession, Destination};
 use crate::tracker::Position;
 use crate::wt::{Hook, Hooks, Unmanaged};
 
@@ -1657,27 +1658,29 @@ fn select_issue(app: &mut App, wanted: &str) {
     }
 }
 
+/// What to look up for ENG-1.
+fn query() -> NameQuery {
+    let projects = ["one", "two", "three"].map(|name| format!("/code/{name}"));
+    NameQuery {
+        key: "ENG-1".to_owned(),
+        title: "Gift cards".to_owned(),
+        projects: projects.to_vec(),
+    }
+}
+
 /// The Issue ENG-1, which three Projects share, in the start dialog.
 fn sharing_dialog() -> App {
     let mut app = sharing([vec![], vec![], vec![]]);
     select_issue(&mut app, "ENG-1");
-    let projects = ["one", "two", "three"].map(|name| format!("/code/{name}"));
-    let to_name = ToName {
-        key: "ENG-1".to_owned(),
-        title: "Gift cards".to_owned(),
-        projects: projects.to_vec(),
-    };
-    assert_eq!(
-        press(&mut app, KeyCode::Enter),
-        Some(Effect::Suggest(to_name))
-    );
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(Effect::Suggest(query())));
     app
 }
 
 /// The names for ENG-1, which still has a branch in the second Project.
-fn names() -> Named {
-    Named {
-        key: "ENG-1".to_owned(),
+fn names() -> NamesFound {
+    NamesFound {
+        query: query(),
         suggested: Suggested {
             name: "eng-1-gift-cards".to_owned(),
             linked: vec![None, Some("gifts".to_owned()), None],
@@ -1747,8 +1750,9 @@ fn enter_on_a_shared_issue_goes_to_the_worktree_its_row_shows() {
 fn an_issue_of_one_project_only_needs_a_branch() {
     let mut app = busy_issues();
     select_issue(&mut app, "ENG-41");
-    let effect = press(&mut app, KeyCode::Enter);
-    assert!(matches!(effect, Some(Effect::Suggest(_))));
+    let Some(Effect::Suggest(query)) = press(&mut app, KeyCode::Enter) else {
+        panic!("it asks for a name");
+    };
     assert!(draw(&mut app).to_string().contains("looking up a name"));
     press(&mut app, KeyCode::Enter);
     let screen = draw(&mut app).to_string();
@@ -1757,8 +1761,8 @@ fn an_issue_of_one_project_only_needs_a_branch() {
         "{screen}"
     );
 
-    app.name(Named {
-        key: "ENG-41".to_owned(),
+    app.names_found(NamesFound {
+        query,
         suggested: Suggested {
             name: "eng-41-gift-cards".to_owned(),
             linked: vec![None],
@@ -1780,7 +1784,7 @@ fn an_issue_of_one_project_only_needs_a_branch() {
 #[test]
 fn a_shared_issue_needs_a_project_before_it_can_be_confirmed() {
     let mut app = sharing_dialog();
-    app.name(names());
+    app.names_found(names());
     insta::assert_snapshot!(draw(&mut app));
     for _ in 0..2 {
         assert_eq!(press(&mut app, KeyCode::Enter), None);
@@ -1793,7 +1797,7 @@ fn a_shared_issue_needs_a_project_before_it_can_be_confirmed() {
     press(&mut app, KeyCode::Char('j'));
     let screen = draw(&mut app).to_string();
     assert!(screen.contains("branch   gifts"), "{screen}");
-    assert!(screen.contains("moves the Issue forward"), "{screen}");
+    assert!(screen.contains("It also Starts the Issue"), "{screen}");
     press(&mut app, KeyCode::Down);
     let screen = draw(&mut app).to_string();
     assert!(screen.contains("start_on_open is off"), "{screen}");
@@ -1802,12 +1806,23 @@ fn a_shared_issue_needs_a_project_before_it_can_be_confirmed() {
 }
 
 #[test]
+fn names_for_the_same_key_of_another_tracker_are_left_out() {
+    let mut app = sharing_dialog();
+    let mut others = names();
+    others.query.projects = vec!["/code/api".to_owned()];
+    app.names_found(others);
+    assert!(draw(&mut app).to_string().contains("looking up a name"));
+    app.names_found(names());
+    assert!(draw(&mut app).to_string().contains("eng-1-gift-cards"));
+}
+
+#[test]
 fn the_users_own_branch_stays() {
     let mut app = sharing_dialog();
     press(&mut app, KeyCode::Tab);
     // These are keys of the dashboard and of the dialog too.
     type_text(&mut app, "qjk");
-    app.name(names());
+    app.names_found(names());
     for key in [
         KeyCode::Backspace,
         KeyCode::Home,
@@ -1832,7 +1847,7 @@ fn the_users_own_branch_stays() {
 #[test]
 fn a_branch_needs_a_name() {
     let mut app = sharing_dialog();
-    app.name(names());
+    app.names_found(names());
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Tab);
     app.press(
@@ -1847,7 +1862,7 @@ fn a_branch_needs_a_name() {
 #[test]
 fn what_is_refused_comes_back_and_esc_leaves_it() {
     let mut app = sharing_dialog();
-    app.name(names());
+    app.names_found(names());
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert!(!draw(&mut app).to_string().contains("branch   "));
@@ -1881,8 +1896,10 @@ fn the_user_decides_about_hooks_nobody_approved() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(press(&mut app, KeyCode::Char('r')), Some(Effect::Refresh));
 
-    for (moves, answer) in [(0, Hooks::All), (1, Hooks::Skip)] {
+    for (moves, answer) in [(1, Hooks::All), (2, Hooks::Skip)] {
         app.opened(hooks(), NOW);
+        // A stray key runs nothing.
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
         for _ in 0..moves {
             press(&mut app, KeyCode::Down);
         }
@@ -1898,13 +1915,35 @@ fn the_user_decides_about_hooks_nobody_approved() {
 }
 
 #[test]
+fn a_question_waits_until_the_user_leaves_the_search() {
+    let mut app = sharing_dialog();
+    app.names_found(names());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "/gi");
+    app.opened(Outcome::Refused("no such branch".to_owned()), NOW);
+    let screen = draw(&mut app).to_string();
+    assert!(!screen.contains("no such branch"), "{screen}");
+    assert!(screen.contains("There is a question"), "{screen}");
+    type_text(&mut app, "ft");
+    assert_eq!(app.query.text(), "gift");
+    // This key is still for the search.
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("no such branch"), "{screen}");
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(order("one", "eng-1-gift-cards")));
+}
+
+#[test]
 fn the_user_chooses_a_session() {
     let destination = Destination {
         project: "/code/shop".to_owned(),
         branch: "eng-41-gift-cards".to_owned(),
     };
-    let session = |id: &str, label: &str, used_by: &[&str]| SessionChoice {
-        id: id.to_owned(),
+    let living = |id: &str| ChosenSession::Living(id.to_owned());
+    let session = |session, label: &str, used_by: &[&str]| SessionChoice {
+        session,
         label: label.to_owned(),
         used_by: used_by.iter().map(|name| (*name).to_owned()).collect(),
     };
@@ -1916,9 +1955,9 @@ fn the_user_chooses_a_session() {
         destination: destination.clone(),
         project: "shop".to_owned(),
         sessions: vec![
-            session("session:a", "work", &[]),
-            session("new", "New session", &[]),
-            session("session:b", "backend", &["api"]),
+            session(living("session:a"), "work", &[]),
+            session(ChosenSession::New, "New session", &[]),
+            session(living("session:b"), "backend", &["api"]),
         ],
     };
     let mut app = busy();
@@ -1928,19 +1967,33 @@ fn the_user_chooses_a_session() {
     let effect = press(&mut app, KeyCode::Enter);
     assert_eq!(
         effect,
-        Some(Effect::HandOff(destination.clone(), "new".to_owned()))
+        Some(Effect::HandOff(destination.clone(), ChosenSession::New))
     );
+    // What was said before the question isn't lost, and problems come first.
+    let texts = |app: &App| -> Vec<String> {
+        let said = app.messages(NOW).iter();
+        said.map(|said| said.text.clone()).collect()
+    };
+    let failure = "can't move ENG-41 forward: Linear can't be reached";
+    let created = "Created Worktree eng-41-gift-cards";
+    app.opened(
+        Outcome::Over(vec![Said::fine("Opened eng-41-gift-cards")]),
+        NOW,
+    );
+    let opened = "Opened eng-41-gift-cards";
+    assert_eq!(texts(&app), [failure, created, opened]);
 
     app.opened(needed(), NOW);
-    let said = message(&mut app, KeyCode::Esc);
-    assert_eq!(said, "eng-41-gift-cards got no Tab, and its Worktree stays");
+    press(&mut app, KeyCode::Esc);
+    let no_tab = "eng-41-gift-cards got no Tab, and its Worktree stays";
+    assert_eq!(texts(&app), [failure, created, no_tab]);
 }
 
 #[test]
 fn s_starts_the_issue_of_a_row() {
     let to_start = |project: &str, key: &str, branch: Option<&str>| {
         Some(Effect::Start(ToStart {
-            project: format!("/code/{project}"),
+            projects: vec![format!("/code/{project}")],
             key: key.to_owned(),
             branch: branch.map(str::to_owned),
         }))
@@ -1969,6 +2022,17 @@ fn s_starts_the_issue_of_a_row() {
     select_issue(&mut app, "ENG-12");
     let effect = press(&mut app, KeyCode::Char('s'));
     assert_eq!(effect, to_start("shop", "ENG-12", None));
+
+    // Nobody knows yet which of the Projects it is for.
+    let mut app = sharing([vec![], vec![], vec![]]);
+    select_issue(&mut app, "ENG-1");
+    let effect = press(&mut app, KeyCode::Char('s'));
+    let to_start = ToStart {
+        projects: query().projects,
+        key: "ENG-1".to_owned(),
+        branch: None,
+    };
+    assert_eq!(effect, Some(Effect::Start(to_start)));
 }
 
 #[test]
@@ -1986,7 +2050,7 @@ fn a_newer_state_blocks_opening_but_not_the_rest() {
 
     // Also if it was updated while the dialog was open.
     let mut app = sharing_dialog();
-    app.name(names());
+    app.names_found(names());
     press(&mut app, KeyCode::Down);
     app.snapshot.is_outdated = true;
     assert_eq!(message(&mut app, KeyCode::Enter), updated);

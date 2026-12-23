@@ -62,6 +62,31 @@ pub struct Tab {
     pub session_id: String,
 }
 
+/// The Worktree a Tab is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    /// The path of the Project.
+    pub project: String,
+    pub branch: String,
+}
+
+/// The session the user chose for a Project without one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChosenSession {
+    New,
+    /// One that is there, by its full ID.
+    Living(String),
+}
+
+impl Opened {
+    pub fn destination(&self) -> Destination {
+        Destination {
+            project: self.project_path.clone(),
+            branch: self.branch.clone(),
+        }
+    }
+}
+
 /// Makes or finds the Worktree of an Issue or a branch.
 pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let store = Store::open()?;
@@ -145,7 +170,11 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let warning = writes.warning().filter(is_new);
     warnings.extend(warning);
     let (tab, session_id) = if request.ask_rex {
-        find_tab_and_session(&project, branch).map_err(|error| {
+        let destination = Destination {
+            project: project.clone(),
+            branch: branch.to_owned(),
+        };
+        find_tab_and_session(&destination).map_err(|error| {
             for warning in warnings.iter().chain(&writes.failures()) {
                 eprintln!("warning: {warning}");
             }
@@ -171,19 +200,24 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     })
 }
 
-/// Has the Rex plugin go to the Tab of the branch's Worktree or make one (ADR 0002).
-/// `session` is for a Project without one: a full ID, or `new`. Returns what the plugin
-/// couldn't do.
-pub fn hand_off(project: &str, branch: &str, session: Option<&str>) -> Result<Vec<String>, Error> {
+/// Has the Rex plugin go to the Tab of the Worktree or make one (ADR 0002). Returns what
+/// the plugin couldn't do.
+pub fn hand_off(
+    destination: &Destination,
+    session: Option<&ChosenSession>,
+) -> Result<Vec<String>, Error> {
     let mut args = json!({
-        "target": branch,
+        "target": destination.branch,
         "as_branch": true,
-        "project": project,
+        "project": destination.project,
         // They ran when the Worktree was made or found.
         "no_hooks": true,
     });
     if let Some(session) = session {
-        args["session"] = json!(session);
+        args["session"] = json!(match session {
+            ChosenSession::New => "new",
+            ChosenSession::Living(id) => id,
+        });
     }
     let failed =
         |reason: String| Error::new(Kind::RexUnavailable, format!("can't open a Tab: {reason}"));
@@ -206,9 +240,9 @@ struct HandedOff {
 /// session, if it is living. The records of closed Tabs stay, since Undo Close can
 /// bring them back.
 pub fn find_tab_and_session(
-    project: &str,
-    branch: &str,
+    destination: &Destination,
 ) -> Result<(Option<Tab>, Option<String>), Error> {
+    let Destination { project, branch } = destination;
     // Read again, because the switch can have taken long.
     let state = Store::open()?.read()?;
     let Some(records) = state.projects.get(project) else {

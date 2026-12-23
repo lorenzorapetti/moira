@@ -136,7 +136,7 @@ impl StateKind {
 
 /// The name of a State category for each state name of a tracker. Case doesn't
 /// matter in either.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct StateMap(BTreeMap<Text, Text>);
 
 /// A tracker account. A Project's Tracker is one of these with the scope of
@@ -525,6 +525,16 @@ impl Config {
     pub fn start_state(&self, project: &str) -> Option<&Text> {
         let own = self.binding(project)?.start_state.as_ref();
         own.or_else(|| self.account(project)?.start_state.as_ref())
+    }
+
+    /// Whether a Start does the same to an Issue in both Projects, which share it.
+    pub fn starts_alike(&self, project: &str, other: &str) -> bool {
+        let state_map = |project| {
+            let own = self.binding(project).map(|binding| &binding.state_map);
+            own.cloned().unwrap_or_default()
+        };
+        self.start_state(project) == self.start_state(other)
+            && state_map(project) == state_map(other)
     }
 
     /// Whether making an Issue's Worktree in this Project Starts the Issue.

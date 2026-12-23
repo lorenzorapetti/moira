@@ -876,7 +876,7 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
     warn(&opened.warnings);
     warn(&opened.writes.failures());
     if hand_off {
-        warn(&open::hand_off(&opened.project_path, &opened.branch, None)?);
+        warn(&open::hand_off(&opened.destination(), None)?);
     }
     Ok(())
 }

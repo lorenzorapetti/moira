@@ -11,7 +11,7 @@ expression: draw(&mut app)
 "│▌ENG-41 Gift cards        │ branch   eng-41-gift-cards                                               │                   3m     │"
 "│ ● Todo  1 issue          │ project  shop  ~/shop                                                    │                          │"
 "│ OPS-9 Rotate the keys    │                                                                          │                   3m     │"
-"│ ● Started  1 issue       │ It also moves the Issue forward and assigns it to you                    │                          │"
+"│ ● Started  1 issue       │ It also Starts the Issue                                                 │                          │"
 "│ ENG-12 Fix the login     │                                                                          │    ◌ 5/7    ▣ 2   3m     │"
 "│ ● Doing  1 issue         │  ⏎  create   esc  cancel                                                 │                          │"
 "│ OPS-7 Rate limits        ╰──────────────────────────────────────────────────────────────────────────╯    ✓ 7      –     3m     │"
