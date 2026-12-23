@@ -10,7 +10,7 @@ use crate::graphql::{Nodes, Page, pages};
 use crate::http::{Budget, BudgetHeaders, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
-use crate::tracker::{Answers, Issue, State, Tracker};
+use crate::tracker::{Answers, Issue, Position, State, Tracker};
 
 /// How many keys fit in one question: the most Linear answers in one page.
 const PAGE: usize = 250;
@@ -317,7 +317,8 @@ impl Linear {
             assignee,
             team,
         } = issue;
-        let states = in_order(team.states.nodes);
+        let states = team.states.nodes.into_iter();
+        let states: Vec<State> = states.map(WorkflowState::into_state).collect();
         let state = states.iter().find(|state| state.id == issue.state.id);
         let state = state.ok_or_else(|| {
             let message = "Linear has an Issue in a state its team doesn't have, try again";
@@ -432,44 +433,35 @@ impl LinearIssue {
     }
 
     fn into_issue(self) -> Issue {
+        let state = self.state.into_state();
         Issue {
             key: self.identifier,
             title: self.title,
             url: self.url,
-            native_kind: self.state.native_kind(),
-            state: self.state.name,
+            state: state.name,
+            native_kind: state.kind,
+            position: Some(state.position),
         }
     }
 }
 
 impl WorkflowState {
-    fn native_kind(&self) -> StateKind {
-        match self.state_type.as_str() {
+    fn into_state(self) -> State {
+        let kind = match self.state_type.as_str() {
             "started" => StateKind::Started,
             "completed" => StateKind::Done,
             "canceled" | "duplicate" => StateKind::Cancelled,
             // `triage`, `backlog`, `unstarted`, or one a newer Linear added.
             _ => StateKind::Open,
+        };
+        let stage = TYPES.iter().position(|name| *name == self.state_type);
+        State {
+            id: self.id,
+            name: self.name,
+            kind,
+            position: Position::in_stage(stage, self.position),
         }
     }
-}
-
-/// The states of a team with their places in Linear's own order.
-fn in_order(mut states: Vec<WorkflowState>) -> Vec<State> {
-    let place = |state: &WorkflowState| TYPES.iter().position(|name| *name == state.state_type);
-    states.sort_by(|a, b| {
-        let by_type = place(a).cmp(&place(b));
-        by_type.then(a.position.total_cmp(&b.position))
-    });
-    let states = (0..).zip(states);
-    states
-        .map(|(position, state)| State {
-            kind: state.native_kind(),
-            id: state.id,
-            name: state.name,
-            position,
-        })
-        .collect()
 }
 
 /// What this error means. `wrong_input` is what it means that Linear can't use

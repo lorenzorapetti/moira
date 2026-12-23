@@ -6,7 +6,11 @@ use crate::config::{StateKind, TrackerKind};
 use crate::error::Error;
 use crate::forge::{Checks, Counts, Mergeability, PrState, PullRequest};
 use crate::list::{Details, Issue, ListedIssue, PrLookup, Row, SourceRow, Worktree};
+use crate::tracker::Position;
 use crate::wt::{Changes, Divergence, GitState};
+
+/// The states of the Tracker, in its order. It has no position for any other.
+const STATES: [&str; 6] = ["Backlog", "Todo", "Started", "Doing", "In Review", "Done"];
 
 /// The Orbit account `lab`, which is due for a refresh or not.
 pub fn source(is_due: bool) -> SourceRow {
@@ -105,6 +109,7 @@ pub fn project_with_pr(pr: PullRequest, at: Time) -> Row {
     project
 }
 
+/// It uses the account `lab`.
 pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
     Row {
         name: name.to_owned(),
@@ -116,6 +121,7 @@ pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
         branch: Some("main".to_owned()),
         worktrees,
         unmanaged: Vec::new(),
+        account: Some("lab".to_owned()),
         issues: Vec::new(),
         every_issue: Vec::new(),
         tracker: None,
@@ -181,7 +187,10 @@ fn details(key: &str, title: &str, state: &str, kind: StateKind) -> Details {
         StateKind::Done => "Done",
         StateKind::Cancelled => "Cancelled",
     };
+    let states = (0_u32..).zip(STATES);
+    let mut position = states.filter(|(_, known)| *known == state);
     Details {
+        position: position.next().map(|(at, _)| Position::new(at.into())),
         title: title.to_owned(),
         url: format!("https://linear.app/acme/issue/{key}"),
         state: state.to_owned(),

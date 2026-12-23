@@ -1,0 +1,20 @@
+---
+source: src/dashboard/tests.rs
+expression: draw(&mut app)
+---
+"╭  Worktrees 5   lab 4  mine ───────────────────────────────────────────────────────────────────────────────── ⚠ fetched 12m ago ╮"
+"│ / search projects, branches, issue keys and titles                                                                             │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+"╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
+"│ issue                                           worktree                             PR                  checks   tabs  fetched│"
+"│ ▾ api  ~/api · 2 issues                                                                                                        │"
+"│ OPS-9 Todo Rotate the keys                      ⏎ to start                                                              3m     │"
+"│ OPS-7 Doing Rate limits                         ops-7-limits                         #8 approved         ✓ 7      –     3m     │"
+"│ ▾ shop  ~/shop · 2 issues                                                                                                      │"
+"│ ENG-12 Started Fix the login                    eng-12-login                         #51 open            ◌ 5/7    ▣ 2   3m     │"
+"│▌ENG-41 Backlog Gift cards                       ⏎ to start                                                              3m     │"
+"│                                                                                                                                │"
+"│                                                                                                                                │"
+"│                                                                                                                                │"
+"╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
+" /  search   g  group   v  layout   tab  view   a  everybody's   f  filter   o  PR   O  issue   r  refresh   q  quit              "

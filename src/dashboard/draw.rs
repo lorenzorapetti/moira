@@ -1,5 +1,6 @@
 //! How the dashboard looks.
 
+mod header;
 mod pane;
 
 use ratatui::Frame;
@@ -11,6 +12,7 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Tabl
 use crate::clock::Time;
 use crate::config::{self, StateKind};
 use crate::dashboard::app::{App, Group, Grouping, IssueFilter, OpenTabs, Title, View};
+use crate::dashboard::draw::header::views_line;
 use crate::dashboard::shown::{Item, Shown, names};
 use crate::forge::{Checks, ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::keys::Action;
@@ -106,32 +108,12 @@ fn block() -> Block<'static> {
 }
 
 fn draw_search(frame: &mut Frame, area: Rect, app: &App, now: Time) {
-    let mut title = vec![" ".into()];
-    for (view, name) in [(View::Worktrees, "Worktrees"), (View::Issues, "Issues")] {
-        let label = format!(" {name} {} ", app.count(view));
-        title.push(if view == app.view {
-            label.black().on_cyan().bold()
-        } else {
-            label.dark_gray()
-        });
-        title.push(" ".into());
-    }
-    if app.view == View::Issues {
-        let whose = if app.shows_every_issue {
-            "everybody's"
-        } else {
-            "mine"
-        };
-        let filter = match app.issue_filter {
-            IssueFilter::All => "",
-            IssueFilter::WithWorktree => ", with a Worktree",
-            IssueFilter::WithoutWorktree => ", without a Worktree",
-        };
-        title.push(format!("{whose}{filter} ").yellow());
-    }
+    let freshness = freshness(app, now);
+    // Between the corners.
+    let room = usize::from(area.width.saturating_sub(2)).saturating_sub(freshness.width());
     let mut block = block()
-        .title(Line::from(title))
-        .title(freshness(app, now).right_aligned());
+        .title(views_line(app, room))
+        .title(freshness.right_aligned());
     if app.is_searching {
         block = block.border_style(Style::new().yellow());
     }
@@ -202,7 +184,7 @@ fn columns(app: &App, table: u16) -> Vec<(Column, Constraint)> {
             (Column::Checks, Constraint::Length(7)),
             (Column::Issue, Constraint::Fill(4)),
         ],
-        View::Issues => vec![
+        View::Tracker(_) => vec![
             (Column::Issue, Constraint::Fill(4)),
             (Column::Worktree, Constraint::Fill(3)),
             (Column::Pr, pr),
@@ -213,11 +195,11 @@ fn columns(app: &App, table: u16) -> Vec<(Column, Constraint)> {
         (Column::Tabs, Constraint::Length(4)),
         (Column::Fetched, Constraint::Length(7)),
     ]);
-    if app.grouping == Grouping::Category {
+    if app.grouping() == Grouping::State {
         let names = app.snapshot.projects.iter().map(|row| &row.name);
         let width = names.map(|name| Line::from(name.as_str()).width()).max();
         // Room for the name of the column, or for "3 Projects".
-        let least = if app.view == View::Issues { 10 } else { 7 };
+        let least = if app.view == View::Worktrees { 7 } else { 10 };
         let width = width
             .unwrap_or(0)
             .clamp(least, if is_wide { 20 } else { 10 });
@@ -258,7 +240,7 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let offset = scroll(app.scrolled(), selected, count, height, |line| {
         titles.iter().any(|(at, _)| *at == line)
     });
-    let header = Row::new(columns.iter().map(|(column, _)| column.name(app.view)));
+    let header = Row::new(columns.iter().map(|(column, _)| column.name(&app.view)));
     let table = Table::new(rows, columns.iter().map(|(_, width)| *width))
         .header(header.style(Style::new().dark_gray().bold()))
         .column_spacing(2)
@@ -307,13 +289,6 @@ fn nothing(app: &App) -> Line<'static> {
         project::NONE_YET
     } else if app.view == View::Worktrees {
         "No Worktrees yet. Make one with `moira open <key or branch>`."
-    } else if app
-        .snapshot
-        .projects
-        .iter()
-        .all(|row| row.tracker.is_none())
-    {
-        "No Project has a Tracker yet. Give one an account and a scope in config.toml."
     } else if app.issue_filter != IssueFilter::All {
         "No Issues with this filter"
     } else {
@@ -326,7 +301,7 @@ fn title(group: &Group, app: &App) -> Line<'static> {
     let count = group.rows.len();
     let what = match app.view {
         View::Worktrees => "worktree",
-        View::Issues => "issue",
+        View::Tracker(_) => "issue",
     };
     let count = format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // In the names of the Projects.
@@ -357,16 +332,20 @@ fn title(group: &Group, app: &App) -> Line<'static> {
             (name, format!("{count} for any of them"))
         }
         Title::Category(category) => {
-            let name = format!("● {}", category.name.as_str());
-            let name = name.fg(kind_color(category.kind)).bold();
+            let name = state_title(category.name.as_str(), category.kind);
             (vec![name], count)
         }
+        Title::State(state) => (vec![state_title(state.name, state.kind)], count),
         Title::UnknownCategory => (vec!["○ State unknown".dark_gray().bold()], count),
         Title::NoIssue => (vec!["○ No issue".dark_gray().bold()], count),
     };
     let mut line = name;
     line.push(format!("  {details}").dark_gray());
     Line::from(line)
+}
+
+fn state_title(name: &str, kind: StateKind) -> Span<'static> {
+    format!("● {name}").fg(kind_color(kind)).bold()
 }
 
 fn shorten(path: &str, app: &App) -> String {
@@ -376,10 +355,10 @@ fn shorten(path: &str, app: &App) -> String {
 }
 
 impl Column {
-    fn name(self, view: View) -> &'static str {
+    fn name(self, view: &View) -> &'static str {
         match self {
-            Self::Summary if view == View::Issues => "issue",
-            Self::Summary => "worktree",
+            Self::Summary if *view == View::Worktrees => "worktree",
+            Self::Summary => "issue",
             Self::Worktree => "worktree",
             Self::Project => "project",
             Self::Git => "git",
@@ -419,7 +398,7 @@ impl Column {
                     }
                     Item::Issue { .. } => issue_line(app, shown, now),
                 };
-                if app.grouping == Grouping::Category {
+                if app.grouping() == Grouping::State {
                     line.spans.insert(0, " ".into());
                     line.spans.splice(0..0, projects_line(shown).spans);
                 }
@@ -685,8 +664,10 @@ fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
             details
         }
     };
-    // The title of the group says it already, unless the Tracker has its own name.
-    let is_said = app.grouping == Grouping::Category && details.is_state_named_like_category();
+    // The title of the group says it already, unless that is a State category and the
+    // Tracker has its own name.
+    let is_said = app.grouping() == Grouping::State
+        && (app.view != View::Worktrees || details.is_state_named_like_category());
     if !is_said {
         let state = details.state.clone().fg(kind_color(details.kind));
         spans.extend([" ".into(), state]);
@@ -812,7 +793,7 @@ fn keys_line(app: &App) -> Line<'static> {
             (Action::SwitchLayout, "layout"),
             (Action::SwitchView, "view"),
         ];
-        if app.view == View::Issues {
+        if app.view != View::Worktrees {
             let whose = if app.shows_every_issue {
                 "mine"
             } else {

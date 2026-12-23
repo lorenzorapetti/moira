@@ -33,6 +33,14 @@ impl<T> Page<T> {
         } = &self.page_info;
         end_cursor.as_deref().filter(|_| *has_next_page)
     }
+
+    /// The same page with something else made of each item.
+    pub fn map<U>(self, change: impl FnMut(T) -> U) -> Page<U> {
+        Page {
+            nodes: self.nodes.into_iter().map(change).collect(),
+            page_info: self.page_info,
+        }
+    }
 }
 
 /// Everything in a list. `read` gets the cursor each page comes after.

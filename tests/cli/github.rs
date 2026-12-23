@@ -440,7 +440,7 @@ fn assigned(issue: &Value) -> Value {
 }
 
 /// #42 has this planning status, if any, and these assignees. Both changes work.
-fn has_issue_42_in(github: &Github, status: Option<&str>, assignees: &[&str]) {
+pub fn has_issue_42_in(github: &Github, status: Option<&str>, assignees: &[&str]) {
     github.answers("IssueToStart", &to_start(&issue_42(status, assignees)));
     let started = Some("In progress");
     github.answers("SetStatus", &moved(&issue_42(started, assignees)));

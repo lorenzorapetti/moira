@@ -9,6 +9,7 @@ mod schedule;
 mod screen;
 mod search;
 mod shown;
+mod states;
 #[cfg(test)]
 mod tests;
 

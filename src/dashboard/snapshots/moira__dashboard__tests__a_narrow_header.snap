@@ -1,0 +1,20 @@
+---
+source: src/dashboard/tests.rs
+expression: "draw_at(&mut app, 60, NOW)"
+---
+"╭  Worktrees   home ⚠ 2   lab   work  ─── 1 source failing ╮"
+"│ / search projects, branches, issue keys and titles       │"
+"╰──────────────────────────────────────────────────────────╯"
+"╭──────────────────────────────────────────────────────────╮"
+"│ is  project     w  PR              checks   tabs  fetched│"
+"│ ● Todo  1 issue                                          │"
+"│▌#7  garden      ⏎                                 3m     │"
+"│ ● Doing  1 issue                                         │"
+"│ #9  garden      ⏎                                 3m     │"
+"│                                                          │"
+"│                                                          │"
+"│                                                          │"
+"│                                                          │"
+"╰──────────────────────────────────────────────────────────╯"
+" ⚠ home (Orbit): GitHub rejected the token                  "
+" /  search   g  group   v  layout   tab  view   a  everybody"

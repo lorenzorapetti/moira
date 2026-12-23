@@ -11,13 +11,14 @@ use ratatui::style::{Color, Modifier};
 use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
-use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
+use crate::dashboard::app::{App, Effect, Grouping, OpenTabs, Snapshot, Title, View};
 use crate::dashboard::draw;
 use crate::dashboard::fixtures::{self, issue, last, project, worktree};
-use crate::dashboard::shown::{Item, Shown};
+use crate::dashboard::shown::{self, Item, Shown};
 use crate::error::{Error, Kind};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
 use crate::list::{ListedIssue, PrLookup, Row, Worktree};
+use crate::tracker::Position;
 use crate::wt::Unmanaged;
 
 const SECOND: Time = 1000;
@@ -136,7 +137,7 @@ fn shop() -> Row {
     row
 }
 
-/// The dashboard of `busy` with the Issues view.
+/// The dashboard of `busy` with the view of its account.
 fn busy_issues() -> App {
     let mut app = busy();
     press(&mut app, KeyCode::Tab);
@@ -601,7 +602,7 @@ fn the_other_keys() {
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(app.press(&ctrl_c, NOW), Some(Effect::Quit));
     // A message goes away by itself.
-    let said = "That key is for the Issues view";
+    let said = "That key is for the views with Issues";
     for key in ['a', 'f'] {
         assert_eq!(message(&mut app, KeyCode::Char(key)), said);
     }
@@ -615,9 +616,15 @@ fn my_issues() {
 }
 
 #[test]
-fn everybodys_issues_by_category() {
+fn my_issues_by_project() {
     let mut app = busy_issues();
     press(&mut app, KeyCode::Char('g'));
+    insta::assert_snapshot!(draw(&mut app));
+}
+
+#[test]
+fn everybodys_issues() {
+    let mut app = busy_issues();
     press(&mut app, KeyCode::Char('a'));
     insta::assert_snapshot!(draw(&mut app));
 }
@@ -742,7 +749,7 @@ fn a_long_mismatch_goes_on_in_the_next_line() {
     );
 }
 
-/// The Issues view with ENG-12 selected, which has these Worktrees.
+/// The view of the account with ENG-12 selected, which has these Worktrees.
 fn issue_with(worktrees: Vec<Worktree>) -> App {
     let mut row = project("shop", worktrees);
     let (title, state) = ("Fix the login", "Started");
@@ -795,12 +802,12 @@ fn an_issue_is_about_its_worktree_with_a_pr() {
 #[test]
 fn the_issues_are_mine_or_everybodys() {
     let mut app = busy_issues();
-    let mine = ["OPS-9", "OPS-7", "ENG-12", "ENG-41"];
+    let mine = ["ENG-41", "OPS-9", "ENG-12", "OPS-7"];
     assert_eq!(keys(&app), mine);
     let toggle = |app: &mut App| press(app, KeyCode::Char('a'));
     assert_eq!(toggle(&mut app), Some(Effect::ShowEveryIssue(true)));
-    // Mine stay first, and none is there twice.
-    let everybodys = ["OPS-9", "OPS-7", "ENG-12", "ENG-41", "ENG-30", "ENG-44"];
+    // Mine stay first in their state, and none is there twice.
+    let everybodys = ["ENG-41", "OPS-9", "ENG-30", "ENG-44", "ENG-12", "OPS-7"];
     assert_eq!(keys(&app), everybodys);
     assert_eq!(toggle(&mut app), Some(Effect::ShowEveryIssue(false)));
     assert_eq!(keys(&app), mine);
@@ -812,31 +819,23 @@ fn the_issues_can_be_only_those_with_or_without_a_worktree() {
     press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Char('f'));
     // Also with a guess.
-    assert_eq!(keys(&app), ["OPS-7", "ENG-12", "ENG-30"]);
-    assert!(draw(&mut app).to_string().contains("Issues 3"));
+    assert_eq!(keys(&app), ["ENG-30", "ENG-12", "OPS-7"]);
+    assert!(draw(&mut app).to_string().contains("lab 3"));
     press(&mut app, KeyCode::Char('f'));
-    assert_eq!(keys(&app), ["OPS-9", "ENG-41", "ENG-44"]);
+    assert_eq!(keys(&app), ["ENG-41", "OPS-9", "ENG-44"]);
     press(&mut app, KeyCode::Char('f'));
     assert_eq!(keys(&app).len(), 6);
 }
 
 #[test]
-fn both_views_count_what_the_search_found() {
+fn every_view_counts_what_the_search_found() {
     let mut app = busy();
-    assert!(
-        draw(&mut app)
-            .to_string()
-            .contains(" Worktrees 5   Issues 4 ")
-    );
+    assert!(draw(&mut app).to_string().contains(" Worktrees 5   lab 4 "));
     type_text(&mut app, "/eng");
     press(&mut app, KeyCode::Enter);
-    assert!(
-        draw(&mut app)
-            .to_string()
-            .contains(" Worktrees 3   Issues 2 ")
-    );
+    assert!(draw(&mut app).to_string().contains(" Worktrees 3   lab 2 "));
     press(&mut app, KeyCode::Tab);
-    assert_eq!(keys(&app), ["ENG-12", "ENG-41"]);
+    assert_eq!(keys(&app), ["ENG-41", "ENG-12"]);
 }
 
 #[test]
@@ -844,14 +843,14 @@ fn each_view_keeps_its_selection() {
     let mut app = busy();
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Tab);
-    assert_eq!(selected_key(&app), "OPS-9");
+    assert_eq!(selected_key(&app), "ENG-41");
     for _ in 0..3 {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Tab);
     assert_eq!(selected(&app), "spike");
     press(&mut app, KeyCode::Tab);
-    assert_eq!(selected_key(&app), "ENG-41");
+    assert_eq!(selected_key(&app), "OPS-7");
 }
 
 #[test]
@@ -890,7 +889,7 @@ fn an_issue_with_several_worktrees_shows_the_one_with_a_stored_link() {
 }
 
 /// Three Projects with the same scope of a Tracker, and one with its own. ENG-1 has no
-/// Worktree, and ENG-2 has these.
+/// Worktree, and ENG-2 has these. The view of their account, by Project.
 fn sharing(worktrees: [Vec<Worktree>; 3]) -> App {
     let names = ["one", "two", "three"].into_iter().zip(worktrees);
     let mut projects: Vec<Row> = names
@@ -911,6 +910,7 @@ fn sharing(worktrees: [Vec<Worktree>; 3]) -> App {
         ..Snapshot::default()
     });
     press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('g'));
     app
 }
 
@@ -930,7 +930,7 @@ fn an_issue_that_projects_share_is_there_once() {
     press(&mut app, KeyCode::Char('a'));
     assert_eq!(keys(&app), ["ENG-2", "OPS-9", "OPS-7", "ENG-1", "ENG-3"]);
     let screen = draw(&mut app).to_string();
-    assert!(screen.contains(" Issues 5 "), "{screen}");
+    assert!(screen.contains(" lab 5 "), "{screen}");
     assert!(screen.contains("one, two, three  2 issues"), "{screen}");
     // Also if the last refresh of one of them didn't know yet that it is mine.
     app.snapshot.projects[0].every_issue = app.snapshot.projects[0].issues.drain(..1).collect();
@@ -974,8 +974,12 @@ fn the_pane_of_an_issue_that_projects_share() {
         vec![merged],
         vec![refunds("three", false)],
     ]);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Char('v'));
     let screen = draw_detail(&mut app).to_string();
+    assert_eq!(selected_key(&app), "ENG-2");
     // The stored link with the PR, and not the guess of the first Project.
     assert!(screen.contains("two · ~/two.eng-2-refunds"), "{screen}");
     assert!(screen.contains("eng-2-refunds in three"), "{screen}");
@@ -1017,7 +1021,10 @@ fn the_pr_and_the_issue_open_in_the_browser() {
     );
 
     let mut app = busy_issues();
-    assert_eq!(press(&mut app, KeyCode::Char('O')), browse(&issue("OPS-9")));
+    assert_eq!(
+        press(&mut app, KeyCode::Char('O')),
+        browse(&issue("ENG-41"))
+    );
     let said = message(&mut app, KeyCode::Char('o'));
     assert_eq!(said, "This Issue has no Worktree, so it has no PR");
     press(&mut app, KeyCode::Down);
@@ -1166,4 +1173,295 @@ fn a_long_list_scrolls_with_the_selection() {
     assert!(screen.contains("▌branch-10"), "{screen}");
     // With the title of its group.
     assert!(screen.contains("30 worktrees"), "{screen}");
+}
+
+/// This Project uses another account.
+fn with_account(account: &str, mut row: Row) -> Row {
+    row.account = Some(account.to_owned());
+    row
+}
+
+/// The accounts `lab`, of `busy`, and `home` and `work`, each with a Project.
+fn with_accounts() -> App {
+    let mut home = with_account("home", project("garden", Vec::new()));
+    home.issues = vec![
+        listed("#7", "Plant a tree", "Todo", StateKind::Open),
+        listed("#9", "Cut the hedge", "Doing", StateKind::Started),
+    ];
+    home.every_issue = vec![listed("#8", "Buy seeds", "Todo", StateKind::Open)];
+    let work = with_account("work", project("empty", Vec::new()));
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![api(), work, home, shop()],
+        ..Snapshot::default()
+    });
+    app
+}
+
+fn view(app: &App) -> &str {
+    match &app.view {
+        View::Worktrees => "Worktrees",
+        View::Tracker(account) => account,
+    }
+}
+
+/// The titles and keys of the groups of a Tracker view by state.
+fn states(app: &App) -> Vec<(&str, Vec<&str>)> {
+    let groups = app.groups().into_iter();
+    groups
+        .map(|group| {
+            let Title::State(state) = &group.title else {
+                panic!("it isn't by state");
+            };
+            (state.name, group.rows.iter().map(key).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn each_account_in_use_has_a_view() {
+    let mut app = with_accounts();
+    let mut visit = |code| {
+        let mut visit = || {
+            press(&mut app, code);
+            view(&app).to_owned()
+        };
+        [visit(), visit(), visit(), visit()]
+    };
+    // By name, also without an Issue, and around the ends.
+    assert_eq!(visit(KeyCode::Tab), ["home", "lab", "work", "Worktrees"]);
+    assert_eq!(
+        visit(KeyCode::BackTab),
+        ["work", "lab", "home", "Worktrees"]
+    );
+    assert_eq!(app.message(NOW), None);
+}
+
+#[test]
+fn without_an_account_there_are_only_the_worktrees() {
+    let mut row = shop();
+    row.account = None;
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![row],
+        ..Snapshot::default()
+    });
+    let hint = "No Project has a Tracker yet. Give one an account and a scope in config.toml.";
+    for key in [KeyCode::Tab, KeyCode::BackTab] {
+        assert_eq!(message(&mut app, key), hint);
+        assert_eq!(view(&app), "Worktrees");
+    }
+}
+
+#[test]
+fn a_view_that_goes_away_leaves_the_worktrees() {
+    let mut app = with_accounts();
+    press(&mut app, KeyCode::Tab);
+    let show = |app: &mut App, projects| {
+        app.show(Snapshot {
+            projects,
+            ..Snapshot::default()
+        });
+        view(app).to_owned()
+    };
+    let home = || with_account("home", project("other", Vec::new()));
+    assert_eq!(show(&mut app, vec![api(), home()]), "home");
+    assert_eq!(show(&mut app, vec![api(), shop()]), "Worktrees");
+    assert_eq!(selected(&app), "ops-7-limits");
+}
+
+#[test]
+fn an_issue_that_two_accounts_list_is_in_both_views() {
+    // Only the Project of the other account has a Worktree for ENG-2.
+    let mut app = sharing([vec![], vec![refunds("two", false)], vec![]]);
+    let mut projects = std::mem::take(&mut app.snapshot.projects);
+    projects[1].account = Some("work".to_owned());
+    projects[1].issues[1].details.kind = StateKind::Started;
+    app.show(Snapshot {
+        projects,
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Char('g'));
+    // The Project of the row decides the kind, whose view it is.
+    let todo = |keys: &[&'static str]| ("Todo", keys.to_vec());
+    let doing = ("Doing", vec!["OPS-7"]);
+    assert_eq!(
+        states(&app),
+        [todo(&["ENG-1", "OPS-9"]), todo(&["ENG-2"]), doing]
+    );
+    let names = |app: &App, wanted| {
+        let mut rows = app.groups().into_iter().flat_map(|group| group.rows);
+        let row = rows.find(|shown| key(shown) == wanted).unwrap();
+        shown::names(&row.projects)
+    };
+    assert_eq!(names(&app, "ENG-1"), "one, three");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(view(&app), "work");
+    assert_eq!(states(&app), [todo(&["ENG-1"]), todo(&["ENG-2"])]);
+    assert_eq!(names(&app, "ENG-1"), "two");
+}
+
+#[test]
+fn issues_are_grouped_by_the_name_and_kind_of_their_state() {
+    let mut row = project("shop", Vec::new());
+    let at = |key: &str, state: &str, kind, position: Option<f64>| {
+        let mut issue = listed(key, "", state, kind);
+        issue.details.position = position.map(Position::new);
+        issue
+    };
+    let (open, started) = (StateKind::Open, StateKind::Started);
+    row.issues = vec![
+        at("A-1", "Later", open, None),
+        at("A-2", "Review", started, Some(9.0)),
+        at("A-3", "Zero", open, Some(3.0)),
+        at("A-4", "Doing", started, Some(5.0)),
+        // Another team has it before "Doing".
+        at("A-5", "REVIEW", started, Some(4.0)),
+        at("A-6", "Also", open, Some(3.0)),
+        // As `state_map` can have it.
+        at("A-7", "Review", open, Some(1.0)),
+        at("A-8", "Review", started, None),
+        at("A-9", "Behind", open, None),
+    ];
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![row],
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        states(&app),
+        [
+            ("Review", vec!["A-7"]),
+            ("Also", vec!["A-6"]),
+            ("Zero", vec!["A-3"]),
+            ("Behind", vec!["A-9"]),
+            ("Later", vec!["A-1"]),
+            ("Review", vec!["A-2", "A-5", "A-8"]),
+            ("Doing", vec!["A-4"]),
+        ]
+    );
+    let screen = draw_in(&mut app, (130, 26), NOW);
+    assert_eq!(cell_of(&screen, "● Review").fg, Color::Blue);
+    assert_eq!(cell_of(&screen, "● Doing").fg, Color::Yellow);
+}
+
+#[test]
+fn tracker_views_share_their_grouping_and_filters() {
+    let mut app = with_accounts();
+    let is_by_state = |app: &App| app.grouping() == Grouping::State;
+    assert!(!is_by_state(&app));
+    press(&mut app, KeyCode::Tab);
+    assert!(is_by_state(&app));
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(keys(&app), ["#7", "#9", "#8"]);
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Tab);
+    assert!(!is_by_state(&app));
+    // By Project, everybody's and only those with a Worktree.
+    assert_eq!(keys(&app), ["OPS-7", "ENG-12", "ENG-30"]);
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::BackTab);
+    assert!(is_by_state(&app));
+    press(&mut app, KeyCode::BackTab);
+    assert!(!is_by_state(&app));
+}
+
+#[test]
+fn the_search_holds_for_every_view_and_the_selection_for_one() {
+    let mut app = with_accounts();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(selected_key(&app), "#9");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(selected_key(&app), "OPS-9");
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(selected_key(&app), "#9");
+    type_text(&mut app, "/the");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(keys(&app), ["#9"]);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(keys(&app), ["OPS-9", "ENG-12"]);
+    assert_eq!(selected_key(&app), "OPS-9");
+}
+
+/// `with_accounts` in the view of `home`, whose last refresh failed.
+fn failing() -> App {
+    let mut app = with_accounts();
+    let error = Error::new(Kind::Auth, "GitHub rejected the token");
+    let mut source = fixtures::source(false);
+    source.source.name = "home".to_owned();
+    source.error = Some(error);
+    app.snapshot.sources = vec![source];
+    press(&mut app, KeyCode::Tab);
+    app
+}
+
+#[test]
+fn an_account_that_fails() {
+    let mut app = failing();
+    let screen = draw(&mut app);
+    insta::assert_snapshot!(screen);
+    assert_eq!(cell_of(&screen, "⚠ 2").fg, Color::Red);
+    // Also from another view.
+    press(&mut app, KeyCode::Tab);
+    let screen = draw(&mut app);
+    assert_eq!(cell_of(&screen, "⚠ 2").fg, Color::Red);
+    assert!(
+        screen.to_string().contains(" home ⚠ 2   lab 4 "),
+        "{screen}"
+    );
+}
+
+#[test]
+fn an_account_that_fails_only_for_everybodys_issues() {
+    let mut app = busy_issues();
+    let error = Error::new(Kind::Unavailable, "Linear can't be reached");
+    let every = &mut app.snapshot.projects[1].every_issue_refresh;
+    every.as_mut().unwrap().error = Some(error);
+    assert!(!draw(&mut app).to_string().contains("lab ⚠"));
+    press(&mut app, KeyCode::Char('a'));
+    assert!(draw(&mut app).to_string().contains("lab ⚠"));
+}
+
+#[test]
+fn a_narrow_header() {
+    let mut app = failing();
+    insta::assert_snapshot!(draw_at(&mut app, 60, NOW));
+}
+
+#[test]
+fn the_header_gives_way_in_order() {
+    let mut app = with_accounts();
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    let age = "fetched 12m ago";
+    for (width, start) in [
+        (80, "╭  Worktrees 5   home 2   lab 4   work 0  mine ─"),
+        (66, "╭  Worktrees   home   lab 4   work  mine "),
+        (60, "╭  Worktrees   home   lab 4   work  "),
+        // The furthest first.
+        (52, "╭ …  home   lab 4   work  "),
+        (43, "╭ …  home   lab 4  … "),
+        (36, "╭ …  lab 4  … "),
+        // Nothing more can go.
+        (32, "╭ …  lab 4  "),
+    ] {
+        let screen = draw_at(&mut app, width, NOW).to_string();
+        let header = screen.lines().next().unwrap().trim_matches('"');
+        assert!(header.starts_with(start), "{width}: {header}");
+        assert!(header.ends_with(&format!("⚠ {age} ╮")), "{width}: {header}");
+    }
+}
+
+#[test]
+fn the_config_changes_the_key_of_the_previous_view() {
+    let mut app = app_with("[keys.dashboard]\nprevious_view = \"b\"\n");
+    app.show(with_accounts().snapshot);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(view(&app), "Worktrees");
+    press(&mut app, KeyCode::Char('b'));
+    assert_eq!(view(&app), "work");
 }

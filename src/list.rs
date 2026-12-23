@@ -19,7 +19,7 @@ use crate::parallel;
 use crate::project;
 use crate::reconcile::{self, Stale};
 use crate::state::{self, State, Store};
-use crate::tracker;
+use crate::tracker::{self, Position};
 use crate::worktrees::{self, Worktrees};
 use crate::wt::{self, GitState, Unmanaged, Wt};
 use crate::zoxide;
@@ -168,6 +168,9 @@ pub struct Details {
     pub state: String,
     pub category: String,
     pub kind: StateKind,
+    /// The place of that state in the Tracker, if moira knows it.
+    #[serde(skip)]
+    pub position: Option<Position>,
 }
 
 impl Details {
@@ -179,6 +182,7 @@ impl Details {
             state: issue.state.clone(),
             category: category.name.as_str().to_owned(),
             kind: category.kind,
+            position: issue.position,
         }
     }
 
@@ -204,6 +208,9 @@ pub struct Row {
     pub branch: Option<String>,
     pub worktrees: Vec<Worktree>,
     pub unmanaged: Vec<Unmanaged>,
+    /// The name of the account of its Tracker, if it has one.
+    #[serde(skip)]
+    pub account: Option<String>,
     /// My Issues that aren't done or cancelled, with a Worktree or not.
     pub issues: Vec<ListedIssue>,
     /// Everybody's Issues that aren't done or cancelled, as they were when the dashboard
@@ -579,6 +586,7 @@ fn row(
         branch: listing.branch,
         worktrees: with_details(config, &cached, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
+        account: tracker.map(|tracker| tracker.name.as_str().to_owned()),
         issues: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.mine)),
         every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every_issue.keys)),
         tracker: last(|fetched| &fetched.last),

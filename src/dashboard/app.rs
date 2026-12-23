@@ -1,20 +1,23 @@
 //! What the dashboard shows and what its keys do, without a terminal.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::cache::LastRefresh;
+use crate::cache::{LastRefresh, SourceKind};
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory};
 use crate::dashboard::search::{Matches, search};
 use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
+use crate::dashboard::states::{SharedState, by_state};
 use crate::error::Error;
 use crate::keys::{self, Action, Key, Keys};
 use crate::list::{ListedIssue, Row, SourceRow};
 
 /// How long a message stays.
 const MESSAGE_TIME: Time = 5000;
+const NO_TRACKER: &str =
+    "No Project has a Tracker yet. Give one an account and a scope in config.toml.";
 
 /// What was read at once.
 #[derive(Default)]
@@ -38,13 +41,17 @@ pub enum OpenTabs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Grouping {
     Project,
-    Category,
+    /// By State category among the Worktrees of all Trackers, and by the Tracker's own
+    /// states in its view.
+    State,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// In the order of the header.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum View {
     Worktrees,
-    Issues,
+    /// The Issues of the Tracker account with this name.
+    Tracker(String),
 }
 
 /// Which Issues are shown.
@@ -76,19 +83,27 @@ pub enum Title<'a> {
     /// Those that share the Issues under it, of which none has a Worktree yet.
     Projects(Vec<&'a Row>),
     Category(&'a StateCategory),
+    State(SharedState<'a>),
     /// They have an Issue, but nothing was fetched about it.
     UnknownCategory,
     NoIssue,
 }
 
 /// Where the user is in a view.
-#[derive(Default)]
 struct Cursor {
     selected: Option<RowId>,
     /// The place of the selected row in the order shown, for when it is gone.
     place: usize,
     /// How many lines of the table are above the ones shown.
     scrolled: usize,
+}
+
+impl Cursor {
+    const TOP: Self = Self {
+        selected: None,
+        place: 0,
+        scrolled: 0,
+    };
 }
 
 pub struct App {
@@ -104,15 +119,17 @@ pub struct App {
     fetching: BTreeMap<String, u32>,
     pub view: View,
     pub layout: Layout,
-    pub grouping: Grouping,
+    worktrees_grouping: Grouping,
+    /// Of all Tracker views.
+    issues_grouping: Grouping,
     /// Everybody's Issues are shown, and not only mine.
     pub shows_every_issue: bool,
     pub issue_filter: IssueFilter,
     pub query: String,
     /// The keys go to the search box.
     pub is_searching: bool,
-    in_worktrees: Cursor,
-    in_issues: Cursor,
+    /// Those of the views the user was in.
+    cursors: BTreeMap<View, Cursor>,
     message: Option<(String, Time)>,
 }
 
@@ -128,13 +145,13 @@ impl App {
             fetching: BTreeMap::new(),
             view: View::Worktrees,
             layout,
-            grouping: Grouping::Project,
+            worktrees_grouping: Grouping::Project,
+            issues_grouping: Grouping::State,
             shows_every_issue: false,
             issue_filter: IssueFilter::All,
             query: String::new(),
             is_searching: false,
-            in_worktrees: Cursor::default(),
-            in_issues: Cursor::default(),
+            cursors: BTreeMap::new(),
             message: None,
         }
     }
@@ -142,7 +159,57 @@ impl App {
     /// Shows what was read. The selection stays on its row.
     pub fn show(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
+        if !self.views().contains(&self.view) {
+            self.view = View::Worktrees;
+        }
         self.settle();
+    }
+
+    /// The Worktrees, and one view for each account that a Project uses, by name.
+    pub fn views(&self) -> Vec<View> {
+        let accounts = self.snapshot.projects.iter();
+        let accounts = accounts.filter_map(|project| project.account.clone());
+        let views: BTreeSet<View> = accounts
+            .map(View::Tracker)
+            .chain([View::Worktrees])
+            .collect();
+        views.into_iter().collect()
+    }
+
+    /// Goes this many views to the right, and from the last one to the first.
+    fn switch_view(&mut self, steps: impl FnOnce(usize) -> usize, now: Time) {
+        let mut views = self.views();
+        let count = views.len();
+        if count == 1 {
+            self.say(NO_TRACKER, now);
+            return;
+        }
+        let at = views.iter().position(|view| *view == self.view);
+        self.view = views.swap_remove((at.unwrap_or(0) + steps(count)) % count);
+        self.settle();
+    }
+
+    /// Whether the last refresh couldn't fetch the Issues of this account that are shown.
+    pub fn is_failing(&self, account: &str) -> bool {
+        let mut sources = self.snapshot.sources.iter();
+        let is_failing = sources.any(|source| {
+            let is_tracker = matches!(source.source.kind, SourceKind::Tracker(_));
+            is_tracker && source.source.name == account && source.error.is_some()
+        });
+        let mut projects = self.snapshot.projects.iter();
+        let mut lacks_others = || {
+            projects.any(|project| {
+                project.account.as_deref() == Some(account) && project.every_issue_error().is_some()
+            })
+        };
+        is_failing || self.shows_every_issue && lacks_others()
+    }
+
+    pub fn grouping(&self) -> Grouping {
+        match self.view {
+            View::Worktrees => self.worktrees_grouping,
+            View::Tracker(_) => self.issues_grouping,
+        }
     }
 
     pub fn fetch_began(&mut self, project: String) {
@@ -212,9 +279,13 @@ impl App {
             Some(Action::Down) => self.move_down(),
             Some(Action::Search) => self.is_searching = true,
             Some(Action::SwitchGrouping) => {
-                self.grouping = match self.grouping {
-                    Grouping::Project => Grouping::Category,
-                    Grouping::Category => Grouping::Project,
+                let grouping = match self.view {
+                    View::Worktrees => &mut self.worktrees_grouping,
+                    View::Tracker(_) => &mut self.issues_grouping,
+                };
+                *grouping = match grouping {
+                    Grouping::Project => Grouping::State,
+                    Grouping::State => Grouping::Project,
                 };
                 self.settle();
             }
@@ -224,17 +295,12 @@ impl App {
                     Layout::Detail => Layout::Table,
                 };
             }
-            Some(Action::SwitchView) => {
-                self.view = match self.view {
-                    View::Worktrees => View::Issues,
-                    View::Issues => View::Worktrees,
-                };
-                self.settle();
-            }
+            Some(Action::SwitchView) => self.switch_view(|_| 1, now),
+            Some(Action::PreviousView) => self.switch_view(|count| count - 1, now),
             Some(Action::ToggleEveryIssue | Action::FilterIssues)
                 if self.view == View::Worktrees =>
             {
-                self.say("That key is for the Issues view", now);
+                self.say("That key is for the views with Issues", now);
             }
             Some(Action::ToggleEveryIssue) => {
                 self.shows_every_issue = !self.shows_every_issue;
@@ -320,23 +386,19 @@ impl App {
 
     fn query_grew(&mut self) {
         // If the selected row is out, the first one left is the likeliest.
-        self.in_worktrees.place = 0;
-        self.in_issues.place = 0;
+        for cursor in self.cursors.values_mut() {
+            cursor.place = 0;
+        }
         self.settle();
     }
 
     fn cursor(&self) -> &Cursor {
-        match self.view {
-            View::Worktrees => &self.in_worktrees,
-            View::Issues => &self.in_issues,
-        }
+        self.cursors.get(&self.view).unwrap_or(&Cursor::TOP)
     }
 
     fn cursor_mut(&mut self) -> &mut Cursor {
-        match self.view {
-            View::Worktrees => &mut self.in_worktrees,
-            View::Issues => &mut self.in_issues,
-        }
+        let cursor = self.cursors.entry(self.view.clone());
+        cursor.or_insert(Cursor::TOP)
     }
 
     /// How many lines of the table are above the ones shown.
@@ -391,15 +453,23 @@ impl App {
     }
 
     /// How many rows a view has with this search.
-    pub fn count(&self, view: View) -> usize {
+    pub fn count(&self, view: &View) -> usize {
         self.find(view).len()
     }
 
     /// The rows of the view that the search found, in their groups and the order shown.
     pub fn groups(&self) -> Vec<Group<'_>> {
-        let titles: Vec<Title> = match self.grouping {
-            Grouping::Project => self.snapshot.projects.iter().map(Title::Project).collect(),
-            Grouping::Category => {
+        let titles: Vec<Title> = match (self.grouping(), &self.view) {
+            (Grouping::Project, _) => self.snapshot.projects.iter().map(Title::Project).collect(),
+            (Grouping::State, View::Tracker(_)) => {
+                let groups = by_state(self.find(&self.view)).into_iter();
+                let groups = groups.map(|(state, rows)| Group {
+                    title: Title::State(state),
+                    rows,
+                });
+                return groups.collect();
+            }
+            (Grouping::State, View::Worktrees) => {
                 let categories = self.categories.iter().map(Title::Category);
                 categories
                     .chain([Title::UnknownCategory, Title::NoIssue])
@@ -411,7 +481,7 @@ impl App {
             rows: Vec::new(),
         };
         let mut groups: Vec<Group> = titles.into_iter().map(with_title).collect();
-        for shown in self.find(self.view) {
+        for shown in self.find(&self.view) {
             let at = groups.iter().position(|group| group.title.is_of(&shown));
             let at = at.unwrap_or_else(|| {
                 // Only what several Projects share has no group yet.
@@ -432,7 +502,7 @@ impl App {
     }
 
     /// The rows of a view that the search found.
-    fn find(&self, view: View) -> Vec<Shown<'_>> {
+    fn find(&self, view: &View) -> Vec<Shown<'_>> {
         let items: Vec<(Vec<&Row>, Item)> = match view {
             View::Worktrees => {
                 let projects = self.snapshot.projects.iter();
@@ -442,7 +512,7 @@ impl App {
                 });
                 items.collect()
             }
-            View::Issues => self.issues(),
+            View::Tracker(account) => self.issues(account),
         };
         let shown = items.into_iter().filter_map(|(projects, item)| {
             let matches = self.search(&projects, &item)?;
@@ -455,10 +525,11 @@ impl App {
         shown.collect()
     }
 
-    /// The Issues that pass the filters, each once: mine first, and then the others if they
-    /// are shown.
-    fn issues(&self) -> Vec<(Vec<&Row>, Item<'_>)> {
+    /// The Issues of an account that pass the filters, each once: mine first, and then the
+    /// others if they are shown.
+    fn issues(&self, account: &str) -> Vec<(Vec<&Row>, Item<'_>)> {
         let projects = &self.snapshot.projects;
+        let is_of_account = |project: &Row| project.account.as_deref() == Some(account);
         let mine = projects.iter().map(|project| (project, &project.issues));
         let others = projects.iter().filter(|_| self.shows_every_issue);
         let others = others.map(|project| (project, &project.every_issue));
@@ -481,7 +552,9 @@ impl App {
         }
 
         let items = found.into_iter().filter_map(|listed| {
-            let (_, first) = listed[0];
+            // Another account can list it too, and even have its Worktree.
+            let mut here = listed.iter().filter(|(project, _)| is_of_account(project));
+            let (_, first) = here.next()?;
             let worktrees = worktrees_of(projects, |issue| {
                 let details = issue.details.as_ref();
                 details.is_some_and(|details| details.url == first.details.url)
@@ -504,7 +577,8 @@ impl App {
                         let mut listed = listed.iter();
                         listed.any(|(known, _)| known.path == project.path)
                     };
-                    all.filter(is_in).collect()
+                    all.filter(|project| is_of_account(project) && is_in(project))
+                        .collect()
                 }
             };
             // As its own Project lists it, which can have its own State categories.
@@ -570,7 +644,7 @@ impl App {
 
     /// How the last refreshes of all Projects went, one for each of their sources.
     pub fn refreshes(&self) -> impl Iterator<Item = &LastRefresh> {
-        let shows_every = self.shows_every_issue && self.view == View::Issues;
+        let shows_every = self.shows_every_issue && self.view != View::Worktrees;
         self.snapshot.projects.iter().flat_map(move |project| {
             let every = project
                 .every_issue_refresh
@@ -595,6 +669,8 @@ impl Title<'_> {
                 let details = shown.item.details();
                 details.is_some_and(|details| details.category == category.name.as_str())
             }
+            // It comes with its rows.
+            Self::State(_) => false,
             Self::UnknownCategory => shown.item.key().is_some(),
             Self::NoIssue => true,
         }

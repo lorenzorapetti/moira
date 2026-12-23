@@ -169,29 +169,35 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. A second view shows your Issues, also those without a Worktree. For now it only shows them: to open a Worktree or start an Issue, use the [picker](#the-picker) or `moira open`.
+`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. Next to it, each Tracker account that a Project uses has a view of its own with your Issues there, also those without a Worktree. For now it only shows them: to open a Worktree or start an Issue, use the [picker](#the-picker) or `moira open`.
 
 To use it for the first time:
 
 1. Add your Projects, as in the first two steps for [the picker](#the-picker).
-2. For the Issues view, set the `account` and `scope` of those Projects, as under [Issues](#issues).
+2. For the views with Issues, set the `account` and `scope` of those Projects, as under [Issues](#issues). Each account gets a view with the name it has in the config, such as `github` for `[tracker.github]`.
 3. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
-4. Press `tab` for your Issues, and `v` for more about the selected row.
+4. Press `tab` for your Issues in the first account, by their state in the Tracker, and again for the next account. `shift-tab` goes back, `g` groups them by Project instead, and `v` shows more about the selected row.
 
 | Key | What it does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
-| `tab` | Switch between the Worktrees and the Issues |
+| `tab` / `shift-tab` | Go to the next / the previous view: the Worktrees, then the accounts by name, and around |
 | `v` | Switch between the table and the detail layout |
-| `g` | Group by Project or by the State category of the Issue |
-| `a` | In the Issues view: show yours or everybody's |
-| `f` | In the Issues view: show all, only those with a Worktree, or only those without one |
+| `g` | Group by Project or by state: the State category among the Worktrees, and the Tracker's own state in the view of an account |
+| `a` | In the views with Issues: show yours or everybody's |
+| `f` | In the views with Issues: show all, only those with a Worktree, or only those without one |
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `r` | Fetch everything now, with tokens read again |
 | `q` | Quit |
 
-The Issues view leaves out Issues that are done or cancelled. An Issue of several Projects with the same `scope` is there once: under the Project of its Worktree, or else under the names of all of them.
+The view of an account is there even when it has no Issues. A red `⚠` by its name means that the last refresh of it failed, and a line at the bottom says why. In a narrow terminal, `…` stands for the views that have no room.
+
+It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started or finished comes from the category. Issues fetched before moira knew that order come last until the next refresh.
+
+What `g`, `a` and `f` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
+
+Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
 
 The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins:
 
@@ -204,7 +210,7 @@ refresh = "ctrl-r"
 open_pr = "p"
 ```
 
-The other names are `open_issue`, `search`, `switch_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue` and `filter_issues`, and in both tables `up`, `down` and `quit`.
+The other names are `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue` and `filter_issues`, and in both tables `up`, `down` and `quit`.
 
 A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 

@@ -14,9 +14,12 @@ use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
+use serde_json::{Value, json};
+
 use crate::daemon::Daemon;
-use crate::http::Orbit;
+use crate::http::{Github, Linear, Orbit, USER_ID};
 use crate::sandbox::{LIST_SOCKETS, STATUS, Sandbox, listed, refresh, sandbox, wait_until};
+use crate::{github, linear};
 
 const LINES: NonZero<u16> = NonZero::new(20).unwrap();
 const COLUMNS: NonZero<u16> = NonZero::new(150).unwrap();
@@ -201,9 +204,9 @@ fn it_fetches_everybodys_issues_only_once_the_user_shows_them() {
         orbit.server.take_paths().contains(&Orbit::every())
     });
     terminal.type_text("a");
-    terminal.wait_for("Issues 2");
+    terminal.wait_for("lab 2");
     terminal.type_text("a");
-    terminal.wait_for("Issues 3");
+    terminal.wait_for("lab 3");
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
 
@@ -236,6 +239,129 @@ fn everybodys_issues_wait_for_their_turn_with_the_tracker() {
     terminal.wait_for("Rename the crate");
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
+}
+
+/// The titles of the groups in the view of the only account, after a refresh.
+fn states(sandbox: &Sandbox) -> Vec<String> {
+    assert_eq!(refresh(sandbox).code, Some(0));
+    shown_states(sandbox)
+}
+
+/// The same without a refresh.
+fn shown_states(sandbox: &Sandbox) -> Vec<String> {
+    let mut terminal = Terminal::start_without_rex(sandbox, &[]);
+    terminal.wait_for(" lab ");
+    terminal.type_text("\t");
+    terminal.wait_for("mine");
+    let screen = terminal.screen();
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+    let titles = screen.lines().filter_map(|line| line.split_once("● "));
+    let names = titles.filter_map(|(_, title)| Some(title.split_once("  ")?.0.to_owned()));
+    names.collect()
+}
+
+/// My Issues in Orbit, one in each of these states.
+fn has_issues_in(orbit: &Orbit, states: &[&str]) {
+    let issues = (20..).zip(states).map(|(number, state)| {
+        let mut issue = Orbit::issue_9(state, &[USER_ID]);
+        issue["identifier"] = json!(format!("MOIRA-{number}"));
+        issue["url"] = json!(format!("https://orbit.example.com/tasks/{number}"));
+        issue
+    });
+    let reply = json!({"items": issues.collect::<Vec<Value>>(), "next_cursor": null});
+    orbit.server.reply(&Orbit::mine(), 200, &reply.to_string());
+}
+
+#[test]
+fn the_states_of_orbit_are_in_its_order() {
+    let orbit = Orbit::start();
+    has_issues_in(&orbit, &["In Review", "Todo", "In Progress", "Backlog"]);
+    let sandbox = sandbox(&orbit);
+    // "In Progress" is mapped to a category of its kind, and keeps its own name.
+    let in_order = ["Backlog", "Todo", "In Progress", "In Review"];
+    assert_eq!(states(&sandbox), in_order);
+}
+
+/// Before the views of the accounts, the cache had no positions.
+#[test]
+fn issues_of_an_old_cache_come_last_within_their_kind() {
+    let orbit = Orbit::start();
+    has_issues_in(&orbit, &["Backlog", "In Progress", "Todo"]);
+    let sandbox = sandbox(&orbit);
+    assert_eq!(states(&sandbox), ["Backlog", "Todo", "In Progress"]);
+    let file = &sandbox.source_files(".json")[0];
+    let mut cache: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    let issue = &mut cache["issues"]["MOIRA-20"]["issue"]["Ok"];
+    let position = issue.as_object_mut().unwrap().remove("position");
+    assert!(position.is_some(), "{cache}");
+    fs::write(file, cache.to_string()).unwrap();
+    assert_eq!(shown_states(&sandbox), ["Todo", "Backlog", "In Progress"]);
+}
+
+/// Linear counts the positions of each type of state apart, and each team has its own.
+#[test]
+fn the_states_of_several_linear_teams_are_in_one_order() {
+    let linear = Linear::start();
+    let mut mine = Linear::fixture("mine");
+    let issue = mine["data"]["issues"]["nodes"][0].clone();
+    let states = [
+        ("ENG-1", "In Review", "started", 1002.0),
+        ("ENG-2", "Todo", "unstarted", 5.0),
+        ("OPS-1", "in review", "started", 2.5),
+        ("OPS-2", "Doing", "started", 3.0),
+        ("OPS-3", "Backlog", "backlog", 9000.0),
+        ("OPS-4", "Triage", "triage", 9500.0),
+        // The same name with another kind.
+        ("OPS-5", "Todo", "started", 1.0),
+    ];
+    let issues = states.map(|(key, name, state_type, position)| {
+        let mut issue = issue.clone();
+        issue["identifier"] = json!(key);
+        issue["url"] = json!(format!("https://linear.app/lab/issue/{key}"));
+        issue["state"] = json!({
+            "id": key, "name": name, "type": state_type, "position": position,
+        });
+        issue
+    });
+    mine["data"]["issues"]["nodes"] = json!(issues);
+    let operation = Linear::operation("Issues");
+    linear.server.reply(&operation, 200, &mine.to_string());
+    let sandbox = linear::sandbox(&linear);
+    let in_order = ["Triage", "Backlog", "Todo", "Todo", "In Review", "Doing"];
+    assert_eq!(self::states(&sandbox), in_order);
+}
+
+/// My Issues in GitHub are in the states of the fixture, and #12 is "In review".
+fn has_issue_12_in_review(github: &Github) {
+    let statuses = Github::fixture("to_start")["data"]["repository"]["planningStatuses"].clone();
+    let mut reviewed = statuses["nodes"].as_array().unwrap().iter();
+    let reviewed = reviewed.find(|status| status["name"] == "In review");
+    let mut mine = Github::fixture("mine");
+    mine["data"]["repository"]["planningStatuses"] = statuses.clone();
+    mine["data"]["repository"]["issues"]["nodes"][1]["status"] = json!(reviewed.unwrap());
+    github.answers("Issues", &mine);
+}
+
+#[test]
+fn the_states_of_github_are_in_its_order_after_those_without_a_status() {
+    let github = Github::start();
+    has_issue_12_in_review(&github);
+    let sandbox = github::sandbox(&github);
+    assert_eq!(states(&sandbox), ["Open", "Todo", "In review"]);
+}
+
+/// GitHub answers a change without the list of its statuses.
+#[test]
+fn a_started_github_issue_keeps_its_place() {
+    let github = Github::start();
+    has_issue_12_in_review(&github);
+    github::has_issue_42_in(&github, Some("Todo"), &[]);
+    let sandbox = github::sandbox(&github);
+    assert_eq!(refresh(&sandbox).code, Some(0));
+    let run = sandbox.moira_in("home/moira", &["start", "#42"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert_eq!(shown_states(&sandbox), ["Open", "In progress", "In review"]);
 }
 
 #[test]

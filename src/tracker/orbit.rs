@@ -13,7 +13,7 @@ use crate::http::{Budget, Client, Limit};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::{Issue, State, Tracker};
+use crate::tracker::{Issue, Position, State, Tracker};
 
 pub struct Orbit {
     client: Client,
@@ -68,7 +68,7 @@ struct Status {
     id: String,
     name: String,
     category: String,
-    position: i64,
+    position: f64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -338,6 +338,7 @@ impl Task {
             url: self.url,
             state: state.name,
             native_kind: state.kind,
+            position: Some(state.position),
         }
     }
 }
@@ -384,7 +385,7 @@ impl Status {
             id: self.id,
             name: self.name,
             kind,
-            position: self.position,
+            position: Position::new(self.position),
         }
     }
 }

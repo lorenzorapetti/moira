@@ -18,7 +18,7 @@ use crate::http::{Budget, Client, GraphqlError, Limit, Query, Reason, Refusal};
 use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
-use crate::tracker::{Issue, State, Tracker};
+use crate::tracker::{Issue, Position, State, Tracker};
 
 /// A query with planning statuses, and the same for a GitHub that doesn't know
 /// them.
@@ -40,16 +40,24 @@ fragment IssueFields on Issue {
     };
 }
 
+/// All planning statuses of a repository, in the order GitHub shows them.
+macro_rules! planning_statuses {
+    () => {
+        "
+    planningStatuses(first: 100) { nodes { id name category { key state stateReason } } }"
+    };
+}
+
 /// Both versions of a query that reads what moira shows of an Issue. What is in
 /// the last brackets is only in the one with planning statuses.
 macro_rules! versions {
-    ($name:literal, $is_change:literal, $start:literal [$statuses:literal] $end:literal) => {
+    ($name:literal, $is_change:literal, $start:literal [$($statuses:tt)+] $end:literal) => {
         Versions {
             with_statuses: Query {
                 name: $name,
                 text: concat!(
                     $start,
-                    $statuses,
+                    $($statuses)+,
                     $end,
                     issue_fields!("status { id name category { key state stateReason } }")
                 ),
@@ -73,8 +81,12 @@ const VIEWER: Query = Query {
 const ISSUE: Versions = versions!(
     "Issue", false,
     "query Issue($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { ...IssueFields } }
-}" [""] ""
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) { ...IssueFields }"
+    [planning_statuses!()]
+    "
+  }
+}"
 );
 
 const ISSUES: Versions = versions!(
@@ -87,9 +99,11 @@ const ISSUES: Versions = versions!(
     ) {
       nodes { ...IssueFields }
       pageInfo { hasNextPage endCursor }
-    }
+    }"
+    [planning_statuses!()]
+    "
   }
-}" [""] ""
+}"
 );
 
 /// All a Start needs to know, so that nothing has to be remembered between runs.
@@ -99,8 +113,7 @@ const ISSUE_TO_START: Versions = versions!(
   viewer { id }
   repository(owner: $owner, name: $name) {
     issue(number: $number) { id assignees(first: 100) { nodes { id } } ...IssueFields }"
-    ["
-    planningStatuses(first: 100) { nodes { id name category { key state stateReason } } }"]
+    [planning_statuses!()]
     "
   }
 }"
@@ -157,13 +170,17 @@ struct RepositoryReply<T> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OneIssue {
     issue: GithubIssue,
+    planning_statuses: Option<Nodes<PlanningStatus>>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ManyIssues {
     issues: Page<GithubIssue>,
+    planning_statuses: Option<Nodes<PlanningStatus>>,
 }
 
 #[derive(Deserialize)]
@@ -176,7 +193,6 @@ struct ToStartReply {
 #[serde(rename_all = "camelCase")]
 struct ToStart {
     issue: AssignedIssue,
-    /// In the order GitHub shows them.
     planning_statuses: Option<Nodes<PlanningStatus>>,
 }
 
@@ -364,14 +380,22 @@ impl Github {
         })
     }
 
-    fn set_status(&self, issue: &str, status: &str) -> Result<Option<Issue>, Error> {
+    /// The reply doesn't say what `states` the repository has.
+    fn set_status(
+        &self,
+        issue: &str,
+        status: &str,
+        states: &[State],
+    ) -> Result<Option<Issue>, Error> {
         let variables = json!({"issue": issue, "status": status});
         let reply: SetStatusReply = self.change(&SET_STATUS, variables)?;
-        Ok(reply.set_issue_status.issue.map(GithubIssue::into_issue))
+        let issue = reply.set_issue_status.issue;
+        Ok(issue.map(|issue| issue.into_issue(states)))
     }
 
-    /// Adds me to the assignees, next to those there are.
-    fn assign(&self, issue: &str, me: &str) -> Result<Option<Issue>, Error> {
+    /// Adds me to the assignees, next to those there are. The reply doesn't say what
+    /// `states` the repository has.
+    fn assign(&self, issue: &str, me: &str, states: &[State]) -> Result<Option<Issue>, Error> {
         let variables = json!({"issue": issue, "me": me});
         let reply: AssignReply = self.change(&ASSIGN, variables)?;
         let Some(assigned) = reply.add_assignees_to_assignable.assignable else {
@@ -383,7 +407,7 @@ impl Github {
                            Issue has room for 10 assignees";
             return Err(Error::new(Kind::Auth, message));
         }
-        Ok(Some(assigned.issue.into_issue()))
+        Ok(Some(assigned.issue.into_issue(states)))
     }
 
     /// Reads the Issue and Starts it once.
@@ -394,17 +418,13 @@ impl Github {
             planning_statuses,
         } = repository;
         let me = viewer.id;
-        let statuses = planning_statuses.map_or_else(Vec::new, |statuses| statuses.nodes);
-        let states: Vec<State> = (0..)
-            .zip(&statuses)
-            .map(|(position, status)| status.to_state(position))
-            .collect();
+        let states = in_order(planning_statuses);
         let state = match &issue.issue.status {
             Some(status) => {
                 let known = states.iter().find(|state| state.id == status.id);
                 // One that isn't listed counts as the last, so that it never
                 // moves back.
-                let last = || status.to_state(i64::MAX);
+                let last = || status.to_state(Position::new(f64::MAX));
                 known.cloned().unwrap_or_else(last)
             }
             None => issue.issue.closing.to_state(),
@@ -421,27 +441,35 @@ impl Github {
         };
         let id = issue.id;
         Ok(plan.follow_apart(
-            issue.issue.into_issue(),
-            |target| self.set_status(&id, &target.id),
-            || self.assign(&id, &me),
+            issue.issue.into_issue(&states),
+            |target| self.set_status(&id, &target.id, &states),
+            || self.assign(&id, &me, &states),
         ))
     }
 
     /// The Issues of the repository that pass this filter, the newest first.
     fn list(&self, filter: &Value) -> Result<Vec<Issue>, Error> {
-        let issues = pages(|after| {
+        pages(|after| {
             let variables = json!({"filter": filter, "after": after});
             let reply: RepositoryReply<ManyIssues> = self.read(&ISSUES, variables, "Issues")?;
-            Ok(reply.repository.issues)
-        })?;
-        Ok(issues.into_iter().map(GithubIssue::into_issue).collect())
+            let ManyIssues {
+                issues,
+                planning_statuses,
+            } = reply.repository;
+            let states = in_order(planning_statuses);
+            Ok(issues.map(|issue| issue.into_issue(&states)))
+        })
     }
 }
 
 impl Tracker for Github {
     fn get(&self, key: &str) -> Result<Issue, Error> {
         let reply: RepositoryReply<OneIssue> = self.read_issue(&ISSUE, key)?;
-        Ok(reply.repository.issue.into_issue())
+        let OneIssue {
+            issue,
+            planning_statuses,
+        } = reply.repository;
+        Ok(issue.into_issue(&in_order(planning_statuses)))
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
@@ -475,34 +503,54 @@ impl AssignedIssue {
     }
 }
 
+/// The states of a repository, which GitHub sends in their order.
+fn in_order(statuses: Option<Nodes<PlanningStatus>>) -> Vec<State> {
+    let statuses = statuses.map_or_else(Vec::new, |statuses| statuses.nodes);
+    let statuses = (0_u32..).zip(&statuses);
+    statuses
+        .map(|(place, status)| status.to_state(Position::new(place.into())))
+        .collect()
+}
+
 impl GithubIssue {
-    fn into_issue(self) -> Issue {
-        let state = match &self.status {
-            // Its place doesn't matter here.
-            Some(status) => status.to_state(0),
-            None => self.closing.to_state(),
+    /// `states` are those of its repository.
+    fn into_issue(self, states: &[State]) -> Issue {
+        let (name, kind, position) = match self.status {
+            Some(status) => {
+                let known = states.iter().find(|state| state.id == status.id);
+                let kind = status.kind();
+                (status.name, kind, known.map(|state| state.position))
+            }
+            None => {
+                let state = self.closing.to_state();
+                (state.name, state.kind, Some(state.position))
+            }
         };
         Issue {
             key: format!("#{}", self.number),
             title: self.title,
             url: self.url,
-            state: state.name,
-            native_kind: state.kind,
+            state: name,
+            native_kind: kind,
+            position,
         }
     }
 }
 
 impl PlanningStatus {
-    fn to_state(&self, position: i64) -> State {
-        let kind = match self.category.key.as_str() {
+    fn kind(&self) -> StateKind {
+        match self.category.key.as_str() {
             "started" => StateKind::Started,
             // The others, and any new one, say what they do to the Issue.
             _ => self.category.closing.kind(),
-        };
+        }
+    }
+
+    fn to_state(&self, position: Position) -> State {
         State {
             id: self.id.clone(),
             name: self.name.clone(),
-            kind,
+            kind: self.kind(),
             position,
         }
     }
@@ -531,7 +579,7 @@ impl Closing {
             id: String::new(),
             name: name.to_owned(),
             kind,
-            position: -1,
+            position: Position::new(-1.0),
         }
     }
 }

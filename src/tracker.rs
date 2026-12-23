@@ -5,6 +5,8 @@ mod github;
 mod linear;
 mod orbit;
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,12 +31,16 @@ pub struct Issue {
     pub state: String,
     /// The kind the Tracker itself gives that state.
     pub native_kind: StateKind,
+    /// The place of that state. None if moira didn't learn it.
+    #[serde(default)]
+    pub position: Option<Position>,
 }
 
 impl Issue {
     pub fn set_state(&mut self, state: State) {
         self.state = state.name;
         self.native_kind = state.kind;
+        self.position = Some(state.position);
     }
 }
 
@@ -45,9 +51,49 @@ pub struct State {
     pub name: String,
     /// The kind the Tracker itself gives it.
     pub kind: StateKind,
-    /// Its place in the Tracker's own order.
-    pub position: i64,
+    #[serde(flatten)]
+    pub position: Position,
 }
+
+/// The place of a state in its Tracker's own order.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct Position {
+    /// The stage of an Issue's life it counts in, where the Tracker has those.
+    #[serde(default)]
+    stage: Option<usize>,
+    position: f64,
+}
+
+impl Position {
+    pub fn new(position: f64) -> Self {
+        Self::in_stage(None, position)
+    }
+
+    pub fn in_stage(stage: Option<usize>, position: f64) -> Self {
+        Self { stage, position }
+    }
+}
+
+impl Ord for Position {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let by_stage = self.stage.cmp(&other.stage);
+        by_stage.then(self.position.total_cmp(&other.position))
+    }
+}
+
+impl PartialOrd for Position {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Position {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Position {}
 
 /// The intents of moira, for the Tracker of one Project. Errors have one of the
 /// kinds `auth`, `not_found`, `conflict`, `rate_limited` and `unavailable`.

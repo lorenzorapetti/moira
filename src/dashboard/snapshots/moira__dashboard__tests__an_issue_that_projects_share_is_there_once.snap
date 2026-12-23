@@ -2,18 +2,18 @@
 source: src/dashboard/tests.rs
 expression: draw(&mut app)
 ---
-"╭  Worktrees 3   Issues 4  mine ───────────────────────────────────────────────────────────────────────────────── fetched 3m ago ╮"
+"╭  Worktrees 3   lab 4  mine ──────────────────────────────────────────────────────────────────────────────────── fetched 3m ago ╮"
 "│ / search projects, branches, issue keys and titles                                                                             │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
 "│ issue                                           worktree                             PR                  checks   tabs  fetched│"
 "│ ▾ two  ~/two · 1 issue                                                                                                         │"
-"│▌ENG-2 Todo Refunds                              eng-2-refunds                        –                            –     3m     │"
+"│ ENG-2 Todo Refunds                              eng-2-refunds                        –                            –     3m     │"
 "│ ▾ api  ~/api · 2 issues                                                                                                        │"
 "│ OPS-9 Todo Rotate the keys                      ⏎ to start                                                              3m     │"
 "│ OPS-7 Doing Rate limits                         ops-7-limits                         #8 approved         ✓ 7      …     3m     │"
 "│ ▾ one, two, three  1 issue for any of them                                                                                     │"
-"│ ENG-1 Todo Gift cards                           ⏎ to start                                                              3m     │"
+"│▌ENG-1 Todo Gift cards                           ⏎ to start                                                              3m     │"
 "│                                                                                                                                │"
 "│                                                                                                                                │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"

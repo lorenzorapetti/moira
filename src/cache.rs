@@ -662,6 +662,7 @@ mod tests {
             url: String::new(),
             state: state.to_owned(),
             native_kind: StateKind::Open,
+            position: None,
         }
     }
 
