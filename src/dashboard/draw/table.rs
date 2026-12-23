@@ -13,9 +13,8 @@ use crate::clock::Time;
 use crate::config::{self, StateKind};
 use crate::dashboard::app::{App, Group, Grouping, IssueFilter, Title, View};
 use crate::dashboard::draw::{
-    GROUP, OLD, SELECTED, aged, block, checks_line, checks_sign, current_checks, describe_age,
-    failure_mark, git_line, highlight, kind_color, pr_state, shorten, spaced, spinner, start_hint,
-    tabs_line,
+    GROUP, OLD, SELECTED, age_line, block, checks_line, checks_sign, current_checks, failure_mark,
+    git_line, highlight, kind_color, pr_state, shorten, spaced, spinner, start_hint, tabs_line,
 };
 use crate::dashboard::shown::{Item, Shown, names};
 use crate::list::{Details, Issue, PrLookup, Worktree};
@@ -67,9 +66,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let mut selected = None;
     for group in &groups {
         let title_at = lines.len();
-        let mut title = title(group, app);
-        title.spans.insert(0, " ".into());
-        lines.push(title.style(Style::new().bg(GROUP)));
+        let mut line = title(group, app);
+        line.spans.insert(0, " ".into());
+        lines.push(line.style(Style::new().bg(GROUP)));
         for (at, shown) in group.rows.iter().enumerate() {
             let is_selected = app.is_selected(shown);
             let start = lines.len();
@@ -83,9 +82,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
         }
     }
     // The names of the columns stay while the rows scroll.
-    let [names, rows] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+    let [header, rows] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
     let style = Style::new().dark_gray().bold();
-    frame.render_widget(look.names(&app.view).style(style), names);
+    frame.render_widget(look.names(&app.view).style(style), header);
     let offset = scroll(
         app.scrolled(),
         selected.as_ref(),
@@ -166,7 +166,7 @@ impl Look {
             Self::Table(columns) => {
                 let (mut top, mut below) = (Vec::new(), Vec::new());
                 for (column, width) in columns {
-                    let [first, second] = column.cells(app, shown, now);
+                    let [first, second] = column.cells(*width, app, shown, now);
                     top.push((first, *width));
                     below.push((second, *width));
                 }
@@ -210,10 +210,10 @@ fn in_columns(
 
 /// Makes a line exactly this wide: filled up, or cut off with a sign that there is more.
 fn fit(line: Line<'static>, width: usize) -> Vec<Span<'static>> {
-    let has = line.width();
+    let wide = line.width();
     let mut spans = line.spans;
-    if has <= width {
-        spans.push(" ".repeat(width - has).into());
+    if wide <= width {
+        spans.push(" ".repeat(width - wide).into());
         return spans;
     }
     // One is for the sign.
@@ -256,8 +256,8 @@ impl Column {
     }
 
     /// What it says about a row, and below that what belongs to it. What says nothing is
-    /// left out.
-    fn cells(self, app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
+    /// left out. The width is for what has to stay when the rest is cut off.
+    fn cells(self, width: usize, app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
         let project = shown.project();
         let worktree = shown.worktree();
         match self {
@@ -270,7 +270,10 @@ impl Column {
                 };
                 // Also "clean", because an empty line would look like a gap.
                 let git = worktree.map(|worktree| git_line(&worktree.git, project.old));
-                [worktree_line(app, shown, style), git.unwrap_or_default()]
+                [
+                    worktree_line(app, shown, style, width),
+                    git.unwrap_or_default(),
+                ]
             }
             Self::Issue => issue_cells(app, shown, now),
             Self::Pr => {
@@ -294,8 +297,9 @@ impl Column {
     }
 }
 
-/// The branch of a row, or how to get a Worktree for an Issue without one.
-fn worktree_line(app: &App, shown: &Shown, style: Style) -> Line<'static> {
+/// The branch of a row, or how to get a Worktree for an Issue without one. How many more
+/// Worktrees there are stays when the branch is too long for the width.
+fn worktree_line(app: &App, shown: &Shown, style: Style, width: usize) -> Line<'static> {
     let [_, in_branch, ..] = &shown.matches;
     let Some(first) = shown.worktree() else {
         return start_hint(app).into();
@@ -303,7 +307,12 @@ fn worktree_line(app: &App, shown: &Shown, style: Style) -> Line<'static> {
     let mut spans = highlight(&first.branch, in_branch, style);
     let more = shown.item.more_worktrees();
     if !more.is_empty() {
-        spans.push(format!(" +{}", more.len()).yellow());
+        let count = format!(" +{}", more.len()).yellow();
+        let room = width.saturating_sub(count.width());
+        if Line::from(spans.clone()).width() > room {
+            spans = fit(spans.into(), room);
+        }
+        spans.push(count);
     }
     spans.into()
 }
@@ -326,7 +335,7 @@ fn issue_cells(app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
             None => "no issue".dark_gray().into(),
             Some(issue) => match &issue.details {
                 // Nothing else to put first.
-                None => linked_key(shown, issue, Style::new().bold(), now),
+                None => linked_key(shown, issue, Style::new(), now),
                 Some(details) => {
                     about.push(linked_key(shown, issue, Style::new().dark_gray(), now));
                     // The title of the group says it already, unless the Tracker has its
@@ -432,14 +441,10 @@ fn row_age(app: &App, shown: &Shown, now: Time) -> Line<'static> {
 
 /// The age of something fetched, unless it is new enough.
 fn age_if_old(fetched: Option<Time>, now: Time) -> Line<'static> {
-    let Some(at) = fetched else {
-        return "never".dark_gray().into();
-    };
-    let age = now.saturating_sub(at);
-    if age < OLD {
-        return Line::default();
+    match fetched {
+        Some(at) if now.saturating_sub(at) < OLD => Line::default(),
+        _ => age_line(fetched, now),
     }
-    aged(describe_age(age), age).into()
 }
 
 /// A row of the list next to the pane: what it is, and what needs attention.

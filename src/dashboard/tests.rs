@@ -1047,6 +1047,41 @@ fn an_issue_with_several_worktrees_shows_the_one_with_a_stored_link() {
     assert!(screen.contains("with eng-12-old"), "{screen}");
 }
 
+#[test]
+fn more_worktrees_show_after_a_branch_that_is_cut_off() {
+    let link = || {
+        Some(issue(
+            "ENG-12",
+            "Fix the login",
+            "Started",
+            StateKind::Started,
+        ))
+    };
+    let branches = [
+        "eng-12-the-login-of-everybody-who-cannot-get-in",
+        "eng-12-old",
+    ];
+    let worktrees = branches.map(|branch| Worktree {
+        issue: link(),
+        ..worktree("shop", branch)
+    });
+    let mut row = project("shop", worktrees.into());
+    row.issues = vec![listed(
+        "ENG-12",
+        "Fix the login",
+        "Started",
+        StateKind::Started,
+    )];
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![row],
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Tab);
+    let screen = draw_at(&mut app, 90, NOW).to_string();
+    assert!(screen.contains("… +1 "), "{screen}");
+}
+
 /// Three Projects with the same scope of a Tracker, and one with its own. ENG-1 has no
 /// Worktree, and ENG-2 has these. The view of their account, by Project.
 fn sharing(worktrees: [Vec<Worktree>; 3]) -> App {
