@@ -13,9 +13,9 @@ use crate::dashboard::draw::{
     age_line, block, checks_line, checks_sign, current_checks, failure_mark, git_line, kind_color,
     one_line, pr_state, shorten, spinner, start_hint, tabs_line,
 };
-use crate::dashboard::shown::{Item, Shown, worktrees_of};
+use crate::dashboard::shown::{Item, Shown, names, worktrees_of};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
-use crate::list::Row;
+use crate::list::{Row, Worktree};
 
 const BAND: Color = Color::Rgb(30, 33, 46);
 /// How far its text is from each side.
@@ -58,7 +58,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, now: Time) {
 
 /// What the row is, its badges, and what disagrees, in lines of at most this width.
 fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
-    let project = shown.project;
     let worktree = shown.worktree();
     let title = match (&shown.item, worktree) {
         (Item::Issue { issue, .. }, None) => vec![
@@ -70,8 +69,13 @@ fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
             vec!["⎇ ".cyan().bold(), branch.to_owned().bold()]
         }
     };
-    let place = worktree.map_or(&project.path, |worktree| &worktree.path);
-    let place = format!("{} · {}", project.name, shorten(place, app));
+    let place = match &shown.projects[..] {
+        [project] => {
+            let path = worktree.map_or(&project.path, |worktree| &worktree.path);
+            format!("{} · {}", project.name, shorten(path, app))
+        }
+        projects => format!("for any of {}", names(projects)),
+    };
 
     let mut badges = Vec::new();
     if let Some(details) = shown.item.details() {
@@ -94,15 +98,15 @@ fn head(app: &App, shown: &Shown, width: u16) -> Vec<Line<'static>> {
         Line::from(place).dark_gray(),
         badges.collect(),
     ];
-    for (at, worktree) in shown.item.worktrees().iter().enumerate() {
-        let Some(mismatch) = worktree.mismatch() else {
-            continue;
-        };
-        let warning = match at {
-            0 => format!("⚠ {mismatch}"),
-            // The rest of the pane is about the first one.
-            _ => format!("⚠ {}: {mismatch}", worktree.branch),
-        };
+    let own = worktree.and_then(Worktree::mismatch);
+    let own = own.map(|mismatch| format!("⚠ {mismatch}"));
+    // The rest of the pane is about the first one.
+    let more = shown.item.more_worktrees().iter();
+    let more = more.filter_map(|(project, worktree)| {
+        let name = shown.name_of(project, worktree);
+        Some(format!("⚠ {name}: {}", worktree.mismatch()?))
+    });
+    for warning in own.into_iter().chain(more) {
         let warning = wrap(&warning, usize::from(width)).into_iter();
         lines.extend(warning.map(|line| Line::from(line).yellow()));
     }
@@ -177,9 +181,9 @@ fn pr_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
         return vec!["–".dark_gray().into()];
     };
     let Some(pr) = &worktree.pr else {
-        let reason = one_line(&shown.project.why_no_pr(worktree));
+        let reason = one_line(&shown.project().why_no_pr(worktree));
         let line = Line::from(reason);
-        return vec![if shown.project.has_missed_pr(worktree) {
+        return vec![if shown.project().has_missed_pr(worktree) {
             line.red()
         } else {
             line.dark_gray()
@@ -187,9 +191,9 @@ fn pr_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
     };
     let title = vec![format!("#{} ", pr.number).bold(), pr.title.clone().into()];
     let mut lines = vec![Line::from(title)];
-    if shown.project.has_missed_pr(worktree) {
+    if shown.project().has_missed_pr(worktree) {
         let mut line = Line::from(failure_mark(worktree.pr_fetched, now));
-        line.push_span(format!(" {}", one_line(&shown.project.why_no_pr(worktree))).red());
+        line.push_span(format!(" {}", one_line(&shown.project().why_no_pr(worktree))).red());
         lines.push(line);
     }
     let into = format!(" into {}", pr.base).dark_gray();
@@ -274,10 +278,14 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
     };
     lines.push(field("link", kind));
     let this = shown.worktree().map(|worktree| &worktree.path);
-    let others: Vec<&str> = worktrees_of(shown.project, key)
-        .into_iter()
-        .filter(|worktree| Some(&worktree.path) != this)
-        .map(|worktree| &*worktree.branch)
+    let all = match &shown.item {
+        Item::Issue { worktrees, .. } => worktrees.clone(),
+        Item::Worktree(_) => worktrees_of([shown.project()], |issue| issue.key == key),
+    };
+    let others = all.into_iter();
+    let others: Vec<String> = others
+        .filter(|(_, worktree)| Some(&worktree.path) != this)
+        .map(|(project, worktree)| shown.name_of(project, worktree))
         .collect();
     if !others.is_empty() {
         lines.push(field(
@@ -285,7 +293,7 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
             format!("with {}", others.join(", ")).yellow(),
         ));
     }
-    if shown.project.has_missed_issue(link) {
+    if shown.project().has_missed_issue(link) {
         lines.push(field("fetched", failure_mark(link.fetched, now)));
     } else if details.is_none() {
         let reason = link.error.as_ref().map(|error| one_line(&error.message));
@@ -296,7 +304,9 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
 }
 
 fn sync_lines(app: &App, shown: &Shown, now: Time) -> Vec<Line<'static>> {
-    let project = shown.project;
+    let project = shown.project();
+    // What isn't for one Project yet has nothing to do with a Forge.
+    let forge = project.forge.as_ref().filter(|_| shown.projects.len() == 1);
     let mut lines = Vec::new();
     if let Some(worktree) = shown.worktree() {
         lines.push(field("tabs", tabs_line(&worktree.tabs, &app.tabs)));
@@ -307,10 +317,7 @@ fn sync_lines(app: &App, shown: &Shown, now: Time) -> Vec<Line<'static>> {
         };
         lines.push(field("git", listed));
     }
-    for (name, last) in [
-        ("issues", shown.issue_refresh()),
-        ("PRs", project.forge.as_ref()),
-    ] {
+    for (name, last) in [("issues", shown.issue_refresh()), ("PRs", forge)] {
         lines.extend(last.map(|last| field(name, fetched(app, project, last, now))));
     }
     lines

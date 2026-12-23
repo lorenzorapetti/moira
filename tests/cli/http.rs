@@ -232,6 +232,7 @@ impl Orbit {
         let mine = Self::issue_9("Todo", &[USER_ID]);
         let mut other = Self::issue_9("Todo", &[COLLEAGUE_ID]);
         other["identifier"] = json!("MOIRA-20");
+        other["url"] = json!("https://orbit.example.com/tasks/20");
         other["title"] = json!("Rename the crate");
         let done: Value = serde_json::from_str(&fixture("task_3")).unwrap();
         let reply = json!({"items": [mine, other, done], "next_cursor": null});

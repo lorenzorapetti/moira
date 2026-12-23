@@ -191,7 +191,7 @@ To use it for the first time:
 | `r` | Fetch everything now, with tokens read again |
 | `q` | Quit |
 
-The Issues view leaves out Issues that are done or cancelled.
+The Issues view leaves out Issues that are done or cancelled. An Issue of several Projects with the same `scope` is there once: under the Project of its Worktree, or else under the names of all of them.
 
 The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins:
 
@@ -213,7 +213,7 @@ A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagr
 - The Issue is done, but its branch has commits outside the default branch and no PR.
 
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
-- **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
+- **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees in the Project.
 - **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
 - **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only what it couldn't fetch has a `⚠` in its columns, with the age of what they still show, and a line at the bottom says why.
 

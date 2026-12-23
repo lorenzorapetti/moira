@@ -1,6 +1,6 @@
 //! What the dashboard shows and what its keys do, without a terminal.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -8,10 +8,10 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory};
 use crate::dashboard::search::{Matches, search};
-use crate::dashboard::shown::{Item, RowId, Shown, worktrees_of};
+use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
 use crate::error::Error;
 use crate::keys::{self, Action, Key, Keys};
-use crate::list::{Row, SourceRow};
+use crate::list::{ListedIssue, Row, SourceRow};
 
 /// How long a message stays.
 const MESSAGE_TIME: Time = 5000;
@@ -73,6 +73,8 @@ pub struct Group<'a> {
 
 pub enum Title<'a> {
     Project(&'a Row),
+    /// Those that share the Issues under it, of which none has a Worktree yet.
+    Projects(Vec<&'a Row>),
     Category(&'a StateCategory),
     /// They have an Issue, but nothing was fetched about it.
     UnknownCategory,
@@ -155,6 +157,12 @@ impl App {
 
     pub fn is_fetching(&self, project: &Row) -> bool {
         self.fetching.contains_key(&project.path)
+    }
+
+    /// Whether any Project of the row is being fetched.
+    pub fn is_fetching_for(&self, shown: &Shown) -> bool {
+        let mut projects = shown.projects.iter();
+        projects.any(|project| self.is_fetching(project))
     }
 
     /// How many Projects are being fetched.
@@ -381,57 +389,62 @@ impl App {
 
     /// How many rows a view has with this search.
     pub fn count(&self, view: View) -> usize {
-        let projects = self.snapshot.projects.iter();
-        projects.map(|project| self.find(project, view).len()).sum()
+        self.find(view).len()
     }
 
     /// The rows of the view that the search found, in their groups and the order shown.
     pub fn groups(&self) -> Vec<Group<'_>> {
-        let projects = self.snapshot.projects.iter();
-        let found = projects.map(|project| (project, self.find(project, self.view)));
-        match self.grouping {
-            Grouping::Project => found
-                .filter(|(project, rows)| {
-                    let has_more = project.missing || !project.unmanaged.is_empty();
-                    let shows_more = self.view == View::Worktrees && self.query.trim().is_empty();
-                    !rows.is_empty() || shows_more && has_more
-                })
-                .map(|(project, rows)| Group {
-                    title: Title::Project(project),
-                    rows,
-                })
-                .collect(),
+        let titles: Vec<Title> = match self.grouping {
+            Grouping::Project => self.snapshot.projects.iter().map(Title::Project).collect(),
             Grouping::Category => {
                 let categories = self.categories.iter().map(Title::Category);
-                let mut groups: Vec<Group> = categories
+                categories
                     .chain([Title::UnknownCategory, Title::NoIssue])
-                    .map(|title| Group {
-                        title,
-                        rows: Vec::new(),
-                    })
-                    .collect();
-                for shown in found.flat_map(|(_, rows)| rows) {
-                    let mut all = groups.iter_mut();
-                    let group = all.find(|group| group.title.is_of(&shown.item));
-                    let group = group.expect("the last two are for what is in no category");
-                    group.rows.push(shown);
-                }
-                groups.retain(|group| !group.rows.is_empty());
-                groups
+                    .collect()
             }
+        };
+        let with_title = |title| Group {
+            title,
+            rows: Vec::new(),
+        };
+        let mut groups: Vec<Group> = titles.into_iter().map(with_title).collect();
+        for shown in self.find(self.view) {
+            let at = groups.iter().position(|group| group.title.is_of(&shown));
+            let at = at.unwrap_or_else(|| {
+                // Only what several Projects share has no group yet.
+                groups.push(with_title(Title::Projects(shown.projects.clone())));
+                groups.len() - 1
+            });
+            groups[at].rows.push(shown);
         }
+        let shows_more = self.view == View::Worktrees && self.query.trim().is_empty();
+        groups.retain(|group| {
+            let has_more = match &group.title {
+                Title::Project(project) => project.missing || !project.unmanaged.is_empty(),
+                _ => false,
+            };
+            !group.rows.is_empty() || shows_more && has_more
+        });
+        groups
     }
 
-    /// The rows of a Project in a view that the search found.
-    fn find<'a>(&self, project: &'a Row, view: View) -> Vec<Shown<'a>> {
-        let items: Vec<Item> = match view {
-            View::Worktrees => project.worktrees.iter().map(Item::Worktree).collect(),
-            View::Issues => self.issues(project).collect(),
+    /// The rows of a view that the search found.
+    fn find(&self, view: View) -> Vec<Shown<'_>> {
+        let items: Vec<(Vec<&Row>, Item)> = match view {
+            View::Worktrees => {
+                let projects = self.snapshot.projects.iter();
+                let items = projects.flat_map(|project| {
+                    let worktrees = project.worktrees.iter();
+                    worktrees.map(move |worktree| (vec![project], Item::Worktree(worktree)))
+                });
+                items.collect()
+            }
+            View::Issues => self.issues(),
         };
-        let shown = items.into_iter().filter_map(|item| {
-            let matches = self.search(project, &item)?;
+        let shown = items.into_iter().filter_map(|(projects, item)| {
+            let matches = self.search(&projects, &item)?;
             Some(Shown {
-                project,
+                projects,
                 item,
                 matches,
             })
@@ -439,34 +452,77 @@ impl App {
         shown.collect()
     }
 
-    /// The Issues of a Project that pass the filters: mine first, and then the others if
-    /// they are shown.
-    fn issues<'a>(&self, project: &'a Row) -> impl Iterator<Item = Item<'a>> {
-        let others = self.shows_every_issue.then_some(&project.every_issue);
-        let mut seen = HashSet::new();
-        let filter = self.issue_filter;
-        let all = project.issues.iter().chain(others.into_iter().flatten());
-        all.filter(move |issue| seen.insert(&issue.key))
-            .map(|issue| Item::Issue {
-                issue,
-                worktrees: worktrees_of(project, &issue.key),
-            })
-            .filter(move |item| match (filter, item) {
-                (IssueFilter::WithWorktree, item) => !item.worktrees().is_empty(),
-                (IssueFilter::WithoutWorktree, item) => item.worktrees().is_empty(),
-                (IssueFilter::All, _) => true,
-            })
+    /// The Issues that pass the filters, each once: mine first, and then the others if they
+    /// are shown.
+    fn issues(&self) -> Vec<(Vec<&Row>, Item<'_>)> {
+        let projects = &self.snapshot.projects;
+        let mine = projects.iter().map(|project| (project, &project.issues));
+        let others = projects.iter().filter(|_| self.shows_every_issue);
+        let others = others.map(|project| (project, &project.every_issue));
+
+        // Where each is listed. Projects that share the scope of a Tracker list the same ones.
+        let mut found: Vec<Vec<(&Row, &ListedIssue)>> = Vec::new();
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        for (project, issues) in mine.chain(others) {
+            for issue in issues {
+                let place = *places.entry(&issue.details.url).or_insert(found.len());
+                if place == found.len() {
+                    found.push(Vec::new());
+                }
+                let listed = &mut found[place];
+                // Mine is in both lists of a Project.
+                if !listed.iter().any(|(known, _)| known.path == project.path) {
+                    listed.push((project, issue));
+                }
+            }
+        }
+
+        let items = found.into_iter().filter_map(|listed| {
+            let (_, first) = listed[0];
+            let worktrees = worktrees_of(projects, |issue| {
+                let details = issue.details.as_ref();
+                details.is_some_and(|details| details.url == first.details.url)
+            });
+            let is_shown = match self.issue_filter {
+                IssueFilter::All => true,
+                IssueFilter::WithWorktree => !worktrees.is_empty(),
+                IssueFilter::WithoutWorktree => worktrees.is_empty(),
+            };
+            if !is_shown {
+                return None;
+            }
+            let projects: Vec<&Row> = match worktrees.first() {
+                Some((project, _)) => vec![project],
+                // In their usual order, whoever lists it as mine, so that those that share
+                // several Issues are one group.
+                None => {
+                    let all = projects.iter();
+                    let is_in = |project: &&Row| {
+                        let mut listed = listed.iter();
+                        listed.any(|(known, _)| known.path == project.path)
+                    };
+                    all.filter(is_in).collect()
+                }
+            };
+            // As its own Project lists it, which can have its own State categories.
+            let mut all = listed.iter();
+            let own = all.find(|(project, _)| project.path == projects[0].path);
+            let issue = own.map_or(first, |(_, issue)| issue);
+            Some((projects, Item::Issue { issue, worktrees }))
+        });
+        items.collect()
     }
 
-    fn search(&self, project: &Row, item: &Item) -> Option<Matches<4>> {
-        let worktrees = item.worktrees().iter();
+    fn search(&self, projects: &[&Row], item: &Item) -> Option<Matches<4>> {
         // The first is the one shown.
+        let more = item.more_worktrees().iter().map(|(_, worktree)| *worktree);
+        let worktrees = item.worktree().into_iter().chain(more);
         let branches: Vec<&str> = worktrees.map(|worktree| &*worktree.branch).collect();
         let key = item.key().unwrap_or("");
         let title = item.details().map_or("", |details| &details.title);
         search(
             &self.query,
-            [&project.name, &branches.join(" "), key, title],
+            [&names(projects), &branches.join(" "), key, title],
         )
     }
 
@@ -523,15 +579,20 @@ impl App {
 }
 
 impl Title<'_> {
-    /// Whether an item belongs under this title, if it is under none before it.
-    fn is_of(&self, item: &Item) -> bool {
+    /// Whether a row belongs under this title, if it is under none before it.
+    fn is_of(&self, shown: &Shown) -> bool {
+        let is_in = |projects: &[&Row]| {
+            let paths = projects.iter().map(|project| &project.path);
+            paths.eq(shown.projects.iter().map(|project| &project.path))
+        };
         match self {
-            Self::Project(_) => false,
+            Self::Project(project) => is_in(&[project]),
+            Self::Projects(projects) => is_in(projects),
             Self::Category(category) => {
-                let details = item.details();
+                let details = shown.item.details();
                 details.is_some_and(|details| details.category == category.name.as_str())
             }
-            Self::UnknownCategory => item.key().is_some(),
+            Self::UnknownCategory => shown.item.key().is_some(),
             Self::NoIssue => true,
         }
     }

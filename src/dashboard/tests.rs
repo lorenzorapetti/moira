@@ -872,6 +872,117 @@ fn an_issue_with_several_worktrees_shows_the_one_with_a_stored_link() {
     assert!(screen.contains("with eng-12-old"), "{screen}");
 }
 
+/// Three Projects with the same scope of a Tracker, and one with its own. ENG-1 has no
+/// Worktree, and ENG-2 has these.
+fn sharing(worktrees: [Vec<Worktree>; 3]) -> App {
+    let names = ["one", "two", "three"].into_iter().zip(worktrees);
+    let mut projects: Vec<Row> = names
+        .map(|(name, worktrees)| {
+            let mut row = project(name, worktrees);
+            row.issues = vec![
+                listed("ENG-1", "Gift cards", "Todo", StateKind::Open),
+                listed("ENG-2", "Refunds", "Todo", StateKind::Open),
+            ];
+            row.every_issue = vec![listed("ENG-3", "Returns", "Todo", StateKind::Open)];
+            row
+        })
+        .collect();
+    projects.push(api());
+    let mut app = app();
+    app.show(Snapshot {
+        projects,
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Tab);
+    app
+}
+
+fn refunds(project: &str, guess: bool) -> Worktree {
+    let mut link = issue("ENG-2", "Refunds", "Todo", StateKind::Open);
+    link.guess = guess;
+    Worktree {
+        issue: Some(link),
+        ..worktree(project, "eng-2-refunds")
+    }
+}
+
+#[test]
+fn an_issue_that_projects_share_is_there_once() {
+    let mut app = sharing([vec![], vec![refunds("two", false)], vec![]]);
+    insta::assert_snapshot!(draw(&mut app));
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(keys(&app), ["ENG-2", "OPS-9", "OPS-7", "ENG-1", "ENG-3"]);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains(" Issues 5 "), "{screen}");
+    assert!(screen.contains("one, two, three  2 issues"), "{screen}");
+    // Also if the last refresh of one of them didn't know yet that it is mine.
+    app.snapshot.projects[0].every_issue = app.snapshot.projects[0].issues.drain(..1).collect();
+    app.snapshot.projects[0]
+        .every_issue
+        .push(listed("ENG-3", "Returns", "Todo", StateKind::Open));
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("one, two, three  2 issues"), "{screen}");
+    press(&mut app, KeyCode::Char('g'));
+    assert!(draw(&mut app).to_string().contains("3 Projects"));
+
+    // It isn't without a Worktree because of the Projects that have none.
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app), ["ENG-2", "OPS-7"]);
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app), ["ENG-1", "OPS-9", "ENG-3"]);
+    // Each of their names finds it.
+    type_text(&mut app, "/three");
+    assert_eq!(keys(&app), ["ENG-1", "ENG-3"]);
+}
+
+#[test]
+fn the_same_key_in_another_tracker_is_another_issue() {
+    let mut app = sharing([vec![refunds("one", false)], vec![], vec![]]);
+    let other = &mut app.snapshot.projects[2].issues[1];
+    other.details.url = "https://linear.app/other/issue/ENG-2".to_owned();
+    assert_eq!(keys(&app).iter().filter(|key| **key == "ENG-2").count(), 2);
+}
+
+#[test]
+fn the_pane_of_an_issue_that_projects_share() {
+    let merged = Worktree {
+        pr: Some(PullRequest {
+            state: PrState::Merged,
+            ..fixtures::pr()
+        }),
+        ..refunds("two", false)
+    };
+    let mut app = sharing([
+        vec![refunds("one", true)],
+        vec![merged],
+        vec![refunds("three", false)],
+    ]);
+    press(&mut app, KeyCode::Char('v'));
+    let screen = draw_detail(&mut app).to_string();
+    // The stored link with the PR, and not the guess of the first Project.
+    assert!(screen.contains("two · ~/two.eng-2-refunds"), "{screen}");
+    assert!(screen.contains("eng-2-refunds in three"), "{screen}");
+    assert!(screen.contains("eng-2-refunds in one"), "{screen}");
+
+    while selected_key(&app) != "ENG-1" {
+        press(&mut app, KeyCode::Down);
+    }
+    let screen = draw_detail(&mut app).to_string();
+    assert!(screen.contains("for any of one, two, three"), "{screen}");
+}
+
+#[test]
+fn the_selection_stays_on_an_issue_that_gets_a_worktree() {
+    let mut app = sharing([vec![], vec![], vec![]]);
+    while selected_key(&app) != "ENG-2" {
+        press(&mut app, KeyCode::Down);
+    }
+    let after = sharing([vec![], vec![refunds("two", false)], vec![]]);
+    app.show(after.snapshot);
+    assert_eq!(selected_key(&app), "ENG-2");
+    assert_eq!(selected(&app), "eng-2-refunds");
+}
+
 #[test]
 fn the_pr_and_the_issue_open_in_the_browser() {
     let pr = "https://github.com/acme/shop/pull/51";

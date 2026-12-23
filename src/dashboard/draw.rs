@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Tabl
 use crate::clock::Time;
 use crate::config::{self, StateKind};
 use crate::dashboard::app::{App, Group, Grouping, IssueFilter, OpenTabs, Title, View};
-use crate::dashboard::shown::{Item, Shown};
+use crate::dashboard::shown::{Item, Shown, names};
 use crate::forge::{Checks, ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::keys::Action;
 use crate::list::{self, PrLookup};
@@ -210,7 +210,11 @@ fn columns(app: &App, table: u16) -> Vec<(Column, Constraint)> {
     if app.grouping == Grouping::Category {
         let names = app.snapshot.projects.iter().map(|row| &row.name);
         let width = names.map(|name| Line::from(name.as_str()).width()).max();
-        let width = width.unwrap_or(0).clamp(7, if is_wide { 20 } else { 10 });
+        // Room for the name of the column, or for "3 Projects".
+        let least = if app.view == View::Issues { 10 } else { 7 };
+        let width = width
+            .unwrap_or(0)
+            .clamp(least, if is_wide { 20 } else { 10 });
         let width = u16::try_from(width).expect("it is at most 20");
         columns.insert(1, (Column::Project, Constraint::Length(width)));
     }
@@ -319,10 +323,11 @@ fn title(group: &Group, app: &App) -> Line<'static> {
         View::Issues => "issue",
     };
     let count = format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+    // In the names of the Projects.
+    let found = group.rows.iter().flat_map(|shown| shown.matches[0].clone());
+    let found: Vec<usize> = found.collect();
     let (name, details) = match &group.title {
         Title::Project(project) => {
-            let shown = group.rows.iter();
-            let found: Vec<usize> = shown.flat_map(|shown| shown.matches[0].clone()).collect();
             let mut name = vec!["▾ ".cyan().bold()];
             name.extend(highlight(&project.name, &found, Style::new().cyan().bold()));
             let mut details = vec![shorten(&project.path, app)];
@@ -335,6 +340,15 @@ fn title(group: &Group, app: &App) -> Line<'static> {
                 details.push(format!("{} unmanaged", project.unmanaged.len()));
             }
             (name, details.join(" · "))
+        }
+        Title::Projects(projects) => {
+            let mut name = vec!["▾ ".cyan().bold()];
+            name.extend(highlight(
+                &names(projects),
+                &found,
+                Style::new().cyan().bold(),
+            ));
+            (name, format!("{count} for any of them"))
         }
         Title::Category(category) => {
             let name = format!("● {}", category.name.as_str());
@@ -372,14 +386,12 @@ impl Column {
     }
 
     fn cell(self, app: &App, shown: &Shown, now: Time) -> Line<'static> {
-        let Shown {
-            project, matches, ..
-        } = shown;
-        let [in_name, in_branch, ..] = matches;
+        let [_, in_branch, ..] = &shown.matches;
+        let project = shown.project();
         let worktree = shown.worktree();
         match self {
             Self::Worktree => worktree_line(app, shown),
-            Self::Project => highlight(&project.name, in_name, Style::new().dark_gray()).into(),
+            Self::Project => projects_line(shown),
             Self::Git => worktree.map_or_else(Line::default, |worktree| {
                 git_line(&worktree.git, project.old)
             }),
@@ -403,8 +415,7 @@ impl Column {
                 };
                 if app.grouping == Grouping::Category {
                     line.spans.insert(0, " ".into());
-                    let name = highlight(&project.name, in_name, Style::new().dark_gray());
-                    line.spans.splice(0..0, name);
+                    line.spans.splice(0..0, projects_line(shown).spans);
                 }
                 let marks = marks(app, shown, now);
                 // Before the title of an Issue, which can be cut off.
@@ -419,16 +430,26 @@ impl Column {
     }
 }
 
+/// The Project of a row, or how many it could be for: their names don't fit.
+fn projects_line(shown: &Shown) -> Line<'static> {
+    let style = Style::new().dark_gray();
+    match &shown.projects[..] {
+        [project] => highlight(&project.name, &shown.matches[0], style).into(),
+        projects => Span::styled(format!("{} Projects", projects.len()), style).into(),
+    }
+}
+
 /// The branch of a row, or how to get a Worktree for an Issue without one.
 fn worktree_line(app: &App, shown: &Shown) -> Line<'static> {
     let [_, in_branch, ..] = &shown.matches;
     let branch = |worktree: &list::Worktree| highlight(&worktree.branch, in_branch, Style::new());
     match &shown.item {
         Item::Worktree(worktree) => branch(worktree).into(),
-        Item::Issue { worktrees, .. } => {
-            let [first, more @ ..] = &worktrees[..] else {
+        Item::Issue { .. } => {
+            let Some(first) = shown.worktree() else {
                 return start_hint(app).into();
             };
+            let more = shown.item.more_worktrees();
             let mut spans = branch(first);
             if !more.is_empty() {
                 spans.push(format!(" +{}", more.len()).yellow());
@@ -457,7 +478,7 @@ fn key_label(key: &str) -> &str {
 fn marks(app: &App, shown: &Shown, now: Time) -> Vec<Span<'static>> {
     let is_issue = matches!(shown.item, Item::Issue { .. });
     let mut marks: Vec<Span> = Vec::new();
-    if app.is_fetching(shown.project) {
+    if app.is_fetching_for(shown) {
         marks.push(spinner(now).to_string().cyan());
     }
     if let Some(worktree) = shown.worktree() {
@@ -643,7 +664,7 @@ fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
             }
             spans.extend(highlight(&issue.key, in_key, style));
             let mut add = |span: Span<'static>| spans.extend([" ".into(), span]);
-            if shown.project.has_missed_issue(issue) {
+            if shown.project().has_missed_issue(issue) {
                 add(failure_mark(issue.fetched, now));
             }
             if issue.shared {
@@ -704,8 +725,8 @@ fn tabs_line(recorded: &[String], open: &OpenTabs) -> Line<'static> {
 
 /// How old the oldest is that was fetched for the row.
 fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
-    let project = shown.project;
-    if app.is_fetching(project) {
+    let project = shown.project();
+    if app.is_fetching_for(shown) {
         return spinner(now).to_string().cyan().into();
     }
     let worktree = match &shown.item {

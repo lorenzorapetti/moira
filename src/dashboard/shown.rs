@@ -1,17 +1,17 @@
 //! A row of the dashboard: a Worktree, or an Issue with its Worktrees.
 
-use std::slice;
-
 use crate::cache::LastRefresh;
 use crate::dashboard::search::Matches;
-use crate::list::{Details, ListedIssue, Row, Worktree};
+use crate::list::{Details, Issue, ListedIssue, Row, Worktree};
 use crate::mismatch::KnownPr;
 
 /// A Worktree or an Issue that the search found.
 pub struct Shown<'a> {
-    pub project: &'a Row,
+    /// Never empty. Only an Issue without a Worktree can be in several, which share the
+    /// scope of a Tracker: nobody knows yet which of them it is for.
+    pub projects: Vec<&'a Row>,
     pub item: Item<'a>,
-    /// In the Project's name, the branch, the Issue's key and its title.
+    /// In the names of its Projects, the branch, the Issue's key and its title.
     pub matches: Matches<4>,
 }
 
@@ -19,8 +19,8 @@ pub enum Item<'a> {
     Worktree(&'a Worktree),
     Issue {
         issue: &'a ListedIssue,
-        /// Its Worktrees in this Project, in the order of `worktrees_of`.
-        worktrees: Vec<&'a Worktree>,
+        /// Its Worktrees in all Projects, in the order of `worktrees_of`.
+        worktrees: Vec<(&'a Row, &'a Worktree)>,
     },
 }
 
@@ -41,35 +41,54 @@ impl<'a> Item<'a> {
         }
     }
 
-    pub fn worktrees(&self) -> &[&'a Worktree] {
+    /// The Worktree the row is about. An Issue can be without one, and of several it is
+    /// the first.
+    pub fn worktree(&self) -> Option<&'a Worktree> {
         match self {
-            Self::Issue { worktrees, .. } => worktrees,
-            Self::Worktree(worktree) => slice::from_ref(worktree),
+            Self::Issue { worktrees, .. } => worktrees.first().map(|(_, worktree)| *worktree),
+            Self::Worktree(worktree) => Some(worktree),
+        }
+    }
+
+    /// The other Worktrees of an Issue, with their Projects.
+    pub fn more_worktrees(&self) -> &[(&'a Row, &'a Worktree)] {
+        match self {
+            Self::Issue { worktrees, .. } => worktrees.get(1..).unwrap_or_default(),
+            Self::Worktree(_) => &[],
         }
     }
 }
 
 impl<'a> Shown<'a> {
-    /// The Worktree the row is about. An Issue can be without one, and of several it is
-    /// the first.
+    /// The Project of its Worktree, or else the first it is in.
+    pub fn project(&self) -> &'a Row {
+        self.projects[0]
+    }
+
     pub fn worktree(&self) -> Option<&'a Worktree> {
-        self.item.worktrees().first().copied()
+        self.item.worktree()
     }
 
     pub fn id(&self) -> RowId {
-        let id = match &self.item {
-            Item::Worktree(worktree) => &worktree.path,
-            Item::Issue { issue, .. } => &issue.key,
-        };
-        RowId {
-            project: self.project.path.clone(),
-            id: id.clone(),
+        RowId(match &self.item {
+            Item::Worktree(worktree) => worktree.path.clone(),
+            Item::Issue { issue, .. } => issue.details.url.clone(),
+        })
+    }
+
+    /// What to call another Worktree of its Issue. In two Projects they can have the same
+    /// branch.
+    pub fn name_of(&self, project: &Row, worktree: &Worktree) -> String {
+        if project.path == self.project().path {
+            worktree.branch.clone()
+        } else {
+            format!("{} in {}", worktree.branch, project.name)
         }
     }
 
     /// How the last refresh went that the row's Issue comes from. None without a Tracker.
     pub fn issue_refresh(&self) -> Option<&'a LastRefresh> {
-        let project = self.project;
+        let project = self.project();
         match &self.item {
             // The usual refresh fetches mine and those with a Worktree.
             Item::Issue { issue, worktrees }
@@ -89,7 +108,7 @@ impl<'a> Shown<'a> {
             .ok_or("This Issue has no Worktree, so it has no PR")?;
         let pr = worktree.pr.as_ref();
         pr.map(|pr| pr.url.clone())
-            .ok_or_else(|| self.project.why_no_pr(worktree))
+            .ok_or_else(|| self.project().why_no_pr(worktree))
     }
 
     /// The URL of its Issue, or else what to tell the user.
@@ -110,30 +129,41 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// What tells a row apart from all others of its view.
+/// What tells a row apart from all others of its view: the path of the Worktree, or the URL
+/// of the Issue, whose key can be another one's in another Tracker.
 #[derive(PartialEq, Eq)]
-pub struct RowId {
-    /// The path of the Project.
-    project: String,
-    /// The path of the Worktree, or the key of the Issue.
-    id: String,
+pub struct RowId(String);
+
+/// The names of these Projects in one text.
+pub fn names(projects: &[&Row]) -> String {
+    let names: Vec<&str> = projects.iter().map(|project| &*project.name).collect();
+    names.join(", ")
 }
 
-/// The Worktrees of a Project for this Issue. Those with a stored link come first, and among
-/// them those with a PR, and then those that could have one.
-pub fn worktrees_of<'a>(project: &'a Row, key: &str) -> Vec<&'a Worktree> {
-    let worktrees = project.worktrees.iter();
-    let mut found: Vec<(_, &Worktree)> = worktrees
-        .filter_map(|worktree| {
-            let issue = worktree.issue.as_ref().filter(|issue| issue.key == key)?;
+/// The Worktrees of these Projects for an Issue. Those with a stored link come first, and
+/// among them those with a PR, and then those that could have one.
+pub fn worktrees_of<'a>(
+    projects: impl IntoIterator<Item = &'a Row>,
+    is_wanted: impl Fn(&Issue) -> bool,
+) -> Vec<(&'a Row, &'a Worktree)> {
+    let projects = projects.into_iter();
+    let worktrees = projects.flat_map(|project| {
+        project
+            .worktrees
+            .iter()
+            .map(move |worktree| (project, worktree))
+    });
+    let mut found: Vec<(_, (&Row, &Worktree))> = worktrees
+        .filter_map(|(project, worktree)| {
+            let issue = worktree.issue.as_ref().filter(|issue| is_wanted(issue))?;
             let place = match worktree.known_pr() {
                 KnownPr::Is(_) => 0,
                 KnownPr::Unknown => 1,
                 KnownPr::Missing => 2,
             };
-            Some(((issue.guess, place), worktree))
+            Some(((issue.guess, place), (project, worktree)))
         })
         .collect();
     found.sort_by_key(|(place, _)| *place);
-    found.into_iter().map(|(_, worktree)| worktree).collect()
+    found.into_iter().map(|(_, found)| found).collect()
 }
