@@ -34,6 +34,10 @@ pub struct Issue {
     /// The place of that state. None if moira didn't learn it.
     #[serde(default)]
     pub position: Option<Position>,
+    /// Whether it is in the current cycle of its team or project. None if that has no
+    /// current cycle, or moira didn't learn it.
+    #[serde(default)]
+    pub is_in_current_cycle: Option<bool>,
 }
 
 impl Issue {

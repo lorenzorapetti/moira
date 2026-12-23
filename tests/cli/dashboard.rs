@@ -295,6 +295,79 @@ fn a_mapped_state_has_the_kind_of_its_category() {
     assert_eq!(states(&sandbox), ["Todo", "Backlog", "In Progress"]);
 }
 
+/// Shows only the current cycle in the view of the only account, after a refresh, and
+/// returns the screen.
+fn current_cycle(sandbox: &Sandbox) -> String {
+    assert_eq!(refresh(sandbox).code, Some(0));
+    let mut terminal = Terminal::start_without_rex(sandbox, &[]);
+    terminal.wait_for(" lab ");
+    terminal.type_text("\tC");
+    terminal.wait_for("mine, in the current cycle");
+    let screen = terminal.screen();
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+    screen
+}
+
+#[test]
+fn the_current_cycle_of_orbit_is_the_one_that_goes_on_now() {
+    let orbit = Orbit::start();
+    let issues = [("20", "past"), ("21", "now"), ("22", "next")];
+    let mut issues: Vec<Value> = issues
+        .iter()
+        .map(|(number, cycle)| {
+            let mut issue = Orbit::issue_9("Todo", &[USER_ID]);
+            issue["identifier"] = json!(format!("MOIRA-{number}"));
+            issue["url"] = json!(format!("https://orbit.example.com/tasks/{number}"));
+            issue["cycle_id"] = json!(cycle);
+            issue
+        })
+        .collect();
+    // One without a cycle.
+    issues.push(Orbit::issue_9("Todo", &[USER_ID]));
+    let reply = json!({"items": issues, "next_cursor": null});
+    orbit.server.reply(&Orbit::mine(), 200, &reply.to_string());
+    let cycle = |id: &str, start: &str, end: &str| json!({"id": id, "number": 1, "starts_at": start, "ends_at": end});
+    let cycles = json!({"items": [
+        cycle("past", "2020-01-01T00:00:00Z", "2020-01-15T00:00:00.000Z"),
+        cycle("now", "2020-01-15T00:00:00.000Z", "2999-01-01T00:00:00Z"),
+        cycle("next", "2999-01-01T00:00:00Z", "2999-01-15T00:00:00Z"),
+    ]});
+    let cycles = cycles.to_string();
+    orbit.server.reply(&Orbit::cycles(), 200, &cycles);
+    let screen = current_cycle(&sandbox(&orbit));
+    assert!(screen.contains("lab 1 "), "{screen}");
+    assert!(screen.contains("MOIRA-21"), "{screen}");
+}
+
+/// Such as one from before Orbit had them.
+#[test]
+fn an_orbit_without_cycles_still_has_issues() {
+    let orbit = Orbit::start();
+    orbit.fails(&Orbit::cycles(), 404, "not_found");
+    let sandbox = sandbox(&orbit);
+    assert_eq!(refresh(&sandbox).code, Some(0));
+    assert_eq!(listed(&sandbox)["issues"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_current_cycle_of_linear_is_the_one_of_the_team() {
+    let linear = Linear::start();
+    let mut mine = Linear::fixture("mine");
+    let issues = &mut mine["data"]["issues"]["nodes"];
+    for (at, cycle) in [(0, json!({"id": "old"})), (1, json!({"id": "now"}))] {
+        issues[at]["cycle"] = cycle;
+        issues[at]["cycleTeam"] = json!({"activeCycle": {"id": "now"}});
+    }
+    let mine = mine.to_string();
+    linear
+        .server
+        .reply(&Linear::operation("Issues"), 200, &mine);
+    let screen = current_cycle(&linear::sandbox(&linear));
+    assert!(screen.contains("lab 1 "), "{screen}");
+    assert!(screen.contains("OPS-7"), "{screen}");
+}
+
 #[test]
 fn a_hidden_state_has_no_group() {
     let orbit = Orbit::start();

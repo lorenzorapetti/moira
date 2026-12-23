@@ -171,6 +171,10 @@ pub struct Details {
     /// The place of that state in the Tracker, if moira knows it.
     #[serde(skip)]
     pub position: Option<Position>,
+    /// Whether it is in the current cycle of its team or project. None if that has no
+    /// current cycle, as far as moira knows.
+    #[serde(skip)]
+    pub is_in_current_cycle: Option<bool>,
 }
 
 impl Details {
@@ -183,6 +187,7 @@ impl Details {
             category: category.name.as_str().to_owned(),
             kind: category.kind,
             position: issue.position,
+            is_in_current_cycle: issue.is_in_current_cycle,
         }
     }
 

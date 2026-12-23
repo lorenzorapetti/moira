@@ -289,7 +289,7 @@ fn nothing(app: &App) -> Line<'static> {
         project::NONE_YET
     } else if app.view == View::Worktrees {
         "No Worktrees yet. Make one with `moira open <key or branch>`."
-    } else if app.issue_filter != IssueFilter::All {
+    } else if app.issue_filter != IssueFilter::All || app.shows_current_cycle() {
         "No Issues with this filter"
     } else {
         "No open Issues"
@@ -803,6 +803,9 @@ fn keys_line(app: &App) -> Line<'static> {
                 (Action::ToggleEveryIssue, whose),
                 (Action::FilterIssues, "filter"),
             ]);
+            if app.has_current_cycle() {
+                actions.push((Action::ToggleCurrentCycle, "cycle"));
+            }
         }
         actions.extend([
             (Action::OpenPr, "PR"),

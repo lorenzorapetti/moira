@@ -14,6 +14,7 @@ interval = "60s"            # at least 30s, or "off"
 
 [dashboard]
 layout = "table"            # or "detail"
+current_cycle = true
 
 [[state_category]]          # ordered; the order means "forward"
 name = "Todo"

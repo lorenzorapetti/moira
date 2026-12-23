@@ -23,6 +23,7 @@ macro_rules! with_issue_fields {
             "
 fragment IssueFields on Issue {
   identifier title url state { id name type position }
+  cycle { id } cycleTeam: team { activeCycle { id } }
 }"
         )
     };
@@ -225,6 +226,22 @@ struct LinearIssue {
     title: String,
     url: String,
     state: WorkflowState,
+    cycle: Option<Cycle>,
+    /// Its team, by another name than where moira also asks for the team's states.
+    #[serde(default, rename = "cycleTeam")]
+    team: CycleTeam,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+struct Cycle {
+    id: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CycleTeam {
+    /// None between two cycles, or if the team has none.
+    active_cycle: Option<Cycle>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -434,6 +451,7 @@ impl LinearIssue {
 
     fn into_issue(self) -> Issue {
         let state = self.state.into_state();
+        let current = self.team.active_cycle;
         Issue {
             key: self.identifier,
             title: self.title,
@@ -441,6 +459,7 @@ impl LinearIssue {
             state: state.name,
             native_kind: state.kind,
             position: Some(state.position),
+            is_in_current_cycle: current.map(|current| self.cycle == Some(current)),
         }
     }
 }

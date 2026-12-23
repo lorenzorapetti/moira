@@ -663,6 +663,7 @@ mod tests {
             state: state.to_owned(),
             native_kind: StateKind::Open,
             position: None,
+            is_in_current_cycle: None,
         }
     }
 

@@ -413,8 +413,10 @@ fn states_and_my_user_id_are_not_read_again() {
     }
 
     sandbox.moira(&["refresh"]);
-    let pages = [Orbit::mine(), format!("{}&cursor=page-2", Orbit::mine())];
-    assert_eq!(orbit.server.take_paths(), pages);
+    // The next cycle can have begun since then.
+    let page_2 = format!("{}&cursor=page-2", Orbit::mine());
+    let paths = [Orbit::cycles(), Orbit::mine(), page_2];
+    assert_eq!(orbit.server.take_paths(), paths);
 
     // An unknown state is a reason to read them early.
     let old = "01a00000-0000-7000-8000-000000000011";
@@ -425,7 +427,7 @@ fn states_and_my_user_id_are_not_read_again() {
         .server
         .reply(&Orbit::statuses(), 200, &renew("statuses"));
     assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
-    assert_eq!(orbit.server.take_paths().len(), 3);
+    assert_eq!(orbit.server.take_paths().len(), 4);
     let list = list(&sandbox, &orbit);
     assert_eq!(list["projects"][0]["issues"][0]["state"], "Next");
 }

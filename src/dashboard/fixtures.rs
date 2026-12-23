@@ -196,5 +196,6 @@ fn details(key: &str, title: &str, state: &str, kind: StateKind) -> Details {
         state: state.to_owned(),
         category: category.to_owned(),
         kind,
+        is_in_current_cycle: None,
     }
 }

@@ -187,6 +187,7 @@ To use it for the first time:
 | `g` | Group by Project or by state: the State category among the Worktrees, and the Tracker's own state in the view of an account |
 | `a` | In the views with Issues: show yours or everybody's |
 | `f` | In the views with Issues: show all, only those with a Worktree, or only those without one |
+| `C` | In the views with Issues: show only those in the current cycle, or all again |
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `r` | Fetch everything now, with tokens read again |
 | `q` | Quit |
@@ -195,7 +196,14 @@ The view of an account is there even when it has no Issues. A red `⚠` by its n
 
 It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group if they are of the same kind, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started, done or cancelled comes from the category. Issues fetched before moira knew that order come last until the next refresh.
 
-What `g`, `a` and `f` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
+What `g`, `a`, `f` and `C` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
+
+`C` works in Orbit and Linear, where a project or team has a cycle that goes on now. If an account has Issues of several, those of a project or team without a current cycle are left out. The view of an account without any current cycle, such as one of GitHub, keeps showing all its Issues. To start the dashboard with only the current cycle, put this in the config; `C` still shows all of them:
+
+```toml
+[dashboard]
+current_cycle = true
+```
 
 Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
 
@@ -210,7 +218,7 @@ refresh = "ctrl-r"
 open_pr = "p"
 ```
 
-The other names are `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue` and `filter_issues`, and in both tables `up`, `down` and `quit`.
+The other names are `open_issue`, `search`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
 
 A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 

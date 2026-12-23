@@ -198,6 +198,7 @@ impl Orbit {
             (Self::ME.to_owned(), "me"),
             (Self::projects(), "projects"),
             (Self::statuses(), "statuses"),
+            (Self::cycles(), "cycles"),
             (Self::mine(), "mine_1"),
             (format!("{}&cursor=page-2", Self::mine()), "mine_2"),
         ] {
@@ -214,6 +215,10 @@ impl Orbit {
 
     pub fn statuses() -> String {
         format!("{WORKSPACE}/projects/{PROJECT_ID}/statuses?limit=100")
+    }
+
+    pub fn cycles() -> String {
+        format!("{WORKSPACE}/projects/{PROJECT_ID}/cycles")
     }
 
     /// The first page of my Issues.

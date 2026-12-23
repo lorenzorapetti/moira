@@ -90,6 +90,9 @@ pub struct Interval(pub Option<Duration>);
 pub struct Dashboard {
     #[serde(default)]
     pub layout: Layout,
+    /// Whether it starts with only the Issues of the current cycle.
+    #[serde(default)]
+    pub current_cycle: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, ValueEnum)]

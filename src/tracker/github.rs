@@ -540,6 +540,8 @@ impl GithubIssue {
             state: name,
             native_kind: kind,
             position,
+            // Its Issues have no cycles.
+            is_in_current_cycle: None,
         }
     }
 }

@@ -139,6 +139,8 @@ pub struct App {
     /// Everybody's Issues are shown, and not only mine.
     pub shows_every_issue: bool,
     pub issue_filter: IssueFilter,
+    /// Only the Issues of the current cycle are shown, where there is one.
+    wants_current_cycle: bool,
     pub query: String,
     /// The keys go to the search box.
     pub is_searching: bool,
@@ -163,6 +165,7 @@ impl App {
             issues_grouping: Grouping::State,
             shows_every_issue: false,
             issue_filter: IssueFilter::All,
+            wants_current_cycle: config.dashboard.current_cycle,
             query: String::new(),
             is_searching: false,
             cursors: BTreeMap::new(),
@@ -234,6 +237,31 @@ impl App {
             View::Worktrees => &mut self.worktrees_grouping,
             View::Tracker(_) => &mut self.issues_grouping,
         }
+    }
+
+    /// Whether any Issue of the current view could be in a current cycle.
+    pub fn has_current_cycle(&self) -> bool {
+        match &self.view {
+            View::Worktrees => false,
+            View::Tracker(account) => self.has_current_cycle_in(account),
+        }
+    }
+
+    /// Whether the current view has only the Issues of the current cycle.
+    pub fn shows_current_cycle(&self) -> bool {
+        self.wants_current_cycle && self.has_current_cycle()
+    }
+
+    fn has_current_cycle_in(&self, account: &str) -> bool {
+        let projects = self.snapshot.projects.iter();
+        let mut issues = projects
+            .filter(|project| project.uses(account))
+            .flat_map(|project| {
+                let others = project.every_issue.iter();
+                let others = others.filter(|_| self.shows_every_issue);
+                project.issues.iter().chain(others)
+            });
+        issues.any(|issue| issue.details.is_in_current_cycle.is_some())
     }
 
     pub fn fetch_began(&mut self, project: String) {
@@ -317,7 +345,9 @@ impl App {
             }
             Some(Action::SwitchView) => self.switch_view(Neighbour::Next, now),
             Some(Action::PreviousView) => self.switch_view(Neighbour::Previous, now),
-            Some(Action::ToggleEveryIssue | Action::FilterIssues) if !self.view.shows_issues() => {
+            Some(Action::ToggleEveryIssue | Action::FilterIssues | Action::ToggleCurrentCycle)
+                if !self.view.shows_issues() =>
+            {
                 self.say("That key is for the views with Issues", now);
             }
             Some(Action::ToggleEveryIssue) => {
@@ -331,6 +361,13 @@ impl App {
                     IssueFilter::WithWorktree => IssueFilter::WithoutWorktree,
                     IssueFilter::WithoutWorktree => IssueFilter::All,
                 };
+                self.settle();
+            }
+            Some(Action::ToggleCurrentCycle) if !self.has_current_cycle() => {
+                self.say("There is no current cycle here", now);
+            }
+            Some(Action::ToggleCurrentCycle) => {
+                self.wants_current_cycle = !self.wants_current_cycle;
                 self.settle();
             }
             Some(Action::OpenPr) => {
@@ -568,6 +605,8 @@ impl App {
             }
         }
 
+        // An account without cycles still shows its Issues.
+        let only_current_cycle = self.wants_current_cycle && self.has_current_cycle_in(account);
         let items = found.into_iter().filter_map(|listed| {
             // Another account can list it too, and even have its Worktree.
             let mut here = listed.iter().filter(|(project, _)| project.uses(account));
@@ -600,6 +639,9 @@ impl App {
             };
             let (details, fetched) = details_in(projects[0], &listed, &worktrees)?;
             if details.kind.is_done_or_cancelled() {
+                return None;
+            }
+            if only_current_cycle && details.is_in_current_cycle != Some(true) {
                 return None;
             }
             let item = Item::Issue {

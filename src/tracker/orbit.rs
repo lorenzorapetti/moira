@@ -6,7 +6,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
+use crate::clock::{self, Time};
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::{Budget, Client, Limit};
@@ -31,6 +34,10 @@ struct Facts {
     projects: Option<Dated<BTreeMap<String, String>>>,
     /// By project ID.
     states: BTreeMap<String, Dated<Vec<State>>>,
+    /// The ID of the current cycle, if there is one, by project ID. Not kept between
+    /// runs, because the next cycle can begin at any time.
+    #[serde(skip)]
+    current_cycles: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -71,10 +78,21 @@ struct Status {
     position: f64,
 }
 
+#[derive(Deserialize)]
+struct Cycle {
+    id: String,
+    /// As in RFC 3339, like the end.
+    starts_at: String,
+    /// The first moment after it.
+    ends_at: String,
+}
+
 #[derive(Clone, Deserialize)]
 struct Task {
     project_id: String,
     status_id: String,
+    /// Missing in an Orbit without cycles.
+    cycle_id: Option<String>,
     title: String,
     identifier: String,
     url: String,
@@ -216,6 +234,29 @@ impl Orbit {
         })
     }
 
+    /// The ID of the project's cycle that goes on now, if there is one.
+    fn current_cycle(&self, me: &Me, project: &str) -> Result<Option<String>, Error> {
+        self.with_facts(|facts| {
+            if let Some(known) = facts.current_cycles.get(project) {
+                return Ok(known.clone());
+            }
+            let path = format!("/workspaces/{}/projects/{project}/cycles", me.workspace_id);
+            let cycles: Result<Vec<Cycle>, Error> = self.pages(&path, &[], "cycles");
+            let cycles = match cycles {
+                // An older Orbit has none, and a token that can't see them is still good
+                // for the Issues.
+                Err(error) if matches!(error.kind, Kind::NotFound | Kind::Auth) => Vec::new(),
+                cycles => cycles?,
+            };
+            let now = clock::now();
+            let current = cycles.into_iter().find(|cycle| cycle.is_on(now));
+            let current = current.map(|cycle| cycle.id);
+            let cycles = &mut facts.current_cycles;
+            cycles.insert(project.to_owned(), current.clone());
+            Ok(current)
+        })
+    }
+
     /// Reads `what` is at this path. Orbit doesn't tell what is missing from
     /// what the token can't see.
     fn read<T: DeserializeOwned>(
@@ -279,7 +320,8 @@ impl Orbit {
 
     fn issue(&self, me: &Me, task: Task) -> Result<Issue, Error> {
         let state = self.state(me, &task.project_id, &task.status_id)?;
-        Ok(task.into_issue(state))
+        let current_cycle = self.current_cycle(me, &task.project_id)?;
+        Ok(task.into_issue(state, current_cycle.as_deref()))
     }
 
     fn task(&self, me: &Me, key: &str) -> Result<Task, Error> {
@@ -307,12 +349,13 @@ impl Orbit {
     fn try_start(&self, me: &Me, key: &str, rules: &Rules) -> Result<Started, Error> {
         let task = self.task(me, key)?;
         let state = self.state(me, &task.project_id, &task.status_id)?;
+        let current_cycle = self.current_cycle(me, &task.project_id)?;
         let is_mine = task.assignee_ids.contains(&me.user_id);
         let stays_assigned = is_mine.then_some(Skip::AlreadyMine);
         let plan = rules.plan(&state, stays_assigned, || {
             self.find_state(me, &task.project_id, |states| rules.target(states))
         })?;
-        let issue = task.clone().into_issue(state);
+        let issue = task.clone().into_issue(state, current_cycle.as_deref());
         Ok(plan.follow(issue, |target, assigns| {
             let assignees = task.assignee_ids.iter().chain([&me.user_id]);
             let change = Change {
@@ -331,8 +374,11 @@ fn task_path(me: &Me, key: &str) -> String {
 }
 
 impl Task {
-    fn into_issue(self, state: State) -> Issue {
+    /// `current_cycle` is the one of its project.
+    fn into_issue(self, state: State, current_cycle: Option<&str>) -> Issue {
+        let cycle = self.cycle_id.as_deref();
         Issue {
+            is_in_current_cycle: current_cycle.map(|current| cycle == Some(current)),
             key: self.identifier,
             title: self.title,
             url: self.url,
@@ -370,6 +416,19 @@ impl Tracker for Orbit {
     fn facts(&self) -> Value {
         serde_json::to_value(&*self.lock_facts()).unwrap_or_default()
     }
+}
+
+impl Cycle {
+    fn is_on(&self, now: Time) -> bool {
+        let bounds = (parse_time(&self.starts_at), parse_time(&self.ends_at));
+        matches!(bounds, (Some(start), Some(end)) if start <= now && now < end)
+    }
+}
+
+/// Reads a time as in RFC 3339.
+fn parse_time(text: &str) -> Option<Time> {
+    let time = OffsetDateTime::parse(text, &Rfc3339).ok()?;
+    Time::try_from(time.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
 impl Status {

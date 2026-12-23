@@ -38,6 +38,10 @@ _Avoid_: Status (for the Tracker's own, say Tracker state)
 A state of an Issue as its Tracker names and orders it, such as *Todo* or *In Review*. Teams, projects or repositories of one Tracker account can each have their own.
 _Avoid_: Status
 
+**Current cycle**:
+The cycle of an Orbit project or a Linear team that goes on now: a period of time for which its Issues are planned. A project or team may have none.
+_Avoid_: Sprint, iteration
+
 **Start**:
 Moving an Issue forward to a started State category and assigning it to me, done when work on it begins. An Issue already further along is never moved back. Where the Tracker has room for only one assignee, as in Linear, an Issue assigned to someone else stays theirs. Where the Tracker has no states between open and closed, as in a GitHub repository without planning statuses, the Issue is only assigned.
 

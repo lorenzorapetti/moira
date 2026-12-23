@@ -603,7 +603,7 @@ fn the_other_keys() {
     assert_eq!(app.press(&ctrl_c, NOW), Some(Effect::Quit));
     // A message goes away by itself.
     let said = "That key is for the views with Issues";
-    for key in ['a', 'f'] {
+    for key in ['a', 'f', 'C'] {
         assert_eq!(message(&mut app, KeyCode::Char(key)), said);
     }
     assert_eq!(app.message(NOW + 5 * SECOND - 1), Some(said));
@@ -825,6 +825,80 @@ fn the_issues_can_be_only_those_with_or_without_a_worktree() {
     assert_eq!(keys(&app), ["ENG-41", "OPS-9", "ENG-44"]);
     press(&mut app, KeyCode::Char('f'));
     assert_eq!(keys(&app).len(), 6);
+}
+
+#[test]
+fn the_issues_can_be_only_those_of_the_current_cycle() {
+    let mut app = busy_issues();
+    let set = |app: &mut App, project: usize, issue: usize, is_in: bool| {
+        let issue = &mut app.snapshot.projects[project].issues[issue];
+        issue.details.is_in_current_cycle = Some(is_in);
+    };
+    set(&mut app, 0, 1, true);
+    set(&mut app, 1, 1, false);
+    assert!(draw(&mut app).to_string().contains(" C  cycle "));
+    press(&mut app, KeyCode::Char('C'));
+    // Neither those outside it nor those of a team without cycles.
+    assert_eq!(keys(&app), ["OPS-7"]);
+    let screen = draw(&mut app).to_string();
+    assert!(
+        screen.contains("lab 1  mine, in the current cycle"),
+        "{screen}"
+    );
+
+    // It goes together with the other filter.
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app), ["OPS-7"]);
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app), [""; 0]);
+    assert!(
+        draw(&mut app)
+            .to_string()
+            .contains("No Issues with this filter")
+    );
+    press(&mut app, KeyCode::Char('f'));
+
+    press(&mut app, KeyCode::Char('C'));
+    assert_eq!(keys(&app).len(), 4);
+}
+
+#[test]
+fn the_config_can_start_with_the_current_cycle() {
+    let mut app = make_busy(app_with("[dashboard]\ncurrent_cycle = true\n"));
+    press(&mut app, KeyCode::Tab);
+    // Nothing is known about a cycle yet.
+    assert_eq!(keys(&app).len(), 4);
+    let mut projects = vec![api(), shop()];
+    projects[0].issues[1].details.is_in_current_cycle = Some(true);
+    app.show(Snapshot {
+        projects,
+        ..Snapshot::default()
+    });
+    assert_eq!(keys(&app), ["OPS-7"]);
+    press(&mut app, KeyCode::Char('C'));
+    assert_eq!(keys(&app).len(), 4);
+}
+
+#[test]
+fn an_account_without_a_current_cycle_keeps_all_its_issues() {
+    let mut app = with_accounts();
+    for project in &mut app.snapshot.projects {
+        if project.uses("lab") {
+            for issue in &mut project.issues {
+                issue.details.is_in_current_cycle = Some(false);
+            }
+        }
+    }
+    press(&mut app, KeyCode::Tab);
+    let all = keys(&app).len();
+    let said = "There is no current cycle here";
+    assert_eq!(message(&mut app, KeyCode::Char('C')), said);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('C'));
+    assert_eq!(keys(&app), [""; 0]);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(keys(&app).len(), all);
+    assert!(!draw(&mut app).to_string().contains("in the current cycle"));
 }
 
 #[test]

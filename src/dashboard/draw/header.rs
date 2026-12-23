@@ -138,6 +138,11 @@ impl Header<'_> {
             IssueFilter::WithWorktree => ", with a Worktree",
             IssueFilter::WithoutWorktree => ", without a Worktree",
         };
-        format!("{whose}{filter} ")
+        let cycle = if self.app.shows_current_cycle() {
+            ", in the current cycle"
+        } else {
+            ""
+        };
+        format!("{whose}{filter}{cycle} ")
     }
 }
