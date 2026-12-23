@@ -77,7 +77,7 @@ pub fn run(config: Config, layout: Option<Layout>) -> Result<(), Error> {
         schedule,
         desk,
         sender,
-        is_asking_rex: false,
+        is_checking_rex: false,
     };
     // What the last run left, so that there is something to see at once.
     let snapshot = dashboard
@@ -100,7 +100,7 @@ struct Dashboard {
     schedule: Schedule,
     desk: Arc<Desk>,
     sender: Sender<Message>,
-    is_asking_rex: bool,
+    is_checking_rex: bool,
 }
 
 impl Dashboard {
@@ -181,7 +181,7 @@ impl Dashboard {
                 }
             }
             Message::Rex(report) => {
-                self.is_asking_rex = false;
+                self.is_checking_rex = false;
                 self.app.tabs = report.tabs;
                 self.app.lacks_daemon = report.lacks_daemon;
             }
@@ -226,7 +226,7 @@ impl Dashboard {
         let refresh = self.schedule.next_refresh(projects, sources, clock::now());
         self.app.show(snapshot);
         // Also without the focus, so that a Tab another process recorded shows.
-        self.ask_rex();
+        self.check_rex_and_daemon();
         if let Some(refresh) = refresh {
             self.refresh(refresh);
         }
@@ -253,11 +253,11 @@ impl Dashboard {
     }
 
     /// Asks which of the Tabs shown are open, and whether Rex runs without the daemon.
-    fn ask_rex(&mut self) {
-        if self.is_asking_rex {
+    fn check_rex_and_daemon(&mut self) {
+        if self.is_checking_rex {
             return;
         }
-        self.is_asking_rex = true;
+        self.is_checking_rex = true;
         let projects = self.app.snapshot.projects.iter();
         let worktrees = projects.flat_map(|project| &project.worktrees);
         let windows = worktrees.flat_map(|worktree| worktree.tabs.iter().cloned());

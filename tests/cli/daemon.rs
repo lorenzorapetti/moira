@@ -162,7 +162,8 @@ fn it_starts_while_another_process_looks_whether_a_daemon_runs() {
     let lock = File::create(sandbox.dir("runtime/moira/daemon.lock")).unwrap();
     lock.lock_shared().unwrap();
     let looking = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
+        // Long enough that the daemon surely tries to take it meanwhile.
+        thread::sleep(Duration::from_secs(1));
         lock.unlock().unwrap();
     });
 

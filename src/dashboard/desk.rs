@@ -237,12 +237,14 @@ impl Desk {
 pub fn check_rex_and_daemon(windows: &[String]) -> RexReport {
     // Before and after Rex is asked, because the daemon starts and ends with it.
     let was_stopped = daemon_is_stopped();
+    // Without windows, only a missing daemon is a reason to ask Rex.
     let (tabs, rex_answers) = if windows.is_empty() {
-        // Then only a missing daemon is a reason to ask Rex.
         let rex_answers = was_stopped && rex::find(&[]).is_ok();
         (OpenTabs::Known(HashMap::new()), rex_answers)
     } else {
-        find_open(windows)
+        let tabs = find_open(windows);
+        let rex_answers = matches!(tabs, OpenTabs::Known(_));
+        (tabs, rex_answers)
     };
     RexReport {
         tabs,
@@ -250,15 +252,14 @@ pub fn check_rex_and_daemon(windows: &[String]) -> RexReport {
     }
 }
 
-/// Asks Rex which of these windows are open. Also returns whether it answered.
-fn find_open(windows: &[String]) -> (OpenTabs, bool) {
+/// Asks Rex which of these windows are open.
+fn find_open(windows: &[String]) -> OpenTabs {
     let ids: Vec<&str> = windows.iter().map(String::as_str).collect();
     match rex::find(&ids) {
-        Err(unavailable) => (OpenTabs::Unknown(unavailable.reason()), false),
+        Err(unavailable) => OpenTabs::Unknown(unavailable.reason()),
         Ok(found) => {
             let is_open = found.iter().map(Option::is_some);
-            let tabs = windows.iter().cloned().zip(is_open).collect();
-            (OpenTabs::Known(tabs), true)
+            OpenTabs::Known(windows.iter().cloned().zip(is_open).collect())
         }
     }
 }
