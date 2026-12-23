@@ -401,6 +401,36 @@ fn it_says_that_the_daemon_is_missing_next_to_open_tabs() {
     assert_eq!(terminal.wait().code(), Some(0));
 }
 
+/// Both start with the session, so the daemon can start while Rex is asked.
+#[test]
+fn it_never_misses_a_daemon_that_starts_during_the_check() {
+    let sandbox = Sandbox::new();
+    sandbox.rex_service("active");
+    let answer = sandbox.dir("fakes/answer");
+    let script = format!(
+        "while [ ! -e '{}' ]; do sleep 0.02; done; echo '{{}}'",
+        answer.display()
+    );
+    sandbox.reply(STATUS, &script);
+    let terminal = Terminal::start(&sandbox, &[]);
+    wait_until("it asks Rex", || {
+        sandbox.rex_calls().iter().any(|call| call == STATUS)
+    });
+
+    // As a daemon has it.
+    fs::create_dir_all(sandbox.dir("runtime/moira")).unwrap();
+    let lock = File::create(sandbox.dir("runtime/moira/daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    File::create(&answer).unwrap();
+    // The next check is later than this.
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        let screen = terminal.screen();
+        assert!(!screen.contains("daemon not running"), "{screen}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn it_never_calls_a_stopped_rex() {
     let sandbox = Sandbox::new();

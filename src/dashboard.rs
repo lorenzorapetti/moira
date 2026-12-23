@@ -263,7 +263,7 @@ impl Dashboard {
         let windows = worktrees.flat_map(|worktree| worktree.tabs.iter().cloned());
         let windows: Vec<String> = windows.collect();
         self.work(move |_, sender| {
-            let _ = sender.send(Message::Rex(desk::look_at_rex(&windows)));
+            let _ = sender.send(Message::Rex(desk::check_rex_and_daemon(&windows)));
         });
     }
 

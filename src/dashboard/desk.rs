@@ -234,30 +234,38 @@ impl Desk {
 
 /// Asks Rex which of these windows are open, and looks whether it runs without the
 /// daemon.
-pub fn look_at_rex(windows: &[String]) -> RexReport {
-    // Before Rex is asked, because the daemon ends with it. If this fails, nobody can
-    // tell whether the daemon is missing.
-    let has_no_daemon = daemon::is_running().is_ok_and(|is_running| !is_running);
-    if windows.is_empty() {
-        return RexReport {
-            tabs: OpenTabs::Known(HashMap::new()),
-            lacks_daemon: has_no_daemon && rex::find(&[]).is_ok(),
-        };
+pub fn check_rex_and_daemon(windows: &[String]) -> RexReport {
+    // Before and after Rex is asked, because the daemon starts and ends with it.
+    let was_stopped = daemon_is_stopped();
+    let (tabs, rex_answers) = if windows.is_empty() {
+        // Then only a missing daemon is a reason to ask Rex.
+        let rex_answers = was_stopped && rex::find(&[]).is_ok();
+        (OpenTabs::Known(HashMap::new()), rex_answers)
+    } else {
+        find_open(windows)
+    };
+    RexReport {
+        tabs,
+        lacks_daemon: was_stopped && rex_answers && daemon_is_stopped(),
     }
+}
+
+/// Asks Rex which of these windows are open. Also returns whether it answered.
+fn find_open(windows: &[String]) -> (OpenTabs, bool) {
     let ids: Vec<&str> = windows.iter().map(String::as_str).collect();
     match rex::find(&ids) {
-        Err(unavailable) => RexReport {
-            tabs: OpenTabs::Unknown(unavailable.reason()),
-            lacks_daemon: false,
-        },
+        Err(unavailable) => (OpenTabs::Unknown(unavailable.reason()), false),
         Ok(found) => {
             let is_open = found.iter().map(Option::is_some);
-            RexReport {
-                tabs: OpenTabs::Known(windows.iter().cloned().zip(is_open).collect()),
-                lacks_daemon: has_no_daemon,
-            }
+            let tabs = windows.iter().cloned().zip(is_open).collect();
+            (OpenTabs::Known(tabs), true)
         }
     }
+}
+
+/// False also when nobody can tell.
+fn daemon_is_stopped() -> bool {
+    daemon::is_running().is_ok_and(|is_running| !is_running)
 }
 
 fn describe_state_failure(error: &Error) -> String {
