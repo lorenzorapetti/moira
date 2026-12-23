@@ -760,6 +760,21 @@ fn a_project_without_a_session_gets_the_one_the_user_chooses() {
     terminal.type_text("j\r");
     terminal.wait_for(&format!("▸ Opened {BRANCH}"));
     assert!(sandbox.rex_calls().contains(&call));
+
+    // The plugin would make a Worktree again that went away before the answer.
+    terminal.type_text("\r");
+    terminal.wait_for("Session for moira");
+    let hand_offs = || {
+        let mut calls = sandbox.rex_calls();
+        calls.retain(|made| *made == call);
+        calls.len()
+    };
+    let before = hand_offs();
+    let folder = format!("../moira.{BRANCH}");
+    sandbox.run_in("home/moira", "git", &["worktree", "remove", &folder]);
+    terminal.type_text("j\r");
+    terminal.wait_for(&format!("▸ The Worktree {BRANCH} isn't there any more"));
+    assert_eq!(hand_offs(), before);
 }
 
 /// Another Project, `home/other`, with the same scope.
@@ -852,6 +867,10 @@ fn a_branch_that_cannot_be_made_comes_back_to_the_dialog() {
     sandbox.moira_in("home/moira.taken", &["link", "MOIRA-3"]);
     terminal.type_text("\x15taken\r");
     terminal.wait_for("is linked to MOIRA-3");
+    // Nor is a Worktree that is there for something else.
+    sandbox.worktree("home/moira", "spike");
+    terminal.type_text("\x15spike\r");
+    terminal.wait_for("spike already has a Worktree");
     let state = sandbox.state_of("home/moira");
     assert_eq!(state["worktrees"], json!({"taken": {"issue": "MOIRA-3"}}));
 }

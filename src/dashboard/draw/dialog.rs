@@ -165,7 +165,7 @@ fn start_content(start: &StartDialog, app: &App, width: usize, now: Time) -> Con
     actions.push((Action::Cancel, "cancel"));
     below.extend([Line::default(), keys(app, &actions)]);
     Content {
-        title: format!("Start {}", start.key),
+        title: format!("New Worktree for {}", start.key),
         cursor: cursor.map(|column| (column, 2)),
         above,
         choices,

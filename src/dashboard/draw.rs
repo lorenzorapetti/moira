@@ -79,7 +79,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     }
     frame.render_widget(Paragraph::new(notes), below);
     frame.render_widget(Paragraph::new(bottom), keys);
-    if let Some(open) = &app.dialog {
+    if let Some(open) = &app.flow.dialog {
         dialog::draw(frame, open, app, now);
     }
 }
@@ -88,7 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
 /// screen.
 fn messages(app: &App, screen: Rect, now: Time) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    if let Some(work) = &app.work {
+    if let Some(work) = &app.flow.work {
         lines.push(Line::from(format!(" {} {}", spinner(now), work.what)).cyan());
     }
     for said in app.messages(now) {

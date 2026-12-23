@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::issue_branch::{self, Suggested};
 use crate::links;
-use crate::open::{self, ChosenSession, Destination, Opened, Request};
+use crate::open::{self, ChosenSession, Destination, Opened, Request, Target};
 use crate::parallel;
 use crate::project;
 use crate::rex;
@@ -26,15 +26,31 @@ pub struct Order {
     pub hooks: Hooks,
 }
 
+/// A Worktree that was there when the user saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeAt {
+    pub destination: Destination,
+    pub path: String,
+}
+
+impl WorktreeAt {
+    /// Fails if it is gone. The plugin and `open::open` would make it again.
+    fn check(&self) -> Result<(), String> {
+        let Destination { project, branch } = &self.destination;
+        let found = project::worktree_at(Path::new(&self.path)).ok().flatten();
+        if found.is_some_and(|(at, on)| at == *project && on == *branch) {
+            Ok(())
+        } else {
+            Err(format!("The Worktree {branch} isn't there any more"))
+        }
+    }
+}
+
 /// Projects are given by their paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opening {
     /// One that is there.
-    Worktree {
-        project: String,
-        branch: String,
-        path: String,
-    },
+    Worktree(WorktreeAt),
     /// A new one for an Issue without any.
     Issue {
         project: String,
@@ -48,13 +64,15 @@ pub enum Opening {
 impl Opening {
     pub fn project(&self) -> &str {
         match self {
-            Self::Worktree { project, .. } | Self::Issue { project, .. } => project,
+            Self::Worktree(worktree) => &worktree.destination.project,
+            Self::Issue { project, .. } => project,
         }
     }
 
     pub fn branch(&self) -> &str {
         match self {
-            Self::Worktree { branch, .. } | Self::Issue { branch, .. } => branch,
+            Self::Worktree(worktree) => &worktree.destination.branch,
+            Self::Issue { branch, .. } => branch,
         }
     }
 }
@@ -121,7 +139,7 @@ pub enum Outcome {
     /// The Worktree is there, and the user has to choose where its Tab goes.
     SessionNeeded {
         said: Vec<Said>,
-        destination: Destination,
+        worktree: WorktreeAt,
         /// The Project's name.
         project: String,
         sessions: Vec<SessionChoice>,
@@ -140,54 +158,43 @@ pub fn describe(error: &Error) -> String {
 /// Worktree is new.
 pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
     let refused = |reason: String| (Outcome::Refused(reason), false);
-    let mut request = Request {
-        target: order.opening.branch(),
-        as_branch: true,
-        branch: None,
-        project: None,
-        base: None,
-        hooks: order.hooks,
-        start: true,
-        // Only once the Worktree is there, so that what came of it is said in any case.
-        ask_rex: false,
-    };
-    match &order.opening {
-        Opening::Worktree {
-            project,
-            branch,
-            path,
-        } => {
-            let place = project::worktree_at(Path::new(path)).ok().flatten();
-            // Otherwise this would make one.
-            if place.is_none_or(|place| place != (project.clone(), branch.clone())) {
-                return refused(format!("The Worktree {branch} isn't there any more"));
+    let target = match &order.opening {
+        Opening::Worktree(worktree) => {
+            if let Err(reason) = worktree.check() {
+                return refused(reason);
             }
-            request.project = Some(project);
+            Target::Branch(&worktree.destination.branch)
         }
         Opening::Issue {
-            project,
             key,
             branch,
             sharing,
+            ..
         } => {
             match find_worktree(config, state, sharing, key) {
                 Err(error) => {
                     let reason = describe(&error);
                     return refused(format!("can't tell whether {key} has a Worktree: {reason}"));
                 }
-                Ok(Some((project, branch))) => {
-                    let text =
-                        format!("{key} got a Worktree in the meantime: {branch} in {project}");
+                Ok(Some(Destination { project, branch })) => {
+                    let name = project::name(config, &project);
+                    let text = format!("{key} got a Worktree in the meantime: {branch} in {name}");
                     return (Outcome::Over(vec![Said::problem(text)]), false);
                 }
                 Ok(None) => {}
             }
-            request.target = key;
-            request.as_branch = false;
-            request.branch = Some(branch);
-            request.project = Some(project);
+            Target::NewFor { key, branch }
         }
-    }
+    };
+    let request = Request {
+        target,
+        project: Some(order.opening.project()),
+        base: None,
+        hooks: order.hooks,
+        start: true,
+        // Only once the Worktree is there, so that what came of it is said in any case.
+        ask_rex: false,
+    };
     let opened = match open::open(config, &request) {
         Ok(opened) => opened,
         Err(error) if error.kind == Kind::HooksNeedApproval => {
@@ -197,17 +204,21 @@ pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
         Err(error) => return refused(describe(&error)),
     };
     let said = describe_opened(&opened);
-    (go_to(config, opened.destination(), said), opened.created)
+    let worktree = WorktreeAt {
+        destination: opened.destination(),
+        path: opened.path,
+    };
+    (go_to(config, worktree, said), opened.created)
 }
 
-/// The name of the Project and the branch of a Worktree for this Issue in any of these
-/// Projects, stored or guessed, as the rows count it.
+/// A Worktree for this Issue in any of these Projects, by a stored link or a guess, as the
+/// rows count it.
 fn find_worktree(
     config: &Config,
     state: &State,
     projects: &[String],
     key: &str,
-) -> Result<Option<(String, String)>, Error> {
+) -> Result<Option<Destination>, Error> {
     let wt = Wt::find()?;
     let found = parallel::map(projects, |path| {
         let is_there = project::exists(Path::new(path));
@@ -220,7 +231,10 @@ fn find_worktree(
             link.is_some_and(|link| link.key == key)
         };
         let branch = listing.branches().find(is_for_issue);
-        Ok(branch.map(|branch| (project::name(config, path).to_owned(), branch.to_owned())))
+        Ok(branch.map(|branch| Destination {
+            project: path.clone(),
+            branch: branch.to_owned(),
+        }))
     });
     let found: Vec<_> = found.into_iter().collect::<Result<_, Error>>()?;
     Ok(found.into_iter().flatten().next())
@@ -237,15 +251,17 @@ fn describe_opened(opened: &Opened) -> Vec<Said> {
 }
 
 /// Has the plugin open the Tab, if it is clear where. `said` is about the Worktree.
-fn go_to(config: &Config, destination: Destination, mut said: Vec<Said>) -> Outcome {
+fn go_to(config: &Config, worktree: WorktreeAt, mut said: Vec<Said>) -> Outcome {
+    let destination = &worktree.destination;
     let project = destination.project.as_str();
-    let needs_session = match open::find_tab_and_session(&destination) {
+    let no_tab = |mut said: Vec<Said>, error: &Error| {
+        let reason = describe(error);
+        said.push(Said::problem(format!("can't open a Tab: {reason}")));
+        Outcome::Over(said)
+    };
+    let needs_session = match open::find_tab_and_session(destination) {
         Ok((tab, session)) => tab.is_none() && session.is_none(),
-        Err(error) => {
-            let reason = describe(&error);
-            said.push(Said::problem(format!("can't open a Tab: {reason}")));
-            return Outcome::Over(said);
-        }
+        Err(error) => return no_tab(said, &error),
     };
     if needs_session {
         let (session, likely) = match session_link::link(config, Some(project)) {
@@ -265,17 +281,13 @@ fn go_to(config: &Config, destination: Destination, mut said: Vec<Said>) -> Outc
                     said,
                     project: project::name(config, project).to_owned(),
                     sessions,
-                    destination,
+                    worktree,
                 },
-                Err(error) => {
-                    let reason = describe(&error);
-                    said.push(Said::problem(format!("can't open a Tab: {reason}")));
-                    Outcome::Over(said)
-                }
+                Err(error) => no_tab(said, &error),
             };
         }
     }
-    said.extend(hand_off(&destination, None));
+    said.extend(hand_off(destination, None));
     Outcome::Over(said)
 }
 
@@ -316,8 +328,16 @@ fn list_sessions(
     Ok(choices)
 }
 
+/// Has the plugin open the Tab in the session the user chose, which can have taken long.
+pub fn hand_off_to(worktree: &WorktreeAt, session: &ChosenSession) -> Vec<Said> {
+    match worktree.check() {
+        Ok(()) => hand_off(&worktree.destination, Some(session)),
+        Err(reason) => vec![Said::problem(reason)],
+    }
+}
+
 /// Has the plugin open the Tab, in this session if the Project has none.
-pub fn hand_off(destination: &Destination, session: Option<&ChosenSession>) -> Vec<Said> {
+fn hand_off(destination: &Destination, session: Option<&ChosenSession>) -> Vec<Said> {
     let branch = &destination.branch;
     match open::hand_off(destination, session) {
         Ok(warnings) if warnings.is_empty() => vec![Said::fine(format!("Opened {branch}"))],
@@ -368,11 +388,20 @@ fn describe_writes(writes: &Writes) -> Vec<Said> {
     fine.map(Said::fine).chain(failures).collect()
 }
 
-/// Names for the branch of an Issue, and whether each Project Starts it then.
+/// Names for the branch of an Issue.
 pub struct NamesFound {
     pub query: NameQuery,
     pub suggested: Suggested,
-    pub starts: Vec<bool>,
+    pub projects: Vec<InProject>,
+}
+
+/// What opening the Issue in one of the Projects comes with.
+pub struct InProject {
+    pub path: String,
+    /// The branch still linked to the Issue, which goes before the suggested name.
+    pub linked: Option<String>,
+    /// Opening it Starts the Issue.
+    pub starts: bool,
 }
 
 pub fn suggest(config: &Config, state: &State, query: NameQuery) -> NamesFound {
@@ -381,12 +410,14 @@ pub fn suggest(config: &Config, state: &State, query: NameQuery) -> NamesFound {
         title,
         projects,
     } = &query;
+    let in_project = |path: &String| InProject {
+        path: path.clone(),
+        linked: issue_branch::linked_branch(state, path, key),
+        starts: config.starts_on_open(path),
+    };
     NamesFound {
-        suggested: issue_branch::suggest(config, state, projects, key, title),
-        starts: projects
-            .iter()
-            .map(|project| config.starts_on_open(project))
-            .collect(),
+        suggested: issue_branch::suggest(config, projects, key, title),
+        projects: projects.iter().map(in_project).collect(),
         query,
     }
 }

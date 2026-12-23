@@ -196,7 +196,7 @@ To use it for the first time:
 | `r` | Fetch everything now, with tokens read again |
 | `q` | Quit, unless it is still opening or starting something. `ctrl-c` always quits |
 
-**Starting work on an Issue:** `⏎` suggests a branch, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. `⏎` again makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, choose one first with `↑` `↓`; `tab` goes to the branch and back. If one of them got a Worktree for the Issue in the meantime, moira makes no second one.
+**Starting work on an Issue:** `⏎` suggests a branch, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. `⏎` again makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, choose one first with `↑` `↓`; `tab` goes to the branch and back. If one of them got a Worktree for the Issue in the meantime, moira makes no second one. A branch that already has a Worktree can't be chosen: [link](#issue-links) it to the Issue instead.
 
 - If the Project has worktrunk hooks nobody approved, it asks whether to run them this time or to skip every hook.
 - If it can't tell which [session](#sessions) the Tab belongs in, it asks. `esc` leaves the Worktree without a Tab.

@@ -370,9 +370,11 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             no_start,
         } => {
             let request = Request {
-                target,
-                as_branch: *as_branch,
-                branch: None,
+                target: if *as_branch {
+                    open::Target::Branch(target)
+                } else {
+                    open::Target::KeyOrBranch(target)
+                },
                 project: project.as_deref(),
                 base: base.as_deref(),
                 hooks: match (approve_hooks, no_hooks) {

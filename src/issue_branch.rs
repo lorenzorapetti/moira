@@ -167,21 +167,13 @@ pub fn check_not_taken(asked: &Asked, branch: &str) -> Result<(), Error> {
 #[derive(Debug)]
 pub struct Suggested {
     pub name: String,
-    /// The branch still linked to the Issue in each of the Projects, which comes first.
-    pub linked: Vec<Option<String>>,
     /// Why the Tracker couldn't say its own name.
     pub failure: Option<Error>,
 }
 
 /// Suggests a branch for an Issue that any of these Projects can get a Worktree for.
 /// They share its Tracker.
-pub fn suggest(
-    config: &Config,
-    state: &State,
-    projects: &[String],
-    key: &str,
-    title: &str,
-) -> Suggested {
+pub fn suggest(config: &Config, projects: &[String], key: &str, title: &str) -> Suggested {
     let source = projects.first().and_then(|project| config.tracker(project));
     let suggested = source.map_or(Ok(None), |source| {
         let tracker = tracker::connect_if_allowed(&source, None)?;
@@ -191,22 +183,22 @@ pub fn suggest(
         Ok(name) => (name, None),
         Err(error) => (None, Some(error)),
     };
-    let linked = |project: &String| {
-        let records = state.projects.get(project)?;
-        let asked = Asked {
-            project,
-            records,
-            key,
-            named: None,
-        };
-        // Of several, the user has to name one.
-        find_linked(&asked).ok()?
-    };
     Suggested {
         name: name.unwrap_or_else(|| issue_key::branch_name(key, title)),
-        linked: projects.iter().map(linked).collect(),
         failure,
     }
+}
+
+/// The branch still linked to the Issue in this Project, which goes before a suggested
+/// name. None if there are several: the user has to name one.
+pub fn linked_branch(state: &State, project: &str, key: &str) -> Option<String> {
+    let asked = Asked {
+        project,
+        records: state.projects.get(project)?,
+        key,
+        named: None,
+    };
+    find_linked(&asked).ok()?
 }
 
 /// Fetches the Issue from its Tracker, and caches it.

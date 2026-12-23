@@ -7,6 +7,7 @@ mod dialog;
 mod draw;
 #[cfg(test)]
 mod fixtures;
+mod flow;
 mod input;
 mod schedule;
 mod screen;
@@ -244,8 +245,8 @@ impl Dashboard {
                 let (outcome, new_in) = desk.open(order);
                 let _ = sender.send(Message::Opened(outcome, new_in));
             }),
-            Effect::HandOff(destination, session) => self.work(move |_, sender| {
-                let said = actions::hand_off(&destination, Some(&session));
+            Effect::HandOff(worktree, session) => self.work(move |desk, sender| {
+                let said = desk.hand_off(&worktree, &session);
                 let _ = sender.send(Message::Opened(Outcome::Over(said), None));
             }),
             Effect::Start(to_start) => self.work(move |desk, sender| {

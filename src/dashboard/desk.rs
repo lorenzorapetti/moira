@@ -8,11 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::daemon;
-use crate::dashboard::actions::{self, NameQuery, NamesFound, Order, Outcome, Said, ToStart};
+use crate::dashboard::actions::{
+    self, NameQuery, NamesFound, Order, Outcome, Said, ToStart, WorktreeAt,
+};
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
 use crate::list::{self, Known, Listings, Row};
+use crate::open::ChosenSession;
 use crate::project;
 use crate::reconcile;
 use crate::refresh::{self, Due, Job, Progress, Target, Trigger};
@@ -154,6 +157,14 @@ impl Desk {
         let project = order.opening.project().to_owned();
         let (outcome, is_new) = actions::open(config, &state, order);
         (outcome, is_new.then_some(project))
+    }
+
+    /// Opens the Tab of a Worktree in the session the user chose.
+    pub fn hand_off(&self, worktree: &WorktreeAt, session: &ChosenSession) -> Vec<Said> {
+        match self.read_state(&self.config()) {
+            (_, None) => actions::hand_off_to(worktree, session),
+            (_, Some(error)) => vec![Said::problem(actions::describe(&error))],
+        }
     }
 
     /// Starts an Issue. That never writes the state, so the last good one will do.

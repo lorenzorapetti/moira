@@ -9,11 +9,10 @@ use crate::cache::{LastRefresh, SourceKind};
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateCategory, Text, WORKTREES};
 use crate::dashboard::actions::{
-    NameQuery, NamesFound, Opening, Order, Outcome, Said, ToStart, UPDATED,
+    NameQuery, NamesFound, Opening, Order, Outcome, Said, ToStart, UPDATED, WorktreeAt,
 };
-use crate::dashboard::dialog::{
-    Answer, Dialog, HooksDialog, Left, Place, SessionDialog, StartDialog,
-};
+use crate::dashboard::dialog::{Place, StartDialog};
+use crate::dashboard::flow::{Flow, Pressed, Work};
 use crate::dashboard::input::Input;
 use crate::dashboard::search::{Matches, search};
 use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
@@ -115,19 +114,10 @@ pub enum Effect {
     Browse(String),
     Open(Order),
     /// Open the Tab of a Worktree, in this session.
-    HandOff(Destination, ChosenSession),
+    HandOff(WorktreeAt, ChosenSession),
     Start(ToStart),
     /// Look up names for the branch in the dialog.
     Suggest(NameQuery),
-}
-
-/// What an action does right now. There is only one at a time.
-pub struct Work {
-    pub what: String,
-    /// The dialog to go back to if it is refused.
-    start: Option<StartDialog>,
-    /// What was said about it before the user answered a question, to say it again.
-    said: Vec<Said>,
 }
 
 pub struct Group<'a> {
@@ -191,10 +181,8 @@ pub struct App {
     pub is_searching: bool,
     /// Those of the views the user was in.
     cursors: BTreeMap<View, Cursor>,
-    pub dialog: Option<Dialog>,
-    /// The one that shows once the user leaves the search box, whose keys it would get.
-    waiting: Option<Dialog>,
-    pub work: Option<Work>,
+    /// What the user has the dashboard do, and the questions about it.
+    pub flow: Flow,
     messages: Vec<Said>,
     /// Until when they stay.
     messages_until: Time,
@@ -221,9 +209,7 @@ impl App {
             query: Input::default(),
             is_searching: false,
             cursors: BTreeMap::new(),
-            dialog: None,
-            waiting: None,
-            work: None,
+            flow: Flow::default(),
             messages: Vec::new(),
             messages_until: 0,
         }
@@ -382,11 +368,7 @@ impl App {
 
     /// Whether something on the screen moves.
     pub fn is_animated(&self) -> bool {
-        let is_waiting = match &self.dialog {
-            Some(Dialog::Start(start)) => start.is_waiting(),
-            _ => false,
-        };
-        is_waiting || self.work.is_some() || self.fetching() > 0
+        self.flow.is_animated() || self.fetching() > 0
     }
 
     /// Shows a message for a while.
@@ -428,8 +410,8 @@ impl App {
     }
 
     pub fn press(&mut self, event: &KeyEvent, now: Time) -> Option<Effect> {
-        if let Some(dialog) = self.dialog.take() {
-            return self.press_in(dialog, event, now);
+        if self.flow.dialog.is_some() {
+            return self.press_in_dialog(event, now);
         }
         if self.is_searching {
             return self.type_into_search(event);
@@ -442,7 +424,7 @@ impl App {
         }
         match self.keys.pressed(keys::DASHBOARD, event) {
             // It could end between making a Worktree and storing its link.
-            Some(Action::Quit) if self.work.is_some() && !is_ctrl(event, 'c') => {
+            Some(Action::Quit) if self.flow.work.is_some() && !is_ctrl(event, 'c') => {
                 self.refuse_while_working(now);
             }
             Some(Action::Quit) => return Some(Effect::Quit),
@@ -498,7 +480,7 @@ impl App {
                 let url = self.selected()?.issue_url();
                 return self.browse(url, now);
             }
-            Some(Action::Open | Action::Start) if self.work.is_some() => {
+            Some(Action::Open | Action::Start) if self.flow.work.is_some() => {
                 self.refuse_while_working(now);
             }
             Some(Action::Open) if self.snapshot.is_outdated => {
@@ -507,8 +489,8 @@ impl App {
             Some(Action::Open) => return self.open(),
             Some(Action::Start) => match self.to_start()? {
                 Ok(to_start) => {
-                    self.begin(format!("Starting {}", to_start.key), None, Vec::new());
-                    return Some(Effect::Start(to_start));
+                    self.messages.clear();
+                    return Some(self.flow.start(to_start));
                 }
                 Err(reason) => self.say(reason, now),
             },
@@ -525,28 +507,26 @@ impl App {
     }
 
     fn refuse_while_working(&mut self, now: Time) {
-        if let Some(Work { what, .. }) = &self.work {
+        if let Some(Work { what, .. }) = &self.flow.work {
             let message = format!("Still busy: {what}. Only ctrl-c quits without waiting for it");
             self.say(message, now);
         }
-    }
-
-    fn begin(&mut self, what: String, start: Option<StartDialog>, said: Vec<Said>) {
-        self.messages.clear();
-        self.work = Some(Work { what, start, said });
     }
 
     /// Goes to the Worktree of the selected row, or asks how to make one for its Issue.
     fn open(&mut self) -> Option<Effect> {
         let shown = self.selected()?;
         if let Some(worktree) = shown.worktree() {
-            let opening = Opening::Worktree {
-                project: shown.project().path.clone(),
-                branch: worktree.branch.clone(),
+            let opening = Opening::Worktree(WorktreeAt {
+                destination: Destination {
+                    project: shown.project().path.clone(),
+                    branch: worktree.branch.clone(),
+                },
                 path: worktree.path.clone(),
-            };
+            });
             let hooks = Hooks::Approved;
-            return Some(self.begin_opening(Order { opening, hooks }, None));
+            self.messages.clear();
+            return Some(self.flow.open(Order { opening, hooks }, None));
         }
         let Item::Issue { key, details, .. } = &shown.item else {
             return None;
@@ -566,15 +546,7 @@ impl App {
             places.collect(),
             sharing.map(|project| project.path.clone()).collect(),
         );
-        let query = dialog.query();
-        self.dialog = Some(Dialog::Start(dialog));
-        Some(Effect::Suggest(query))
-    }
-
-    fn begin_opening(&mut self, order: Order, start: Option<StartDialog>) -> Effect {
-        let what = format!("Opening {}", order.opening.branch());
-        self.begin(what, start, Vec::new());
-        Effect::Open(order)
+        Some(self.flow.ask_to_start(dialog))
     }
 
     /// The Issue of the selected row, or why it can't be Started.
@@ -603,110 +575,36 @@ impl App {
         }))
     }
 
-    fn press_in(&mut self, mut dialog: Dialog, event: &KeyEvent, now: Time) -> Option<Effect> {
+    fn press_in_dialog(&mut self, event: &KeyEvent, now: Time) -> Option<Effect> {
         if is_ctrl(event, 'c') {
             return Some(Effect::Quit);
         }
-        let is_text = dialog.takes(event);
         let action = self.keys.pressed(keys::DIALOGS, event);
-        match action.filter(|_| !is_text) {
-            Some(Action::Confirm) => return self.confirm(dialog, now),
-            Some(Action::Cancel) => {
-                match dialog.leave() {
-                    Left::Back(before) => self.dialog = Some(*before),
-                    Left::Gone(said) => self.tell(said, now),
-                }
-                return None;
+        match self.flow.press(event, action, self.snapshot.is_outdated) {
+            Pressed::Began(effect) => {
+                self.messages.clear();
+                return Some(effect);
             }
-            Some(Action::NextField) => dialog.next_field(),
-            Some(Action::Up) => dialog.move_up(),
-            Some(Action::Down) => dialog.move_down(),
-            _ => dialog.edit(|input| input.press(event)),
+            Pressed::Over(said) => self.tell(said, now),
+            Pressed::Asking => {}
         }
-        self.dialog = Some(dialog);
         None
     }
 
-    fn confirm(&mut self, dialog: Dialog, now: Time) -> Option<Effect> {
-        if self.snapshot.is_outdated {
-            let mut said = vec![Said::problem(UPDATED)];
-            if let Left::Gone(before) = dialog.leave() {
-                said.extend(before);
-            }
-            self.tell(said, now);
-            return None;
-        }
-        match dialog.confirm() {
-            Answer::Open(order, start) => Some(self.begin_opening(order, start)),
-            Answer::HandOff(destination, session, said) => {
-                self.begin(format!("Opening {}", destination.branch), None, said);
-                Some(Effect::HandOff(destination, session))
-            }
-            Answer::NotYet(dialog) => {
-                self.dialog = Some(dialog);
-                None
-            }
-        }
-    }
-
-    /// Gives the names that were looked up to the dialog that asked for them, if it is
-    /// still there.
     pub fn names_found(&mut self, names: NamesFound) {
-        let dialog = self.dialog.as_mut().or(self.waiting.as_mut());
-        let refused = self.work.as_mut().and_then(|work| work.start.as_mut());
-        if let Some(start) = dialog.and_then(Dialog::start_mut).or(refused) {
-            start.take_names(names);
-        }
+        self.flow.names_found(names);
     }
 
-    /// Shows a dialog that nobody waits for, with what came of the action before it.
-    fn ask(&mut self, dialog: Dialog, mut said: Vec<Said>, now: Time) {
-        if self.is_searching {
-            said.push(Said::fine(
-                "There is a question: leave the search to see it",
-            ));
-            self.waiting = Some(dialog);
-        } else {
-            self.dialog = Some(dialog);
-        }
-        self.tell(said, now);
-    }
-
-    /// Ends the current action, and says what came of it.
+    /// Says what came of an action.
     pub fn done(&mut self, said: Vec<Said>, now: Time) {
-        let before = self.work.take().map(|work| work.said);
-        self.tell([before.unwrap_or_default(), said].concat(), now);
+        let said = self.flow.done(said);
+        self.tell(said, now);
     }
 
     /// The same for a Worktree the user opened, which can lead to another question.
     pub fn opened(&mut self, outcome: Outcome, now: Time) {
-        let start = self.work.as_mut().and_then(|work| work.start.take());
-        match outcome {
-            Outcome::Over(said) => self.done(said, now),
-            Outcome::Refused(reason) => match start {
-                Some(mut start) => {
-                    self.work = None;
-                    start.problem = Some(reason);
-                    self.ask(Dialog::Start(start), Vec::new(), now);
-                }
-                None => self.done(vec![Said::problem(reason)], now),
-            },
-            Outcome::HooksNeeded { order, hooks } => {
-                self.work = None;
-                let dialog = HooksDialog::new(order, hooks, start);
-                self.ask(Dialog::Hooks(dialog), Vec::new(), now);
-            }
-            Outcome::SessionNeeded {
-                said,
-                destination,
-                project,
-                sessions,
-            } => {
-                self.work = None;
-                let dialog = SessionDialog::new(project, sessions, destination, said.clone());
-                self.ask(Dialog::Session(dialog), said, now);
-            }
-        }
+        let said = self.flow.opened(outcome, self.is_searching);
+        self.tell(said, now);
     }
 
     /// Opens a page, or says why there is none.
@@ -727,7 +625,7 @@ impl App {
         match event.code {
             KeyCode::Esc | KeyCode::Enter => {
                 self.is_searching = false;
-                self.dialog = self.waiting.take();
+                self.flow.search_ended();
             }
             KeyCode::Up => self.move_up(),
             KeyCode::Down => self.move_down(),
@@ -747,7 +645,7 @@ impl App {
 
     /// Adds pasted text to the dialog or the search, without its ends of lines.
     pub fn paste(&mut self, text: &str) {
-        if let Some(dialog) = &mut self.dialog {
+        if let Some(dialog) = &mut self.flow.dialog {
             dialog.edit(|input| {
                 input.insert(text);
                 true

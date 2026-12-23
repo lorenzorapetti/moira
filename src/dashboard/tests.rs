@@ -12,7 +12,8 @@ use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
 use crate::dashboard::actions::{
-    NameQuery, NamesFound, Opening, Order, Outcome, Said, SessionChoice, ToStart,
+    InProject, NameQuery, NamesFound, Opening, Order, Outcome, Said, SessionChoice, ToStart,
+    WorktreeAt,
 };
 use crate::dashboard::app::{App, Effect, Grouping, OpenTabs, Snapshot, Title, View};
 use crate::dashboard::draw;
@@ -1683,10 +1684,21 @@ fn names() -> NamesFound {
         query: query(),
         suggested: Suggested {
             name: "eng-1-gift-cards".to_owned(),
-            linked: vec![None, Some("gifts".to_owned()), None],
             failure: None,
         },
-        starts: vec![true, true, false],
+        projects: vec![
+            in_project("one", None, true),
+            in_project("two", Some("gifts"), true),
+            in_project("three", None, false),
+        ],
+    }
+}
+
+fn in_project(name: &str, linked: Option<&str>, starts: bool) -> InProject {
+    InProject {
+        path: format!("/code/{name}"),
+        linked: linked.map(str::to_owned),
+        starts,
     }
 }
 
@@ -1706,13 +1718,19 @@ fn order(project: &str, branch: &str) -> Effect {
 
 fn open_worktree(project: &str, branch: &str) -> Effect {
     Effect::Open(Order {
-        opening: Opening::Worktree {
-            project: format!("/code/{project}"),
-            branch: branch.to_owned(),
-            path: format!("/code/{project}.{branch}"),
-        },
+        opening: Opening::Worktree(worktree_at(project, branch)),
         hooks: Hooks::Approved,
     })
+}
+
+fn worktree_at(project: &str, branch: &str) -> WorktreeAt {
+    WorktreeAt {
+        destination: Destination {
+            project: format!("/code/{project}"),
+            branch: branch.to_owned(),
+        },
+        path: format!("/code/{project}.{branch}"),
+    }
 }
 
 #[test]
@@ -1765,10 +1783,9 @@ fn an_issue_of_one_project_only_needs_a_branch() {
         query,
         suggested: Suggested {
             name: "eng-41-gift-cards".to_owned(),
-            linked: vec![None],
             failure: None,
         },
-        starts: vec![true],
+        projects: vec![in_project("shop", None, true)],
     });
     insta::assert_snapshot!(draw(&mut app));
     let effect = press(&mut app, KeyCode::Enter);
@@ -1937,10 +1954,7 @@ fn a_question_waits_until_the_user_leaves_the_search() {
 
 #[test]
 fn the_user_chooses_a_session() {
-    let destination = Destination {
-        project: "/code/shop".to_owned(),
-        branch: "eng-41-gift-cards".to_owned(),
-    };
+    let worktree = worktree_at("shop", "eng-41-gift-cards");
     let living = |id: &str| ChosenSession::Living(id.to_owned());
     let session = |session, label: &str, used_by: &[&str]| SessionChoice {
         session,
@@ -1952,7 +1966,7 @@ fn the_user_chooses_a_session() {
             Said::fine("Created Worktree eng-41-gift-cards"),
             Said::problem("can't move ENG-41 forward: Linear can't be reached"),
         ],
-        destination: destination.clone(),
+        worktree: worktree.clone(),
         project: "shop".to_owned(),
         sessions: vec![
             session(living("session:a"), "work", &[]),
@@ -1967,7 +1981,7 @@ fn the_user_chooses_a_session() {
     let effect = press(&mut app, KeyCode::Enter);
     assert_eq!(
         effect,
-        Some(Effect::HandOff(destination.clone(), ChosenSession::New))
+        Some(Effect::HandOff(worktree.clone(), ChosenSession::New))
     );
     // What was said before the question isn't lost, and problems come first.
     let texts = |app: &App| -> Vec<String> {
@@ -2044,7 +2058,7 @@ fn a_newer_state_blocks_opening_but_not_the_rest() {
     let screen = draw(&mut app).to_string();
     assert!(screen.contains(updated), "{screen}");
     assert_eq!(message(&mut app, KeyCode::Enter), updated);
-    assert!(app.work.is_none());
+    assert!(app.flow.work.is_none());
     let effect = press(&mut app, KeyCode::Char('s'));
     assert!(matches!(effect, Some(Effect::Start(_))));
 

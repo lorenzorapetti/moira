@@ -2,9 +2,11 @@
 
 use ratatui::crossterm::event::KeyEvent;
 
-use crate::dashboard::actions::{NameQuery, NamesFound, Opening, Order, Said, SessionChoice};
+use crate::dashboard::actions::{
+    InProject, NameQuery, NamesFound, Opening, Order, Said, SessionChoice, WorktreeAt,
+};
 use crate::dashboard::input::Input;
-use crate::open::{ChosenSession, Destination};
+use crate::open::ChosenSession;
 use crate::wt::{Hook, Hooks};
 
 pub enum Dialog {
@@ -97,7 +99,14 @@ impl StartDialog {
 
     /// Whether confirming Starts the Issue, once that is known.
     pub fn starts(&self) -> Option<bool> {
-        self.names.as_ref()?.starts.get(self.chosen?).copied()
+        Some(self.found_in_chosen()?.starts)
+    }
+
+    /// What was found for the chosen Project.
+    fn found_in_chosen(&self) -> Option<&InProject> {
+        let path = &self.projects[self.chosen?].path;
+        let mut found = self.names.as_ref()?.projects.iter();
+        found.find(|project| project.path == *path)
     }
 
     /// Fills in the branch for the chosen Project, unless the user has their own.
@@ -106,9 +115,8 @@ impl StartDialog {
             return;
         }
         if let Some(NamesFound { suggested, .. }) = &self.names {
-            let linked = self
-                .chosen
-                .and_then(|at| suggested.linked.get(at)?.as_ref());
+            let linked = self.found_in_chosen();
+            let linked = linked.and_then(|project| project.linked.as_ref());
             self.branch = Input::new(linked.unwrap_or(&suggested.name));
         }
     }
@@ -174,7 +182,7 @@ pub struct SessionDialog {
     /// Never empty.
     pub sessions: Vec<SessionChoice>,
     pub selected: usize,
-    destination: Destination,
+    worktree: WorktreeAt,
     /// What came of opening the Worktree so far, to say it again at the end.
     said: Vec<Said>,
 }
@@ -183,14 +191,14 @@ impl SessionDialog {
     pub fn new(
         project: String,
         sessions: Vec<SessionChoice>,
-        destination: Destination,
+        worktree: WorktreeAt,
         said: Vec<Said>,
     ) -> Self {
         Self {
             project,
             sessions,
             selected: 0,
-            destination,
+            worktree,
             said,
         }
     }
@@ -201,7 +209,7 @@ pub enum Answer {
     /// To open this. The dialog comes back if that is refused.
     Open(Order, Option<StartDialog>),
     /// With what was said about the Worktree before.
-    HandOff(Destination, ChosenSession, Vec<Said>),
+    HandOff(WorktreeAt, ChosenSession, Vec<Said>),
     /// Something is missing, so the dialog stays.
     NotYet(Dialog),
 }
@@ -302,7 +310,7 @@ impl Dialog {
             }
             Self::Session(mut dialog) => {
                 let choice = dialog.sessions.swap_remove(dialog.selected);
-                Answer::HandOff(dialog.destination, choice.session, dialog.said)
+                Answer::HandOff(dialog.worktree, choice.session, dialog.said)
             }
         }
     }
@@ -314,7 +322,7 @@ impl Dialog {
                 start: Some(start), ..
             }) => Left::Back(Box::new(Self::Start(start))),
             Self::Session(mut dialog) => {
-                let branch = dialog.destination.branch;
+                let branch = dialog.worktree.destination.branch;
                 let text = format!("{branch} got no Tab, and its Worktree stays");
                 dialog.said.push(Said::fine(text));
                 Left::Gone(dialog.said)

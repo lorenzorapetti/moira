@@ -17,14 +17,19 @@ use crate::start::{self, Writes};
 use crate::state::{State, Store};
 use crate::wt::{Hooks, Switch, Switched, Wt};
 
-pub struct Request<'a> {
+/// What to open.
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
     /// The key of an Issue, or else a branch.
-    pub target: &'a str,
-    /// The target is a branch, even one named like a key.
-    pub as_branch: bool,
-    /// The branch for a new Worktree of the Issue, if the user chose one. The target is a
-    /// key then.
-    pub branch: Option<&'a str>,
+    KeyOrBranch(&'a str),
+    /// A branch, even one named like a key.
+    Branch(&'a str),
+    /// An Issue without a Worktree, and the branch the user chose for its first one.
+    NewFor { key: &'a str, branch: &'a str },
+}
+
+pub struct Request<'a> {
+    pub target: Target<'a>,
     /// A name or a path. Without one, it is the Project moira runs in.
     pub project: Option<&'a str>,
     /// Where a new branch starts, if not at the default branch.
@@ -93,19 +98,20 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let (state, project, folder) = find_project(config, &store, request)?;
     let wt = Wt::find()?;
     let records = &state.projects[&project];
-    let mut key = match request.branch {
-        Some(_) => Some(links::parse_key(config, &project, request.target)?),
-        None => {
-            let format = config.key_format(&project).filter(|_| !request.as_branch);
-            format.and_then(|format| format.parse(request.target))
+    let mut key = match request.target {
+        Target::KeyOrBranch(text) => {
+            let format = config.key_format(&project);
+            format.and_then(|format| format.parse(text))
         }
+        Target::Branch(_) => None,
+        Target::NewFor { key, .. } => Some(links::parse_key(config, &project, key)?),
     };
     // A branch can be named like a key. Its own link says what it is for.
-    let named = match &key {
-        Some(_)
-            if request.branch.is_none() && project::find_branch(&project, request.target)?.here =>
+    let named = match request.target {
+        Target::KeyOrBranch(text)
+            if key.is_some() && project::find_branch(&project, text)?.here =>
         {
-            Some(request.target)
+            Some(text)
         }
         _ => None,
     };
@@ -122,8 +128,16 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
                 key,
                 named,
             };
-            if let Some(branch) = request.branch {
+            if let Target::NewFor { branch, .. } = request.target {
                 issue_branch::check_not_taken(&asked, branch)?;
+                // It is for something else, and a Start needs a new one.
+                if wt.list(&project)?.has_worktree(branch) {
+                    let message = format!(
+                        "{branch} already has a Worktree: choose another name, or link it to \
+                         {key} with `moira link` first"
+                    );
+                    return Err(Error::new(Kind::Usage, message));
+                }
                 branch.to_owned()
             } else {
                 let chosen = issue_branch::choose(config, &wt, &asked)?;
@@ -131,7 +145,11 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
                 chosen.branch
             }
         }
-        None => request.target.to_owned(),
+        None => match request.target {
+            Target::KeyOrBranch(branch)
+            | Target::Branch(branch)
+            | Target::NewFor { branch, .. } => branch.to_owned(),
+        },
     };
     let branch = branch.as_str();
     project::check_branch_name(branch)?;
@@ -318,10 +336,11 @@ fn find_project(
     store: &Store,
     request: &Request,
 ) -> Result<(State, String, PathBuf), Error> {
-    let (state, path, is_current) = if request.as_branch {
-        project::choose(config, store, request.project)?
-    } else {
-        project::choose_for(config, store, request.project, request.target)?
+    let (state, path, is_current) = match request.target {
+        Target::Branch(_) => project::choose(config, store, request.project)?,
+        Target::KeyOrBranch(key) | Target::NewFor { key, .. } => {
+            project::choose_for(config, store, request.project, key)?
+        }
     };
     if !project::exists(Path::new(&path)) {
         let message = format!("the Project at {path} is missing");
