@@ -1,5 +1,7 @@
 //! How the dashboard looks.
 
+mod pane;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -7,8 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, HighlightSpacing, Paragraph, Row, Table, TableState};
 
 use crate::clock::Time;
-use crate::config::StateKind;
-use crate::dashboard::app::{App, Group, Grouping, OpenTabs, Shown, Title};
+use crate::config::{self, StateKind};
+use crate::dashboard::app::{
+    App, Group, Grouping, IssueFilter, Item, OpenTabs, Shown, Title, View,
+};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::keys::Action;
 use crate::list::{self, PrLookup};
@@ -30,6 +34,8 @@ enum Column {
     Issue,
     Tabs,
     Fetched,
+    /// A bit of everything, for the list next to the pane.
+    Summary,
 }
 
 /// How many notes are shown at most.
@@ -54,10 +60,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, now: Time) {
     ])
     .areas(frame.area());
     draw_search(frame, search, app, now);
-    draw_worktrees(frame, table, app, now);
+    match app.layout {
+        config::Layout::Table => draw_table(frame, table, app, now),
+        config::Layout::Detail => {
+            let [list, pane] =
+                Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)])
+                    .areas(table);
+            draw_table(frame, list, app, now);
+            pane::draw(frame, pane, app, now);
+        }
+    }
     frame.render_widget(Paragraph::new(notes), below);
     let line = match app.message(now) {
-        Some(message) => Line::from(format!(" ▸ {message}")).cyan(),
+        Some(message) => Line::from(format!(" ▸ {}", one_line(message))).cyan(),
         None => keys_line(app),
     };
     frame.render_widget(Paragraph::new(line), keys);
@@ -70,12 +85,13 @@ fn notes(app: &App) -> Vec<Line<'static>> {
         notes.truncate(NOTES - 1);
         notes.push(format!("and {more} more"));
     }
-    let line = |note: String| {
-        // An error can have several lines.
-        let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
-        Line::from(vec![" ⚠ ".red(), note.dark_gray()])
-    };
+    let line = |note: String| Line::from(vec![" ⚠ ".red(), one_line(&note).dark_gray()]);
     notes.into_iter().map(line).collect()
+}
+
+/// An error can have several lines.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn block() -> Block<'static> {
@@ -85,15 +101,31 @@ fn block() -> Block<'static> {
 }
 
 fn draw_search(frame: &mut Frame, area: Rect, app: &App, now: Time) {
-    let groups = app.groups();
-    let count: usize = groups.iter().map(|group| group.worktrees.len()).sum();
-    let title = Line::from(vec![
-        " ".into(),
-        format!(" Worktrees {count} ").black().on_cyan().bold(),
-        " ".into(),
-    ]);
+    let mut title = vec![" ".into()];
+    for (view, name) in [(View::Worktrees, "Worktrees"), (View::Issues, "Issues")] {
+        let label = format!(" {name} {} ", app.count(view));
+        title.push(if view == app.view {
+            label.black().on_cyan().bold()
+        } else {
+            label.dark_gray()
+        });
+        title.push(" ".into());
+    }
+    if app.view == View::Issues {
+        let whose = if app.shows_every_issue {
+            "everybody's"
+        } else {
+            "mine"
+        };
+        let filter = match app.issue_filter {
+            IssueFilter::All => "",
+            IssueFilter::WithWorktree => ", with a Worktree",
+            IssueFilter::WithoutWorktree => ", without a Worktree",
+        };
+        title.push(format!("{whose}{filter} ").yellow());
+    }
     let mut block = block()
-        .title(title)
+        .title(Line::from(title))
         .title(freshness(app, now).right_aligned());
     if app.is_searching {
         block = block.border_style(Style::new().yellow());
@@ -146,7 +178,47 @@ fn freshness(app: &App, now: Time) -> Line<'static> {
     Line::from(vec![" ".into(), text, " ".into()])
 }
 
-fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
+/// The columns of a table this wide.
+fn columns(app: &App, table: u16) -> Vec<(Column, Constraint)> {
+    if matches!(app.layout, config::Layout::Detail) {
+        return vec![(Column::Summary, Constraint::Fill(1))];
+    }
+    let is_wide = table >= WIDE;
+    let pr = Constraint::Length(if is_wide { 18 } else { 14 });
+    let mut columns = match app.view {
+        View::Worktrees => vec![
+            (Column::Worktree, Constraint::Fill(3)),
+            // In a narrow one the counts of lines are cut off first.
+            (
+                Column::Git,
+                Constraint::Length(if is_wide { 28 } else { 16 }),
+            ),
+            (Column::Pr, pr),
+            (Column::Checks, Constraint::Length(7)),
+            (Column::Issue, Constraint::Fill(4)),
+        ],
+        View::Issues => vec![
+            (Column::Issue, Constraint::Fill(4)),
+            (Column::Worktree, Constraint::Fill(3)),
+            (Column::Pr, pr),
+            (Column::Checks, Constraint::Length(7)),
+        ],
+    };
+    columns.extend([
+        (Column::Tabs, Constraint::Length(4)),
+        (Column::Fetched, Constraint::Length(7)),
+    ]);
+    if app.grouping == Grouping::Category {
+        let names = app.snapshot.projects.iter().map(|row| &row.name);
+        let width = names.map(|name| Line::from(name.as_str()).width()).max();
+        let width = width.unwrap_or(0).clamp(7, if is_wide { 20 } else { 10 });
+        let width = u16::try_from(width).expect("it is at most 20");
+        columns.insert(1, (Column::Project, Constraint::Length(width)));
+    }
+    columns
+}
+
+fn draw_table(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let groups = app.groups();
     let block = block();
     let inner = block.inner(area);
@@ -154,40 +226,15 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
         frame.render_widget(Paragraph::new(nothing(app)).block(block), area);
         return;
     }
-    let by_category = app.grouping == Grouping::Category;
-    let is_wide = area.width >= WIDE;
-    let mut columns = vec![
-        (Column::Worktree, Constraint::Fill(3)),
-        // In a narrow one the counts of lines are cut off first.
-        (
-            Column::Git,
-            Constraint::Length(if is_wide { 28 } else { 16 }),
-        ),
-        (
-            Column::Pr,
-            Constraint::Length(if is_wide { 18 } else { 14 }),
-        ),
-        (Column::Checks, Constraint::Length(7)),
-        (Column::Issue, Constraint::Fill(4)),
-        (Column::Tabs, Constraint::Length(4)),
-        (Column::Fetched, Constraint::Length(7)),
-    ];
-    if by_category {
-        let names = app.snapshot.projects.iter().map(|row| &row.name);
-        let width = names.map(|name| Line::from(name.as_str()).width()).max();
-        let width = width.unwrap_or(0).clamp(7, if is_wide { 20 } else { 10 });
-        let width = u16::try_from(width).expect("it is at most 20");
-        columns.insert(1, (Column::Project, Constraint::Length(width)));
-    }
-
+    let columns = columns(app, area.width);
     let mut rows = Vec::new();
     let mut titles = Vec::new();
     let mut selected = None;
     for group in &groups {
-        titles.push((rows.len(), title(group, app.home.as_deref())));
+        titles.push((rows.len(), title(group, app)));
         rows.push(Row::new([""]).style(Style::new().bg(GROUP)));
-        for shown in &group.worktrees {
-            if app.is_selected(shown.worktree) {
+        for shown in &group.rows {
+            if app.is_selected(shown) {
                 selected = Some(rows.len());
             }
             let cells = columns
@@ -199,10 +246,10 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
     let count = rows.len();
     // The header takes the first line.
     let height = usize::from(inner.height.saturating_sub(1));
-    let offset = scroll(app.scrolled, selected, count, height, |line| {
+    let offset = scroll(app.scrolled(), selected, count, height, |line| {
         titles.iter().any(|(at, _)| *at == line)
     });
-    let header = Row::new(columns.iter().map(|(column, _)| column.name()));
+    let header = Row::new(columns.iter().map(|(column, _)| column.name(app.view)));
     let table = Table::new(rows, columns.iter().map(|(_, width)| *width))
         .header(header.style(Style::new().dark_gray().bold()))
         .column_spacing(2)
@@ -222,7 +269,7 @@ fn draw_worktrees(frame: &mut Frame, area: Rect, app: &mut App, now: Time) {
             frame.render_widget(Paragraph::new(title), area);
         }
     }
-    app.scrolled = state.offset();
+    app.set_scrolled(state.offset());
 }
 
 /// How many lines to leave out at the top, so that the selected one is shown, with the
@@ -249,31 +296,43 @@ fn nothing(app: &App) -> Line<'static> {
         "Nothing matches"
     } else if app.snapshot.projects.is_empty() {
         project::NONE_YET
-    } else {
+    } else if app.view == View::Worktrees {
         "No Worktrees yet. Make one with `moira open <key or branch>`."
+    } else if app
+        .snapshot
+        .projects
+        .iter()
+        .all(|row| row.tracker.is_none())
+    {
+        "No Project has a Tracker yet. Give one an account and a scope in config.toml."
+    } else if app.issue_filter != IssueFilter::All {
+        "No Issues with this filter"
+    } else {
+        "No open Issues"
     };
     Line::from(format!(" {text}")).dark_gray()
 }
 
-fn title(group: &Group, home: Option<&str>) -> Line<'static> {
-    let count = group.worktrees.len();
-    let worktrees = match count {
-        1 => "1 worktree".to_owned(),
-        _ => format!("{count} worktrees"),
+fn title(group: &Group, app: &App) -> Line<'static> {
+    let count = group.rows.len();
+    let what = match app.view {
+        View::Worktrees => "worktree",
+        View::Issues => "issue",
     };
+    let count = format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     let (name, details) = match &group.title {
         Title::Project(project) => {
-            let shown = group.worktrees.iter();
+            let shown = group.rows.iter();
             let found: Vec<usize> = shown.flat_map(|shown| shown.matches[0].clone()).collect();
             let mut name = vec!["▾ ".cyan().bold()];
             name.extend(highlight(&project.name, &found, Style::new().cyan().bold()));
-            let mut details = vec![shorten(&project.path, home)];
+            let mut details = vec![shorten(&project.path, app)];
             if project.missing {
                 name.extend([format!("  {} · ", details[0]).dark_gray(), "missing".red()]);
                 return Line::from(name);
             }
-            details.push(worktrees);
-            if !project.unmanaged.is_empty() {
+            details.push(count);
+            if app.view == View::Worktrees && !project.unmanaged.is_empty() {
                 details.push(format!("{} unmanaged", project.unmanaged.len()));
             }
             (name, details.join(" · "))
@@ -281,24 +340,27 @@ fn title(group: &Group, home: Option<&str>) -> Line<'static> {
         Title::Category(category) => {
             let name = format!("● {}", category.name.as_str());
             let name = name.fg(kind_color(category.kind)).bold();
-            (vec![name], worktrees)
+            (vec![name], count)
         }
-        Title::UnknownCategory => (vec!["○ State unknown".dark_gray().bold()], worktrees),
-        Title::NoIssue => (vec!["○ No issue".dark_gray().bold()], worktrees),
+        Title::UnknownCategory => (vec!["○ State unknown".dark_gray().bold()], count),
+        Title::NoIssue => (vec!["○ No issue".dark_gray().bold()], count),
     };
     let mut line = name;
     line.push(format!("  {details}").dark_gray());
     Line::from(line)
 }
 
-fn shorten(path: &str, home: Option<&str>) -> String {
+fn shorten(path: &str, app: &App) -> String {
+    let home = app.home.as_deref();
     let below = home.and_then(|home| path.strip_prefix(home)?.strip_prefix('/'));
     below.map_or_else(|| path.to_owned(), |below| format!("~/{below}"))
 }
 
 impl Column {
-    fn name(self) -> &'static str {
+    fn name(self, view: View) -> &'static str {
         match self {
+            Self::Summary if view == View::Issues => "issue",
+            Self::Summary => "worktree",
             Self::Worktree => "worktree",
             Self::Project => "project",
             Self::Git => "git",
@@ -312,34 +374,121 @@ impl Column {
 
     fn cell(self, app: &App, shown: &Shown, now: Time) -> Line<'static> {
         let Shown {
-            project,
-            worktree,
-            matches: [in_name, in_branch, in_key, in_title],
+            project, matches, ..
         } = shown;
-        let pr = worktree.pr.as_ref();
+        let [in_name, in_branch, ..] = matches;
+        let worktree = shown.worktree();
         match self {
-            Self::Worktree => highlight(&worktree.branch, in_branch, Style::new()).into(),
+            Self::Worktree => worktree_line(app, shown),
             Self::Project => highlight(&project.name, in_name, Style::new().dark_gray()).into(),
-            Self::Git => git_line(&worktree.git, project.old),
-            Self::Pr => {
+            Self::Git => worktree.map_or_else(Line::default, |worktree| {
+                git_line(&worktree.git, project.old)
+            }),
+            Self::Pr => worktree.map_or_else(Line::default, |worktree| {
                 let has_missed = project.has_missed_pr(worktree);
                 let mark = has_missed.then(|| failure_mark(worktree.pr_fetched, now));
-                pr_line(pr, &worktree.pr_lookup, mark)
-            }
-            Self::Checks => checks_line(pr),
-            Self::Issue => {
-                let Some(issue) = &worktree.issue else {
-                    return "–".dark_gray().into();
-                };
-                let has_missed = project.has_missed_issue(issue);
-                let mark = has_missed.then(|| failure_mark(issue.fetched, now));
-                let by_category = app.grouping == Grouping::Category;
-                issue_line(issue, by_category, mark, in_key, in_title)
-            }
-            Self::Tabs => tabs_line(&worktree.tabs, &app.tabs),
+                pr_line(worktree.pr.as_ref(), &worktree.pr_lookup, mark)
+            }),
+            Self::Checks => checks_line(worktree.and_then(|worktree| worktree.pr.as_ref())),
+            Self::Issue => issue_line(app, shown, now),
+            Self::Tabs => worktree.map_or_else(Line::default, |worktree| {
+                tabs_line(&worktree.tabs, &app.tabs)
+            }),
             Self::Fetched => fetched_line(app, shown, now),
+            Self::Summary => {
+                let mut line = match &shown.item {
+                    Item::Worktree(worktree) => {
+                        Line::from(highlight(&worktree.branch, in_branch, Style::new()))
+                    }
+                    Item::Issue { .. } => issue_line(app, shown, now),
+                };
+                if app.grouping == Grouping::Category {
+                    line.spans.insert(0, " ".into());
+                    let name = highlight(&project.name, in_name, Style::new().dark_gray());
+                    line.spans.splice(0..0, name);
+                }
+                let marks = marks(app, shown, now);
+                // Before the title of an Issue, which can be cut off.
+                let at = match &shown.item {
+                    Item::Worktree(_) => line.spans.len(),
+                    Item::Issue { .. } => 0,
+                };
+                line.spans.splice(at..at, marks);
+                line
+            }
         }
     }
+}
+
+/// The branch of a row, or how to get a Worktree for an Issue without one.
+fn worktree_line(app: &App, shown: &Shown) -> Line<'static> {
+    let [_, in_branch, ..] = &shown.matches;
+    let branch = |worktree: &list::Worktree| highlight(&worktree.branch, in_branch, Style::new());
+    match &shown.item {
+        Item::Worktree(worktree) => branch(worktree).into(),
+        Item::Issue { worktrees, .. } => {
+            let [first, more @ ..] = &worktrees[..] else {
+                return start_hint(app).into();
+            };
+            let mut spans = branch(first);
+            if !more.is_empty() {
+                spans.push(format!(" +{}", more.len()).yellow());
+            }
+            spans.into()
+        }
+    }
+}
+
+fn start_hint(app: &App) -> Span<'static> {
+    let Some(key) = app.key_of(Action::Open) else {
+        return "–".dark_gray();
+    };
+    format!("{} to start", key_label(key.as_str())).dark_gray()
+}
+
+fn key_label(key: &str) -> &str {
+    match key {
+        "enter" => "⏎",
+        _ => key,
+    }
+}
+
+/// What needs attention about a row of the list next to the pane, each with a space on
+/// the side of the text.
+fn marks(app: &App, shown: &Shown, now: Time) -> Vec<Span<'static>> {
+    let mut marks: Vec<Span> = Vec::new();
+    if app.is_fetching(shown.project) {
+        marks.push(spinner(now).to_string().cyan());
+    }
+    if let Some(worktree) = shown.worktree() {
+        let changes = worktree.git.changes.as_ref();
+        if worktree.git.has_conflicts {
+            marks.push("✗".red().bold());
+        } else if changes.is_some_and(|changes| changes.is_any) {
+            marks.push("●".magenta());
+        }
+        if matches!(shown.item, Item::Issue { .. }) {
+            marks.push("⎇".cyan());
+        }
+        let checks = checks_line(worktree.pr.as_ref()).spans.into_iter().next();
+        // Only its sign, without the counts.
+        let sign = checks.and_then(|checks| {
+            let sign = checks.content.chars().next().filter(|sign| *sign != '–')?;
+            Some(Span::styled(sign.to_string(), checks.style))
+        });
+        marks.extend(sign);
+    }
+    let is_before = matches!(shown.item, Item::Issue { .. });
+    marks
+        .into_iter()
+        .flat_map(|mark| {
+            if is_before {
+                [mark, " ".into()]
+            } else {
+                [" ".into(), mark]
+            }
+        })
+        .collect()
 }
 
 /// Marks what the last refresh couldn't fetch, with how old it is if it ever was.
@@ -427,8 +576,14 @@ fn pr_line(
             PrLookup::NoForge => Line::default(),
         };
     };
-    // What the user has to act on first.
-    let state = match (pr.state, pr.mergeability, pr.reviews) {
+    let mut parts = vec![format!("#{}", pr.number).into(), pr_state(pr)];
+    parts.extend(failure_mark);
+    spaced(parts)
+}
+
+/// What the user has to act on first.
+fn pr_state(pr: &PullRequest) -> Span<'static> {
+    match (pr.state, pr.mergeability, pr.reviews) {
         (PrState::Merged, ..) => "merged".magenta(),
         (PrState::Closed, ..) => "closed".dark_gray(),
         (PrState::Open, Mergeability::Conflict, _) => "conflict".red().bold(),
@@ -436,10 +591,7 @@ fn pr_line(
         (PrState::Open, _, Some(Reviews::ChangesRequested)) => "changes".red(),
         (PrState::Open, _, Some(Reviews::Approved)) => "approved".green(),
         (PrState::Open, _, Some(Reviews::ReviewRequired) | None) => "open".blue(),
-    };
-    let mut parts = vec![format!("#{}", pr.number).into(), state];
-    parts.extend(failure_mark);
-    spaced(parts)
+    }
 }
 
 /// The checks don't matter any more once the PR is over.
@@ -461,38 +613,48 @@ fn checks_line(pr: Option<&PullRequest>) -> Line<'static> {
     .into()
 }
 
-fn issue_line(
-    issue: &list::Issue,
-    by_category: bool,
-    failure_mark: Option<Span<'static>>,
-    in_key: &[usize],
-    in_title: &[usize],
-) -> Line<'static> {
+fn issue_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
+    let [_, _, in_key, in_title] = &shown.matches;
     let mut spans = Vec::new();
-    let mut style = Style::new().bold();
-    if issue.guess {
-        spans.push("~".dark_gray());
-        style = Style::new().italic();
-    }
-    spans.extend(highlight(&issue.key, in_key, style));
-    let mut add = |span: Span<'static>| spans.extend([" ".into(), span]);
-    if let Some(mark) = failure_mark {
-        add(mark);
-    }
-    if issue.shared {
-        add("shared".yellow());
-    }
-    if let Some(details) = &issue.details {
-        // The title of the group says it already, unless the Tracker has its own name.
-        let is_same = details.is_state_named_like_category();
-        if !(by_category && is_same) {
-            add(details.state.clone().fg(kind_color(details.kind)));
+    let details = match &shown.item {
+        Item::Issue { issue, .. } => {
+            spans.extend(highlight(&issue.key, in_key, Style::new().bold()));
+            &issue.details
         }
-        spans.push(" ".into());
-        spans.extend(highlight(&details.title, in_title, Style::new()));
-    } else if issue.error.is_some() {
-        add("not found".yellow());
+        Item::Worktree(worktree) => {
+            let Some(issue) = &worktree.issue else {
+                return "–".dark_gray().into();
+            };
+            let mut style = Style::new().bold();
+            if issue.guess {
+                spans.push("~".dark_gray());
+                style = Style::new().italic();
+            }
+            spans.extend(highlight(&issue.key, in_key, style));
+            let mut add = |span: Span<'static>| spans.extend([" ".into(), span]);
+            if shown.project.has_missed_issue(issue) {
+                add(failure_mark(issue.fetched, now));
+            }
+            if issue.shared {
+                add("shared".yellow());
+            }
+            let Some(details) = &issue.details else {
+                if issue.error.is_some() {
+                    add("not found".yellow());
+                }
+                return Line::from(spans);
+            };
+            details
+        }
+    };
+    // The title of the group says it already, unless the Tracker has its own name.
+    let is_said = app.grouping == Grouping::Category && details.is_state_named_like_category();
+    if !is_said {
+        let state = details.state.clone().fg(kind_color(details.kind));
+        spans.extend([" ".into(), state]);
     }
+    spans.push(" ".into());
+    spans.extend(highlight(&details.title, in_title, Style::new()));
     Line::from(spans)
 }
 
@@ -531,12 +693,14 @@ fn tabs_line(recorded: &[String], open: &OpenTabs) -> Line<'static> {
 
 /// How old the oldest is that was fetched for the row.
 fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
-    let Shown {
-        project, worktree, ..
-    } = shown;
+    let project = shown.project;
     if app.is_fetching(project) {
         return spinner(now).to_string().cyan().into();
     }
+    let worktree = match &shown.item {
+        Item::Worktree(worktree) => worktree,
+        Item::Issue { issue, .. } => return age_line(issue.fetched, now),
+    };
     // A Tracker has nothing to do with a row without an Issue.
     let tracker = project.tracker.as_ref().zip(worktree.issue.as_ref());
     let tracker =
@@ -557,7 +721,11 @@ fn fetched_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let Some(oldest) = oldest.or_else(|| missed.into_iter().min()) else {
         return Line::default();
     };
-    let Some(at) = oldest else {
+    age_line(oldest, now)
+}
+
+fn age_line(fetched: Option<Time>, now: Time) -> Line<'static> {
+    let Some(at) = fetched else {
         return "never".dark_gray().into();
     };
     let age = now.saturating_sub(at);
@@ -600,14 +768,29 @@ fn keys_line(app: &App) -> Line<'static> {
     let hints = if app.is_searching {
         fixed(&[("↑↓", "move"), ("⏎", "keep"), ("ctrl-u", "clear")])
     } else {
-        let actions = [
+        let mut actions = vec![
             (Action::Search, "search"),
             (Action::SwitchGrouping, "group"),
             (Action::SwitchLayout, "layout"),
             (Action::SwitchView, "view"),
+        ];
+        if app.view == View::Issues {
+            let whose = if app.shows_every_issue {
+                "mine"
+            } else {
+                "everybody's"
+            };
+            actions.extend([
+                (Action::ToggleEveryIssue, whose),
+                (Action::FilterIssues, "filter"),
+            ]);
+        }
+        actions.extend([
+            (Action::OpenPr, "PR"),
+            (Action::OpenIssue, "issue"),
             (Action::Refresh, "refresh"),
             (Action::Quit, "quit"),
-        ];
+        ]);
         let key = |(action, label)| Some((app.key_of(action)?.as_str().to_owned(), label));
         actions.into_iter().filter_map(key).collect()
     };

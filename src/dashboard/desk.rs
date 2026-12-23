@@ -158,48 +158,67 @@ impl Desk {
         refresh: &Refresh,
         on_progress: &(dyn Fn(Progress) + Sync),
     ) -> Option<String> {
-        if *refresh == Refresh::Typed {
+        if matches!(refresh, Refresh::Typed { .. }) {
             let mut config = lock(&self.config);
             *config = Arc::new(config.with_unread_tokens());
         }
         let config = &*self.config();
         let (state, _) = self.read_state(config);
         let mut projects: Vec<&str> = state.projects.keys().map(String::as_str).collect();
-        let mut sources = Sources::All;
         let old = |max_age| Trigger::Automatic {
             due: self.due(max_age),
             daemon: None,
         };
-        let trigger = match refresh {
-            Refresh::Typed => Trigger::Typed { at: clock::now() },
-            Refresh::Old { max_age } => old(*max_age),
-            Refresh::Pending {
-                projects: pending,
-                max_age,
-            } => {
-                projects.retain(|path| pending.iter().any(|pending| pending == path));
-                sources = Sources::Forges;
-                old(*max_age)
+        let mut only = |chosen: &[String]| {
+            projects.retain(|path| chosen.iter().any(|chosen| chosen == path));
+        };
+        let (trigger, sources) = match refresh {
+            Refresh::Typed { every_issue } => {
+                let sources = if *every_issue {
+                    // One after the other, because both ask the Trackers.
+                    &[Sources::All, Sources::EveryIssue][..]
+                } else {
+                    &[Sources::All]
+                };
+                (Trigger::Typed { at: clock::now() }, sources)
+            }
+            Refresh::Old { max_age } => (old(*max_age), &[Sources::All][..]),
+            Refresh::Pending { projects, max_age } => {
+                only(projects);
+                (old(*max_age), &[Sources::Forges][..])
+            }
+            Refresh::EveryIssue { projects, max_age } => {
+                only(projects);
+                (old(*max_age), &[Sources::EveryIssue][..])
             }
         };
-        let refreshed = refresh::run(&Job {
-            config,
-            projects: &projects,
-            sources,
-            trigger,
-            read_state: &|| Ok(self.read_state(config).0),
-            on_progress,
-        });
-        let failures: Vec<String> = match refreshed {
-            Err(error) => vec![error.message],
-            Ok(refreshed) => refreshed
-                .into_iter()
-                .filter_map(|refreshed| {
-                    let error = refreshed.error?;
-                    Some(format!("{}: {}", refreshed.source, error.message))
-                })
-                .collect(),
-        };
+        let mut failures: Vec<String> = Vec::new();
+        for sources in sources {
+            let refreshed = refresh::run(&Job {
+                config,
+                projects: &projects,
+                sources: *sources,
+                trigger,
+                read_state: &|| Ok(self.read_state(config).0),
+                on_progress,
+            });
+            let failed: Vec<String> = match refreshed {
+                Err(error) => vec![error.message],
+                Ok(refreshed) => refreshed
+                    .into_iter()
+                    .filter_map(|refreshed| {
+                        let error = refreshed.error?;
+                        Some(format!("{}: {}", refreshed.source, error.message))
+                    })
+                    .collect(),
+            };
+            for failure in failed {
+                // What fails for my Issues mostly fails for everybody's too.
+                if !failures.contains(&failure) {
+                    failures.push(failure);
+                }
+            }
+        }
         (!failures.is_empty()).then(|| failures.join("; "))
     }
 }

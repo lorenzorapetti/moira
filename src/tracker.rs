@@ -63,8 +63,7 @@ pub trait Tracker: Send + Sync {
     /// The Issues assigned to me in its scope, done and cancelled ones included.
     fn list_mine(&self) -> Result<Vec<Issue>, Error>;
 
-    /// Every Issue in its scope.
-    #[expect(dead_code, reason = "for the dashboard's toggle")]
+    /// Every Issue in its scope, done and cancelled ones included.
     fn list_all(&self) -> Result<Vec<Issue>, Error>;
 
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.

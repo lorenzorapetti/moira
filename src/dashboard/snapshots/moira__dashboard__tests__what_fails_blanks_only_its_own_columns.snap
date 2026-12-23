@@ -2,7 +2,7 @@
 source: src/dashboard/tests.rs
 expression: draw(&mut app)
 ---
-"╭  Worktrees 5  ─────────────────────────────────────────────────────────────────────────────────────────────── 1 source failing ╮"
+"╭  Worktrees 5   Issues 4  ──────────────────────────────────────────────────────────────────────────────────── 1 source failing ╮"
 "│ / search projects, branches, issue keys and titles                                                                             │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮"
@@ -17,4 +17,4 @@ expression: draw(&mut app)
 " ⚠ Tabs unknown: Rex isn't running                                                                                                "
 " ⚠ api: wt list took too long                                                                                                     "
 " ⚠ lab (Orbit): Linear rejected the token                                                                                         "
-" /  search   g  group   v  layout   tab  view   r  refresh   q  quit                                                              "
+" /  search   g  group   v  layout   tab  view   o  PR   O  issue   r  refresh   q  quit                                           "

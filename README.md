@@ -168,29 +168,55 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. For now it only shows them: to open a Worktree, use the [picker](#the-picker) or `moira open`.
+`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. A second view shows your Issues, also those without a Worktree. For now it only shows them: to open a Worktree or start an Issue, use the [picker](#the-picker) or `moira open`.
 
 To use it for the first time:
 
 1. Add your Projects, as in the first two steps for [the picker](#the-picker).
-2. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
+2. For the Issues view, set the `account` and `scope` of those Projects, as under [Issues](#issues).
+3. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
+4. Press `tab` for your Issues, and `v` for more about the selected row.
 
 | Key | What it does |
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
+| `tab` | Switch between the Worktrees and the Issues |
+| `v` | Switch between the table and the detail layout |
 | `g` | Group by Project or by the State category of the Issue |
+| `a` | In the Issues view: show yours or everybody's |
+| `f` | In the Issues view: show all, only those with a Worktree, or only those without one |
+| `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `r` | Fetch everything now, with tokens read again |
 | `q` | Quit |
 
-`tab` and `v` are for the Issues view and the detail layout, which aren't built yet. The `[keys.dashboard]` and `[keys.common]` tables of the config change the keys, such as `refresh = "ctrl-r"`.
+The Issues view leaves out Issues that are done or cancelled.
+
+The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins:
+
+```toml
+[dashboard]
+layout = "detail"
+
+[keys.dashboard]
+refresh = "ctrl-r"
+open_pr = "p"
+```
+
+The other names are `open_issue`, `search`, `switch_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue` and `filter_issues`, and in both tables `up`, `down` and `quit`.
+
+A `⚠` line in the pane says that the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
+
+- The PR was merged or closed, but the Issue is still open or started.
+- The Issue is done or cancelled, but the PR is still open.
+- The Issue is done, but it has commits outside the default branch and no PR.
 
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
 - **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees.
 - **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
 - **Fetched** is how long ago the Tracker and the Forge last answered: yellow from 2 min, red with `⚠` from 10 min. If one of them fails, only what it couldn't fetch has a `⚠` in its columns, with the age of what they still show, and a line at the bottom says why.
 
-While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`.
+While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. `"off"` leaves only `r`. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min.
 
 ## Issue Links
 

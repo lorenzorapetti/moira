@@ -8,12 +8,13 @@ use serde::Serialize;
 
 use crate::cache::forge::{FetchedPrs, ForgeFile, ForgeSource};
 use crate::cache::standing::{Due, Standing};
-use crate::cache::{LastRefresh, SourceId, TrackerFile, TrackerSource};
+use crate::cache::{Fetched, LastRefresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock::{self, Time};
 use crate::config::{Config, StateKind, Text, TrackerOf};
 use crate::error::Error;
 use crate::forge::{self, ForgeKind, ForgeOf, PullRequest};
 use crate::links::{self, Link};
+use crate::mismatch::{self, KnownPr, Mismatch};
 use crate::parallel;
 use crate::project;
 use crate::reconcile::{self, Stale};
@@ -97,6 +98,20 @@ pub struct Worktree {
     pub tabs: Vec<String>,
 }
 
+impl Worktree {
+    /// What disagrees about whether its work is over. Only a stored link counts.
+    pub fn mismatch(&self) -> Option<Mismatch> {
+        let issue = self.issue.as_ref().filter(|issue| !issue.guess)?;
+        let pr = match (&self.pr, &self.pr_lookup) {
+            (Some(pr), _) => KnownPr::Is(pr.state),
+            (None, PrLookup::Done | PrLookup::NoForge) => KnownPr::Missing,
+            (None, PrLookup::Never | PrLookup::Failed { .. }) => KnownPr::Unknown,
+        };
+        let kind = issue.details.as_ref()?.kind;
+        mismatch::find(kind, pr, self.git.has_unmerged_commits)
+    }
+}
+
 /// What came of looking for the PR of a Worktree.
 #[derive(Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -134,6 +149,9 @@ pub struct MyIssue {
     pub key: String,
     #[serde(flatten)]
     pub details: Details,
+    /// When that was fetched.
+    #[serde(skip)]
+    pub fetched: Option<Time>,
 }
 
 /// What the Tracker says about an Issue, with its place among the State categories.
@@ -183,9 +201,16 @@ pub struct Row {
     pub unmanaged: Vec<Unmanaged>,
     /// My Issues that aren't done or cancelled, with a Worktree or not.
     pub issues: Vec<MyIssue>,
+    /// Everybody's Issues that aren't done or cancelled, as they were when the dashboard
+    /// last showed them.
+    #[serde(skip)]
+    pub every_issue: Vec<MyIssue>,
     /// How the last refresh of its Issues went. None without a Tracker.
     #[serde(skip)]
     pub tracker: Option<LastRefresh>,
+    /// The same for everybody's.
+    #[serde(skip)]
+    pub every: Option<LastRefresh>,
     /// The same for its PRs. None without a Forge.
     #[serde(skip)]
     pub forge: Option<LastRefresh>,
@@ -497,16 +522,21 @@ fn row(
         issues: source.filter(|_| fetched.is_some()),
         prs: forges.prs(path),
     };
-    let mine = fetched.map_or(&[][..], |fetched| &fetched.mine);
-    let issues = mine
-        .iter()
-        .filter_map(|key| cached.issue(key)?.as_ref().ok())
-        .filter(|issue| !config.is_done_or_cancelled(path, issue))
-        .map(|issue| MyIssue {
-            key: issue.key.clone(),
-            details: Details::of(config, path, issue),
-        })
-        .collect();
+    let issues = |keys: &[String]| -> Vec<MyIssue> {
+        keys.iter()
+            .filter_map(|key| cached.issue(key)?.as_ref().ok())
+            .filter(|issue| !config.is_done_or_cancelled(path, issue))
+            .map(|issue| MyIssue {
+                key: issue.key.clone(),
+                details: Details::of(config, path, issue),
+                fetched: cached.issue_fetched(&issue.key),
+            })
+            .collect()
+    };
+    let last = |last: fn(&Fetched) -> &LastRefresh| {
+        let has_tracker = tracker.is_some() && !missing;
+        has_tracker.then(|| fetched.map_or_else(LastRefresh::default, |all| last(all).clone()))
+    };
     let row = Row {
         name: project::name(config, path).to_owned(),
         path: path.to_owned(),
@@ -517,10 +547,10 @@ fn row(
         branch: listing.branch,
         worktrees: with_details(config, &cached, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
-        issues,
-        tracker: tracker
-            .filter(|_| !missing)
-            .map(|_| fetched.map_or_else(LastRefresh::default, |fetched| fetched.last.clone())),
+        issues: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.mine)),
+        every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every.keys)),
+        tracker: last(|fetched| &fetched.last),
+        every: last(|fetched| &fetched.every.last),
         forge: cached.prs.last(),
     };
     (row, stale)

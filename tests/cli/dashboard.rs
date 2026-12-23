@@ -15,7 +15,7 @@ use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
 use crate::http::Orbit;
-use crate::sandbox::{Sandbox, sandbox, wait_until};
+use crate::sandbox::{Sandbox, listed, refresh, sandbox, wait_until};
 
 const LINES: NonZero<u16> = NonZero::new(20).unwrap();
 const COLUMNS: NonZero<u16> = NonZero::new(150).unwrap();
@@ -164,6 +164,104 @@ fn it_refreshes_what_is_old_by_itself() {
     sandbox.refresh_every("60s");
     let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "table"]);
     terminal.wait_for("Write the guide");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
+fn it_fetches_everybodys_issues_only_once_the_user_shows_them() {
+    let orbit = Orbit::start();
+    orbit.has_every_issue();
+    let sandbox = sandbox(&orbit);
+    // Automatic refreshes are off, but this one the user asks for.
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.type_text("\tr");
+    terminal.wait_for("Write the guide");
+    assert!(!orbit.server.take_paths().contains(&Orbit::every()));
+    terminal.type_text("a");
+    terminal.wait_for("Rename the crate");
+    let screen = terminal.screen();
+    assert!(!screen.contains("Research the API"), "{screen}");
+    assert_eq!(screen.matches("MOIRA-9").count(), 1, "{screen}");
+    // The next refresh of my Issues doesn't lose the others, and asks for them too.
+    orbit.server.take_requests();
+    terminal.type_text("r");
+    wait_until("everybody's Issues are fetched again", || {
+        orbit.server.take_paths().contains(&Orbit::every())
+    });
+    terminal.type_text("a");
+    terminal.wait_for("Issues 2");
+    terminal.type_text("a");
+    terminal.wait_for("Issues 3");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+
+    // They are only for the dashboard.
+    let issues = listed(&sandbox)["issues"].clone();
+    let keys: Vec<&str> = issues
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["MOIRA-9", "MOIRA-6"]);
+}
+
+#[test]
+fn it_opens_an_issue_in_the_browser() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "moira-9-guide");
+    refresh(&sandbox);
+    let url = listed(&sandbox)["worktrees"][0]["issue"]["url"].clone();
+    let call = format!("xdg-open {}", url.as_str().unwrap());
+    sandbox.reply(&call, "exit 0");
+    let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "detail"]);
+    terminal.wait_for("Tab & sync");
+    terminal.wait_for("Write the guide");
+    terminal.type_text("O");
+    terminal.wait_for("▸ Opening https://");
+    wait_until("the browser opened", || sandbox.calls().contains(&call));
+
+    sandbox.reply(&call, "exit 3");
+    terminal.type_text("O");
+    terminal.wait_for("xdg-open failed");
+    // There is no Forge here.
+    terminal.type_text("o");
+    terminal.wait_for("▸ No PR for this branch");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
+fn it_warns_of_a_done_issue_until_its_commits_are_merged() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "research");
+    let folder = "home/moira.research";
+    sandbox.moira_in(folder, &["link", "MOIRA-3"]);
+    refresh(&sandbox);
+    let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "detail"]);
+    terminal.wait_for("Research the API");
+    assert!(!terminal.screen().contains("The Issue is done"));
+
+    fs::write(sandbox.dir(folder).join("notes"), "one\n").unwrap();
+    sandbox.run_in(folder, "git", &["add", "notes"]);
+    sandbox.commit(folder, "Take notes");
+    terminal.wait_for("⚠ The Issue is done, but there are commits outside the default branch");
+
+    // Then the commit itself still isn't there, but its change is.
+    sandbox.run_in(
+        "home/moira",
+        "git",
+        &["merge", "--squash", "--quiet", "research"],
+    );
+    sandbox.commit("home/moira", "Notes");
+    wait_until("the warning is gone", || {
+        !terminal.screen().contains("The Issue is done")
+    });
+    assert!(terminal.screen().contains("ahead    ↑1 commit"));
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
 }

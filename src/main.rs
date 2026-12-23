@@ -1,3 +1,4 @@
+mod browser;
 mod cache;
 mod cli;
 mod clock;
@@ -16,6 +17,7 @@ mod keys;
 mod links;
 mod list;
 mod lock;
+mod mismatch;
 mod open;
 mod parallel;
 mod process;

@@ -221,6 +221,23 @@ impl Orbit {
         format!("{WORKSPACE}/tasks?project_id={PROJECT_ID}&assignee_id={USER_ID}&limit=100")
     }
 
+    /// Everybody's Issues.
+    pub fn every() -> String {
+        format!("{WORKSPACE}/tasks?project_id={PROJECT_ID}&limit=100")
+    }
+
+    /// Everybody's Issues are MOIRA-9, which is mine, MOIRA-20 of a colleague and
+    /// MOIRA-3, which is done.
+    pub fn has_every_issue(&self) {
+        let mine = Self::issue_9("Todo", &[USER_ID]);
+        let mut other = Self::issue_9("Todo", &[COLLEAGUE_ID]);
+        other["identifier"] = json!("MOIRA-20");
+        other["title"] = json!("Rename the crate");
+        let done: Value = serde_json::from_str(&fixture("task_3")).unwrap();
+        let reply = json!({"items": [mine, other, done], "next_cursor": null});
+        self.server.reply(&Self::every(), 200, &reply.to_string());
+    }
+
     pub fn issue(key: &str) -> String {
         format!("{WORKSPACE}/tasks/{key}")
     }

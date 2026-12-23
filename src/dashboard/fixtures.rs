@@ -5,7 +5,7 @@ use crate::clock::Time;
 use crate::config::{StateKind, TrackerKind};
 use crate::error::Error;
 use crate::forge::{Checks, Counts, Mergeability, PrState, PullRequest};
-use crate::list::{Details, Issue, PrLookup, Row, SourceRow, Worktree};
+use crate::list::{Details, Issue, MyIssue, PrLookup, Row, SourceRow, Worktree};
 use crate::wt::{Changes, Divergence, GitState};
 
 /// The Orbit account `lab`, which is due for a refresh or not.
@@ -117,7 +117,9 @@ pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
         worktrees,
         unmanaged: Vec::new(),
         issues: Vec::new(),
+        every_issue: Vec::new(),
         tracker: None,
+        every: None,
         forge: None,
     }
 }
@@ -147,29 +149,43 @@ pub fn git(ahead: u64, behind: u64, lines: Option<(u64, u64)>) -> GitState {
         }),
         divergence: Some(Divergence { ahead, behind }),
         has_conflicts: false,
+        has_unmerged_commits: false,
     }
 }
 
-/// An Issue in the State category of its kind.
+/// The stored link to an Issue in the State category of its kind.
 pub fn issue(key: &str, title: &str, state: &str, kind: StateKind) -> Issue {
+    Issue {
+        key: key.to_owned(),
+        guess: false,
+        shared: false,
+        details: Some(details(key, title, state, kind)),
+        fetched: None,
+        error: None,
+    }
+}
+
+/// One of the listed Issues, fetched at this time.
+pub fn listed(key: &str, title: &str, state: &str, kind: StateKind, at: Time) -> MyIssue {
+    MyIssue {
+        key: key.to_owned(),
+        details: details(key, title, state, kind),
+        fetched: Some(at),
+    }
+}
+
+fn details(key: &str, title: &str, state: &str, kind: StateKind) -> Details {
     let category = match kind {
         StateKind::Open => "Open",
         StateKind::Started => "Started",
         StateKind::Done => "Done",
         StateKind::Cancelled => "Cancelled",
     };
-    Issue {
-        key: key.to_owned(),
-        guess: false,
-        shared: false,
-        details: Some(Details {
-            title: title.to_owned(),
-            url: String::new(),
-            state: state.to_owned(),
-            category: category.to_owned(),
-            kind,
-        }),
-        fetched: None,
-        error: None,
+    Details {
+        title: title.to_owned(),
+        url: format!("https://linear.app/acme/issue/{key}"),
+        state: state.to_owned(),
+        category: category.to_owned(),
+        kind,
     }
 }

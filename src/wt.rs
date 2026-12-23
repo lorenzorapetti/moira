@@ -66,6 +66,10 @@ pub struct GitState {
     pub divergence: Option<Divergence>,
     /// It has conflicts now, or merging it into the default branch would.
     pub has_conflicts: bool,
+    /// It has commits whose changes aren't in the default branch, not even squashed.
+    /// False if wt couldn't tell, and in a listing cached by an older moira.
+    #[serde(default)]
+    pub has_unmerged_commits: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -131,6 +135,14 @@ struct ItemDefaultBranch {
     ahead: Option<u64>,
     behind: Option<u64>,
     merge_conflicts: Option<bool>,
+    /// How its changes got into the default branch. Missing if they aren't there, and
+    /// null like the others.
+    #[serde(default = "not_integrated")]
+    integration: Value,
+}
+
+fn not_integrated() -> Value {
+    Value::Bool(false)
 }
 
 impl ItemChanges {
@@ -163,6 +175,10 @@ impl GitState {
             default_branch.and_then(|compared| compared.merge_conflicts),
         ]
         .contains(&Some(true));
+        let has_unmerged_commits = default_branch.is_some_and(|compared| {
+            compared.ahead.is_some_and(|ahead| ahead > 0)
+                && compared.integration == not_integrated()
+        });
         Self {
             changes: changes.and_then(ItemChanges::sum_up),
             divergence: default_branch.and_then(|compared| {
@@ -172,6 +188,7 @@ impl GitState {
                 })
             }),
             has_conflicts,
+            has_unmerged_commits,
         }
     }
 }

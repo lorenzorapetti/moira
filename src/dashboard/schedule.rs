@@ -13,6 +13,9 @@ const READ: Time = 5 * SECOND;
 const PENDING_MAX_AGE: Time = 15 * SECOND;
 /// How long to ask that often about the same commit.
 const PENDING_FOR: Time = 30 * 60 * SECOND;
+/// How old everybody's Issues may get while they are shown, if the user asks for them
+/// without automatic refreshes.
+const EVERY_ISSUE_MAX_AGE: Time = 5 * 60 * SECOND;
 /// How long to leave the sources alone after an automatic refresh. Normally the cache
 /// knows when they are due, but it can be impossible to write.
 const REST: Time = 10 * SECOND;
@@ -26,12 +29,18 @@ pub enum Reading {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refresh {
-    /// Everything, because the user wants it now.
-    Typed,
+    /// Everything, because the user wants it now. Everybody's Issues only if they are
+    /// shown.
+    Typed { every_issue: bool },
     /// What is older than this.
     Old { max_age: Time },
     /// The PRs of the Projects at these paths, if they are older than this.
     Pending {
+        projects: Vec<String>,
+        max_age: Time,
+    },
+    /// Everybody's Issues in the Projects at these paths, if they are older than this.
+    EveryIssue {
         projects: Vec<String>,
         max_age: Time,
     },
@@ -80,6 +89,11 @@ pub struct Schedule {
     typed: Slot,
     old: Slot,
     pending: Slot,
+    every_issue: Slot,
+    /// Everybody's Issues are shown.
+    shows_every_issue: bool,
+    /// The user just asked for them, so they are fetched even without automatic refreshes.
+    wants_every_issue: bool,
     /// Since when each is known to be unsettled, not counting before the first focus.
     unsettled: HashMap<Unsettled, Time>,
 }
@@ -97,6 +111,9 @@ impl Schedule {
             typed: Slot::default(),
             old: Slot::default(),
             pending: Slot::default(),
+            every_issue: Slot::default(),
+            shows_every_issue: false,
+            wants_every_issue: false,
             unsettled: HashMap::new(),
         }
     }
@@ -122,6 +139,14 @@ impl Schedule {
         self.wanted = self.wanted.max(Some(Reading::Cached));
     }
 
+    /// Whether to fetch everybody's Issues from now on.
+    pub fn show_every_issue(&mut self, shows: bool) {
+        self.shows_every_issue = shows;
+        self.wants_every_issue = shows;
+        // The refresh starts after it.
+        self.cache_changed();
+    }
+
     /// The user wants everything now. None if that is being done already.
     pub fn refresh_now(&mut self) -> Option<Refresh> {
         self.wanted = Some(Reading::Live);
@@ -129,7 +154,9 @@ impl Schedule {
             return None;
         }
         self.typed.start();
-        Some(Refresh::Typed)
+        Some(Refresh::Typed {
+            every_issue: self.shows_every_issue,
+        })
     }
 
     /// What to read now, if anything. Say `read_ended` when that is done.
@@ -163,11 +190,17 @@ impl Schedule {
         now: Time,
     ) -> Option<Refresh> {
         let pending = self.find_pending(projects, now);
-        let max_age = self.max_age()?;
-        if sources.iter().any(|source| source.is_due) && self.old.is_free(now) {
+        if let Some(max_age) = self.max_age()
+            && sources.iter().any(|source| source.is_due)
+            && self.old.is_free(now)
+        {
             self.old.start();
             return Some(Refresh::Old { max_age });
         }
+        if let Some(refresh) = self.next_every_issue(projects, now) {
+            return Some(refresh);
+        }
+        self.max_age()?;
         if pending.is_empty() || !self.is_focused || !self.pending.is_free(now) {
             return None;
         }
@@ -178,11 +211,33 @@ impl Schedule {
         })
     }
 
+    fn next_every_issue(&mut self, projects: &[Row], now: Time) -> Option<Refresh> {
+        // The others ask the same Trackers, which leave out who comes second.
+        let is_free = !self.old.is_running && !self.typed.is_running;
+        if !self.shows_every_issue || !is_free || !self.every_issue.is_free(now) {
+            return None;
+        }
+        let is_wanted = std::mem::take(&mut self.wants_every_issue);
+        let max_age = self.max_age_unseen;
+        let max_age = max_age.or(is_wanted.then_some(EVERY_ISSUE_MAX_AGE))?;
+        let old = projects.iter().filter(|project| {
+            let last = project.every.as_ref();
+            last.is_some_and(|last| is_over(last.tried.max(last.at), max_age, now))
+        });
+        let projects: Vec<String> = old.map(|project| project.path.clone()).collect();
+        if projects.is_empty() {
+            return None;
+        }
+        self.every_issue.start();
+        Some(Refresh::EveryIssue { projects, max_age })
+    }
+
     pub fn refresh_ended(&mut self, refresh: &Refresh, now: Time) {
         match refresh {
-            Refresh::Typed => &mut self.typed,
+            Refresh::Typed { .. } => &mut self.typed,
             Refresh::Old { .. } => &mut self.old,
             Refresh::Pending { .. } => &mut self.pending,
+            Refresh::EveryIssue { .. } => &mut self.every_issue,
         }
         .end(now);
         self.cache_changed();
@@ -367,10 +422,66 @@ mod tests {
         assert_eq!(schedule.next_refresh(&running, &[], NOW), None);
 
         read(&mut schedule, NOW);
-        assert_eq!(schedule.refresh_now(), Some(Refresh::Typed));
+        let typed = Refresh::Typed { every_issue: false };
+        assert_eq!(schedule.refresh_now().as_ref(), Some(&typed));
         assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Live));
         assert_eq!(schedule.refresh_now(), None);
-        schedule.refresh_ended(&Refresh::Typed, NOW);
-        assert_eq!(schedule.refresh_now(), Some(Refresh::Typed));
+        schedule.refresh_ended(&typed, NOW);
+        assert_eq!(schedule.refresh_now(), Some(typed));
+    }
+
+    /// The Project `shop`, whose Tracker was last asked for everybody's Issues then.
+    fn project_with_every_issue(tried: Option<Time>) -> [Row; 1] {
+        let mut project = fixtures::project("shop", Vec::new());
+        project.every = Some(tried.map_or_else(Default::default, fixtures::last));
+        [project]
+    }
+
+    #[test]
+    fn everybodys_issues_are_fetched_every_5_min_while_they_are_shown() {
+        let mut schedule = schedule();
+        let never = project_with_every_issue(None);
+        assert_eq!(schedule.next_refresh(&never, &[], NOW), None);
+
+        read(&mut schedule, NOW);
+        schedule.show_every_issue(true);
+        assert_eq!(read(&mut schedule, NOW + 1), Some(Reading::Cached));
+        let refresh = Refresh::EveryIssue {
+            projects: vec!["/code/shop".to_owned()],
+            max_age: 5 * MINUTE,
+        };
+        let next = schedule.next_refresh(&never, &[], NOW);
+        assert_eq!(next.as_ref(), Some(&refresh));
+        // One at a time.
+        assert_eq!(schedule.next_refresh(&never, &[], NOW + MINUTE), None);
+        schedule.refresh_ended(&refresh, NOW + MINUTE);
+
+        let fetched = project_with_every_issue(Some(NOW));
+        let later = NOW + 5 * MINUTE;
+        assert_eq!(schedule.next_refresh(&fetched, &[], later - 1), None);
+        assert_eq!(schedule.next_refresh(&fetched, &[], later), Some(refresh));
+
+        schedule.show_every_issue(false);
+        let later = later + 60 * MINUTE;
+        assert_eq!(schedule.next_refresh(&fetched, &[], later), None);
+    }
+
+    #[test]
+    fn without_an_interval_everybodys_issues_are_fetched_when_the_user_shows_them() {
+        let refresh = config::Refresh {
+            interval: config::Interval(None),
+        };
+        let mut schedule = Schedule::new(&refresh);
+        let never = project_with_every_issue(None);
+        schedule.show_every_issue(true);
+        let refresh = schedule.next_refresh(&never, &[], NOW).unwrap();
+        assert!(matches!(refresh, Refresh::EveryIssue { .. }));
+        schedule.refresh_ended(&refresh, NOW);
+
+        let later = NOW + 60 * MINUTE;
+        assert_eq!(schedule.next_refresh(&never, &[], later), None);
+        // Then only with everything else.
+        let typed = Refresh::Typed { every_issue: true };
+        assert_eq!(schedule.refresh_now(), Some(typed));
     }
 }

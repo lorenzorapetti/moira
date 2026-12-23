@@ -23,6 +23,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
+use crate::browser;
 use crate::clock;
 use crate::config::{Config, Layout};
 use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
@@ -48,6 +49,8 @@ enum Message {
     /// With what to tell the user if it failed.
     Refreshed(Refresh, Option<String>),
     Tabs(OpenTabs),
+    /// The browser couldn't be opened, for this reason.
+    NoBrowser(String),
 }
 
 /// Why the dashboard ends.
@@ -65,7 +68,7 @@ pub fn run(config: Config, layout: Option<Layout>) -> Result<(), Error> {
     }
     let layout = layout.unwrap_or(config.dashboard.layout);
     let home = xdg::home().and_then(|home| home.into_os_string().into_string().ok());
-    let app = App::new(&config, layout, home, clock::now());
+    let app = App::new(&config, layout, home);
     let schedule = Schedule::new(&config.refresh);
     let desk = Arc::new(Desk::new(config)?);
     let (sender, messages) = mpsc::channel();
@@ -171,7 +174,7 @@ impl Dashboard {
                 let now = clock::now();
                 self.schedule.refresh_ended(&refresh, now);
                 // Of the others, the rows and notes say enough.
-                if refresh == Refresh::Typed
+                if matches!(refresh, Refresh::Typed { .. })
                     && let Some(failure) = failure
                 {
                     self.app.say(failure, now);
@@ -181,6 +184,7 @@ impl Dashboard {
                 self.is_asking_rex = false;
                 self.app.tabs = tabs;
             }
+            Message::NoBrowser(reason) => self.app.say(reason, clock::now()),
         }
         Ok(None)
     }
@@ -200,6 +204,12 @@ impl Dashboard {
                             self.refresh(refresh);
                         }
                     }
+                    Some(Effect::ShowEveryIssue(shows)) => self.schedule.show_every_issue(shows),
+                    Some(Effect::Browse(url)) => self.work(move |_, sender| {
+                        if let Err(reason) = browser::open(&url) {
+                            let _ = sender.send(Message::NoBrowser(reason));
+                        }
+                    }),
                     None => {}
                 }
             }

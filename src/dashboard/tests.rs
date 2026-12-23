@@ -11,12 +11,12 @@ use ratatui::style::{Color, Modifier};
 use crate::cache::LastRefresh;
 use crate::clock::Time;
 use crate::config::{Config, Layout, StateKind};
-use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
+use crate::dashboard::app::{App, Effect, Item, OpenTabs, Shown, Snapshot};
 use crate::dashboard::draw;
 use crate::dashboard::fixtures::{self, issue, last, project, worktree};
 use crate::error::{Error, Kind};
 use crate::forge::{Counts, Mergeability, PrState, PullRequest, Reviews};
-use crate::list::{PrLookup, Row, Worktree};
+use crate::list::{MyIssue, PrLookup, Row, Worktree};
 use crate::wt::Unmanaged;
 
 const SECOND: Time = 1000;
@@ -25,13 +25,20 @@ const MINUTE: Time = 60 * SECOND;
 const NOW: Time = 100_000 * MINUTE;
 
 fn app() -> App {
-    let config = Config::parse("").unwrap();
-    App::new(&config, Layout::Table, Some("/code".to_owned()), NOW)
+    app_with("")
+}
+
+fn app_with(config: &str) -> App {
+    let config = Config::parse(config).unwrap();
+    App::new(&config, Layout::Table, Some("/code".to_owned()))
 }
 
 /// Two Projects with a bit of everything.
 fn busy() -> App {
-    let mut app = app();
+    make_busy(app())
+}
+
+fn make_busy(mut app: App) -> App {
     app.show(Snapshot {
         projects: vec![api(), shop()],
         ..Snapshot::default()
@@ -58,8 +65,17 @@ fn api() -> Row {
     };
     let mut row = project("api", vec![limits, worktree("api", "spike")]);
     row.tracker = Some(last(NOW - 3 * MINUTE));
+    row.every = Some(LastRefresh::default());
     row.forge = Some(last(NOW - 30 * SECOND));
+    row.issues = vec![
+        listed("OPS-9", "Rotate the keys", "Todo", StateKind::Open),
+        listed("OPS-7", "Rate limits", "Doing", StateKind::Started),
+    ];
     row
+}
+
+fn listed(key: &str, title: &str, state: &str, kind: StateKind) -> MyIssue {
+    fixtures::listed(key, title, state, kind, NOW - 3 * MINUTE)
 }
 
 fn shop() -> Row {
@@ -105,13 +121,51 @@ fn shop() -> Row {
     row.unmanaged = vec![Unmanaged {
         path: "/code/shop.detached".to_owned(),
     }];
+    row.issues = vec![
+        listed("ENG-12", "Fix the login", "Started", StateKind::Started),
+        listed("ENG-41", "Gift cards", "Backlog", StateKind::Open),
+    ];
+    // Mine is in both lists.
+    row.every_issue = vec![
+        listed("ENG-41", "Gift cards", "Backlog", StateKind::Open),
+        listed("ENG-30", "Empty the cart", "Todo", StateKind::Open),
+        listed("ENG-44", "Refunds", "Todo", StateKind::Open),
+    ];
+    row.every = Some(last(NOW - 4 * MINUTE));
     row
 }
 
+/// The dashboard of `busy` with the Issues view.
+fn busy_issues() -> App {
+    let mut app = busy();
+    press(&mut app, KeyCode::Tab);
+    app
+}
+
+/// The detail layout with this Worktree selected, which is the only one.
+fn detail(project: Row) -> App {
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![project],
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Char('v'));
+    app
+}
+
 fn draw_at(app: &mut App, width: u16, now: Time) -> TestBackend {
-    let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+    draw_in(app, (width, 16), now)
+}
+
+fn draw_in(app: &mut App, size: (u16, u16), now: Time) -> TestBackend {
+    let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
     terminal.draw(|frame| draw::draw(frame, app, now)).unwrap();
     terminal.backend().clone()
+}
+
+/// In a terminal high enough for the detail layout.
+fn draw_detail(app: &mut App) -> TestBackend {
+    draw_in(app, (130, 26), NOW)
 }
 
 fn draw(app: &mut App) -> TestBackend {
@@ -151,16 +205,37 @@ fn type_text(app: &mut App, text: &str) {
 fn branches(app: &App) -> Vec<&str> {
     let groups = app.groups().into_iter();
     groups
-        .flat_map(|group| group.worktrees)
-        .map(|shown| shown.worktree.branch.as_str())
+        .flat_map(|group| group.rows)
+        .map(|shown| shown.worktree().unwrap().branch.as_str())
         .collect()
 }
 
+/// The keys of the Issues in the order shown.
+fn keys(app: &App) -> Vec<&str> {
+    let rows = app.groups().into_iter().flat_map(|group| group.rows);
+    rows.map(|shown| key(&shown)).collect()
+}
+
+fn key<'a>(shown: &Shown<'a>) -> &'a str {
+    match &shown.item {
+        Item::Issue { issue, .. } => &issue.key,
+        Item::Worktree(worktree) => panic!("{} is no Issue", worktree.branch),
+    }
+}
+
 fn selected(app: &App) -> &str {
-    let mut projects = app.snapshot.projects.iter();
-    projects
-        .find_map(|project| project.worktrees.iter().find(|row| app.is_selected(row)))
-        .map_or("", |worktree| &worktree.branch)
+    let worktree = app.selected().and_then(|shown| shown.worktree());
+    worktree.map_or("", |worktree| &worktree.branch)
+}
+
+fn selected_key(app: &App) -> &str {
+    app.selected().map_or("", |shown| key(&shown))
+}
+
+/// What the dashboard says after this key, which opens nothing.
+fn message(app: &mut App, code: KeyCode) -> String {
+    assert_eq!(press(app, code), None);
+    app.message(NOW).unwrap_or_default().to_owned()
 }
 
 #[test]
@@ -507,14 +582,344 @@ fn the_other_keys() {
     assert_eq!(press(&mut app, KeyCode::Char('q')), Some(Effect::Quit));
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(app.press(&ctrl_c, NOW), Some(Effect::Quit));
-    for (key, message) in [
-        (KeyCode::Char('v'), "The detail layout isn't built yet"),
-        (KeyCode::Tab, "The Issues view isn't built yet"),
-    ] {
-        assert_eq!(press(&mut app, key), None);
-        assert_eq!(app.message(NOW + 5 * SECOND - 1), Some(message));
-        assert_eq!(app.message(NOW + 5 * SECOND), None);
+    // A message goes away by itself.
+    let said = "That key is for the Issues view";
+    for key in ['a', 'f'] {
+        assert_eq!(message(&mut app, KeyCode::Char(key)), said);
     }
+    assert_eq!(app.message(NOW + 5 * SECOND - 1), Some(said));
+    assert_eq!(app.message(NOW + 5 * SECOND), None);
+}
+
+#[test]
+fn my_issues() {
+    insta::assert_snapshot!(draw(&mut busy_issues()));
+}
+
+#[test]
+fn everybodys_issues_by_category() {
+    let mut app = busy_issues();
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('a'));
+    insta::assert_snapshot!(draw(&mut app));
+}
+
+#[test]
+fn the_detail_layout_of_a_worktree() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    insta::assert_snapshot!(draw_detail(&mut app));
+    // And back.
+    press(&mut app, KeyCode::Char('v'));
+    assert!(draw(&mut app).to_string().contains("fetched"));
+    assert_eq!(selected(&app), "eng-12-login");
+}
+
+#[test]
+fn the_detail_layout_of_an_issue_without_a_worktree() {
+    let mut app = busy_issues();
+    press(&mut app, KeyCode::Char('v'));
+    insta::assert_snapshot!(draw_detail(&mut app));
+}
+
+#[test]
+fn the_detail_layout_of_a_mismatch_in_a_small_terminal() {
+    let mut merged = worktree("shop", "eng-30-cart");
+    merged.issue = Some(issue("ENG-30", "Empty the cart", "Todo", StateKind::Open));
+    merged.pr = Some(PullRequest {
+        state: PrState::Merged,
+        ..fixtures::pr()
+    });
+    let mut app = detail(project("shop", vec![merged]));
+    insta::assert_snapshot!(draw_in(&mut app, (90, 24), NOW));
+}
+
+#[test]
+fn a_mismatch_shows_only_for_a_stored_link() {
+    let with = |issue_kind, pr: Option<PrState>, change: fn(&mut Worktree)| {
+        let mut worktree = worktree("shop", "eng-30-cart");
+        worktree.issue = Some(issue("ENG-30", "Empty the cart", "Some state", issue_kind));
+        worktree.pr = pr.map(|state| PullRequest {
+            state,
+            ..fixtures::pr()
+        });
+        change(&mut worktree);
+        let screen = draw_detail(&mut detail(project("shop", vec![worktree]))).to_string();
+        let mut lines = screen.lines();
+        let line = lines.find_map(|line| Some(line.split_once("⚠ The ")?.1.to_owned()));
+        line.map(|line| line.trim_end_matches(['"', ' ']).to_owned())
+    };
+    let shows = |found: Option<String>, text: &str| assert_eq!(found.as_deref(), Some(text));
+    let same = |_: &mut Worktree| {};
+    let unmerged = |worktree: &mut Worktree| worktree.git.has_unmerged_commits = true;
+
+    shows(
+        with(StateKind::Started, Some(PrState::Merged), same),
+        "PR was merged, but the Issue isn't done",
+    );
+    shows(
+        with(StateKind::Open, Some(PrState::Closed), same),
+        "PR was closed without merging, but the Issue isn't done or cancelled",
+    );
+    shows(
+        with(StateKind::Cancelled, Some(PrState::Open), same),
+        "Issue is done or cancelled, but the PR is still open",
+    );
+    shows(
+        with(StateKind::Done, None, unmerged),
+        "Issue is done, but there are commits outside the default branch and no PR",
+    );
+
+    assert_eq!(with(StateKind::Done, None, same), None);
+    let guess = |worktree: &mut Worktree| worktree.issue.as_mut().unwrap().guess = true;
+    assert_eq!(with(StateKind::Open, Some(PrState::Merged), guess), None);
+    // There can be a PR that the Forge didn't tell about.
+    let failed = |worktree: &mut Worktree| {
+        worktree.git.has_unmerged_commits = true;
+        worktree.pr_lookup = PrLookup::Failed {
+            error: Error::new(Kind::Unavailable, "GitHub can't be reached"),
+        };
+    };
+    assert_eq!(with(StateKind::Done, None, failed), None);
+}
+
+#[test]
+fn the_issues_are_mine_or_everybodys() {
+    let mut app = busy_issues();
+    let mine = ["OPS-9", "OPS-7", "ENG-12", "ENG-41"];
+    assert_eq!(keys(&app), mine);
+    let toggle = |app: &mut App| press(app, KeyCode::Char('a'));
+    assert_eq!(toggle(&mut app), Some(Effect::ShowEveryIssue(true)));
+    // Mine stay first, and none is there twice.
+    let everybodys = ["OPS-9", "OPS-7", "ENG-12", "ENG-41", "ENG-30", "ENG-44"];
+    assert_eq!(keys(&app), everybodys);
+    assert_eq!(toggle(&mut app), Some(Effect::ShowEveryIssue(false)));
+    assert_eq!(keys(&app), mine);
+}
+
+#[test]
+fn the_issues_can_be_only_those_with_or_without_a_worktree() {
+    let mut app = busy_issues();
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Char('f'));
+    // Also with a guess.
+    assert_eq!(keys(&app), ["OPS-7", "ENG-12", "ENG-30"]);
+    assert!(draw(&mut app).to_string().contains("Issues 3"));
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app), ["OPS-9", "ENG-41", "ENG-44"]);
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(keys(&app).len(), 6);
+}
+
+#[test]
+fn both_views_count_what_the_search_found() {
+    let mut app = busy();
+    assert!(
+        draw(&mut app)
+            .to_string()
+            .contains(" Worktrees 5   Issues 4 ")
+    );
+    type_text(&mut app, "/eng");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        draw(&mut app)
+            .to_string()
+            .contains(" Worktrees 3   Issues 2 ")
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(keys(&app), ["ENG-12", "ENG-41"]);
+}
+
+#[test]
+fn each_view_keeps_its_selection() {
+    let mut app = busy();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(selected_key(&app), "OPS-9");
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(selected(&app), "spike");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(selected_key(&app), "ENG-41");
+}
+
+#[test]
+fn an_issue_with_several_worktrees_shows_the_one_with_a_stored_link() {
+    let link = |guess| {
+        let mut link = issue("ENG-12", "Fix the login", "Started", StateKind::Started);
+        (link.guess, link.shared) = (guess, true);
+        Some(link)
+    };
+    let guessed = Worktree {
+        issue: link(true),
+        ..worktree("shop", "eng-12-old")
+    };
+    let stored = Worktree {
+        issue: link(false),
+        ..worktree("shop", "login")
+    };
+    let mut row = project("shop", vec![guessed, stored]);
+    row.issues = vec![listed(
+        "ENG-12",
+        "Fix the login",
+        "Started",
+        StateKind::Started,
+    )];
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![row],
+        ..Snapshot::default()
+    });
+    press(&mut app, KeyCode::Tab);
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("login +1"), "{screen}");
+    press(&mut app, KeyCode::Char('v'));
+    let screen = draw_detail(&mut app).to_string();
+    assert!(screen.contains("with eng-12-old"), "{screen}");
+}
+
+#[test]
+fn the_pr_and_the_issue_open_in_the_browser() {
+    let pr = "https://github.com/acme/shop/pull/51";
+    let issue = |key: &str| format!("https://linear.app/acme/issue/{key}");
+    let browse = |url: &str| Some(Effect::Browse(url.to_owned()));
+    let mut app = busy();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(selected(&app), "eng-12-login");
+    assert_eq!(press(&mut app, KeyCode::Char('o')), browse(pr));
+    assert_eq!(app.message(NOW), Some(&*format!("Opening {pr}")));
+    assert_eq!(
+        press(&mut app, KeyCode::Char('O')),
+        browse(&issue("ENG-12"))
+    );
+
+    let mut app = busy_issues();
+    assert_eq!(press(&mut app, KeyCode::Char('O')), browse(&issue("OPS-9")));
+    let said = message(&mut app, KeyCode::Char('o'));
+    assert_eq!(said, "This Issue has no Worktree, so it has no PR");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Char('o')), browse(pr));
+}
+
+#[test]
+fn without_a_pr_or_an_issue_the_keys_say_why() {
+    let error = || Error::new(Kind::Unavailable, "GitHub can't be reached");
+    let failed = PrLookup::Failed { error: error() };
+    for (lookup, last_error, said) in [
+        (PrLookup::Done, None, "No PR for this branch"),
+        (
+            PrLookup::NoForge,
+            None,
+            "No PR for this branch: moira knows no Forge for its Project",
+        ),
+        (
+            failed,
+            None,
+            "The Forge couldn't be read: GitHub can't be reached",
+        ),
+        (
+            PrLookup::Never,
+            Some(error()),
+            "The Forge couldn't be read: GitHub can't be reached",
+        ),
+        (
+            PrLookup::Never,
+            None,
+            "The PR of this branch isn't fetched yet",
+        ),
+    ] {
+        let mut spike = worktree("shop", "spike");
+        spike.pr_lookup = lookup;
+        let mut row = project("shop", vec![spike]);
+        row.forge = Some(LastRefresh {
+            error: last_error,
+            ..LastRefresh::default()
+        });
+        let mut app = detail(row);
+        assert_eq!(message(&mut app, KeyCode::Char('o')), said);
+        // The pane says the same, but nothing about a push.
+        let screen = draw_detail(&mut app).to_string().to_lowercase();
+        assert!(!screen.contains("push"), "{screen}");
+        let said = message(&mut app, KeyCode::Char('O'));
+        assert_eq!(said, "This Worktree has no Issue");
+    }
+
+    let mut unknown = worktree("shop", "eng-1-x");
+    unknown.issue = Some(issue("ENG-1", "", "", StateKind::Open));
+    unknown.issue.as_mut().unwrap().details = None;
+    let mut app = detail(project("shop", vec![unknown]));
+    let said = message(&mut app, KeyCode::Char('O'));
+    assert_eq!(said, "ENG-1 isn't fetched yet");
+    // Nothing to open at all.
+    let mut app = self::app();
+    assert_eq!(message(&mut app, KeyCode::Char('o')), "");
+}
+
+#[test]
+fn the_config_changes_the_keys() {
+    let mut app = make_busy(app_with(
+        "\
+[keys.common]
+down = \"t\"
+quit = \"Q\"
+[keys.dashboard]
+quit = \"ctrl-q\"
+open = \"l\"
+open_pr = \"p\"
+switch_view = \"w\"
+switch_layout = \"L\"
+toggle_every_issue = \"e\"
+",
+    ));
+    // The keys from before do nothing now.
+    for key in ['j', 'v', 'o', 'q', 'Q'] {
+        assert_eq!(press(&mut app, KeyCode::Char(key)), None);
+    }
+    assert_eq!(selected(&app), "ops-7-limits");
+    assert!(app.message(NOW).is_none());
+
+    press(&mut app, KeyCode::Char('t'));
+    assert_eq!(selected(&app), "spike");
+    let said = message(&mut app, KeyCode::Char('p'));
+    assert_eq!(said, "No PR for this branch");
+    press(&mut app, KeyCode::Char('w'));
+    let every = press(&mut app, KeyCode::Char('e'));
+    assert_eq!(every, Some(Effect::ShowEveryIssue(true)));
+    // Of two tables, the one of the screen wins.
+    let quit = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    assert_eq!(app.press(&quit, NOW), Some(Effect::Quit));
+
+    // What the screen says about the keys follows.
+    let screen = draw_at(&mut app, 130, NOW + MINUTE).to_string();
+    for text in ["l to start", " w  view", " p  PR", " ctrl-q  quit"] {
+        assert!(screen.contains(text), "{text}:\n{screen}");
+    }
+    press(&mut app, KeyCode::Char('L'));
+    assert!(draw_detail(&mut app).to_string().contains("Tab & sync"));
+}
+
+#[test]
+fn a_failure_of_everybodys_issues_is_said_once() {
+    let mut app = busy_issues();
+    let error = || Error::new(Kind::Unavailable, "Linear can't be reached");
+    app.snapshot.projects[1].every.as_mut().unwrap().error = Some(error());
+    assert_eq!(app.notes(), [""; 0]);
+    press(&mut app, KeyCode::Char('a'));
+    assert_eq!(
+        app.notes(),
+        ["every Issue of shop: Linear can't be reached"]
+    );
+    // My Issues failed for the same reason.
+    let mut source = fixtures::source(false);
+    source.error = Some(error());
+    app.snapshot.sources = vec![source];
+    assert_eq!(app.notes(), ["lab (Orbit): Linear can't be reached"]);
 }
 
 #[test]

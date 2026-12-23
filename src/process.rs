@@ -1,6 +1,7 @@
 //! Running other programs.
 
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -24,6 +25,24 @@ pub fn in_repo(program: &str, folder: &Path) -> Command {
         command.env_remove(variable);
     }
     command
+}
+
+/// Lets a program go on without moira, whatever ends that, and without its terminal.
+pub fn detach(command: &mut Command) -> &mut Command {
+    command
+        // The folder moira runs in can be a Worktree that is removed meanwhile.
+        .current_dir("/")
+        // Whoever reads moira's output waits until nobody can write to it.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: the closure only makes a system call, which is allowed after a fork.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        })
+    }
 }
 
 /// Runs a program to its end, or kills it and returns None at the timeout.

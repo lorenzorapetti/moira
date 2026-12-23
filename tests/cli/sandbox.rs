@@ -22,8 +22,8 @@ pub fn now() -> u64 {
 }
 
 /// A temporary home for one test. Programs run in it see none of the
-/// developer's own files, tokens or `REX_*` variables. `gh`, `rex` and
-/// `systemctl` are always fakes, which fail the test on a call it didn't prepare.
+/// developer's own files, tokens or `REX_*` variables. `gh`, `rex`, `systemctl`
+/// and `xdg-open` are always fakes, which fail the test on a call it didn't prepare.
 pub struct Sandbox {
     root: TempDir,
     path: String,
@@ -53,7 +53,7 @@ impl Sandbox {
         let bin = root.path().join("fakes/bin");
         fs::create_dir_all(&bin).expect("create the folder of the fakes");
         fs::create_dir(root.path().join("fakes/replies")).expect("create the folder of replies");
-        for program in ["gh", "rex", "systemctl"] {
+        for program in ["gh", "rex", "systemctl", "xdg-open"] {
             let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fakes/fake");
             symlink(fake, bin.join(program)).expect("link a fake");
         }
@@ -115,8 +115,8 @@ impl Sandbox {
         self.path = format!("{}:{}", self.path("fakes/bin"), self.path("fakes/tools"));
     }
 
-    /// Prepares the shell script that answers this call of `rex` or
-    /// `systemctl`. It replaces the one from before.
+    /// Prepares the shell script that answers this call of `rex`, `systemctl` or
+    /// `xdg-open`. It replaces the one from before.
     pub fn reply(&self, call: &str, script: &str) {
         let replies = self.dir("fakes/replies");
         let entries = fs::read_dir(&replies).expect("read the replies");
@@ -225,7 +225,7 @@ done",
         EventStream { file, open }
     }
 
-    /// The calls of `rex` and `systemctl` so far.
+    /// The calls of `rex`, `systemctl` and `xdg-open` so far.
     pub fn calls(&self) -> Vec<String> {
         let calls = fs::read_to_string(self.dir("fakes/calls")).unwrap_or_default();
         calls.lines().map(str::to_owned).collect()

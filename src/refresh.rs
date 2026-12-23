@@ -12,7 +12,7 @@ use serde::Serialize;
 
 pub use crate::cache::standing::Due;
 use crate::cache::standing::Outcome;
-use crate::cache::{Found, Refresh, SourceId, TrackerFile, TrackerSource};
+use crate::cache::{Fetched, Found, LastRefresh, Refresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -78,6 +78,18 @@ pub struct Job<'a> {
 pub enum Sources {
     All,
     Forges,
+    /// The Trackers, and only for everybody's Issues.
+    EveryIssue,
+}
+
+impl Sources {
+    /// How the last refresh of these went, for a Project's Tracker.
+    fn last(self, fetched: &Fetched) -> &LastRefresh {
+        match self {
+            Self::All | Self::Forges => &fetched.last,
+            Self::EveryIssue => &fetched.every.last,
+        }
+    }
 }
 
 /// What a refresh is at, with the path of a Project. Each of its sources says both.
@@ -163,7 +175,7 @@ pub fn refresh(
 pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
     let config = job.config;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    if job.sources == Sources::All {
+    if job.sources != Sources::Forges {
         for (path, tracker) in tracker::of_projects(config, job.projects) {
             sources
                 .entry(tracker.name)
@@ -172,8 +184,10 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
         }
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
-    for (path, forge) in forge::of_projects(config, job.projects) {
-        forges.entry(forge.host).or_default().push((path, forge));
+    if job.sources != Sources::EveryIssue {
+        for (path, forge) in forge::of_projects(config, job.projects) {
+            forges.entry(forge.host).or_default().push((path, forge));
+        }
     }
     if sources.is_empty() && forges.is_empty() {
         return Ok(Vec::new());
@@ -212,7 +226,10 @@ fn read_wanted<'a>(
     Ok(parallel::map(&known, |&(path, tracker, records)| Wanted {
         path,
         tracker,
-        keys: worktree_issues(context, path, records),
+        keys: match context.job.sources {
+            Sources::EveryIssue => Vec::new(),
+            Sources::All | Sources::Forges => worktree_issues(context, path, records),
+        },
     }))
 }
 
@@ -249,6 +266,8 @@ fn refresh_tracker(
         lacks_token: false,
     };
     let file = TrackerFile::of(&source);
+    let sources = context.job.sources;
+    let is_every = sources == Sources::EveryIssue;
     let choose = |cached: &TrackerSource| {
         let mut chosen = projects.to_vec();
         let standing = &cached.standing;
@@ -256,7 +275,7 @@ fn refresh_tracker(
             .job
             .trigger
             .choose(standing, &mut chosen, |(path, tracker)| {
-                Some(&cached.project(path, tracker.scope)?.last)
+                Some(sources.last(cached.project(path, tracker.scope)?))
             });
         chosen
     };
@@ -296,7 +315,7 @@ fn refresh_tracker(
         let _fetching = fetching.remove(wanted.path);
         let scope = wanted.tracker.scope;
         let fetched = cached.project(wanted.path, scope);
-        if turn.was_done(fetched.map(|fetched| &fetched.last))
+        if turn.was_done(fetched.map(|fetched| sources.last(fetched)))
             && cached.has_asked_for(wanted.path, scope, &wanted.keys)
         {
             let issues = wanted
@@ -315,6 +334,7 @@ fn refresh_tracker(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
+                let fetch = if is_every { fetch_every } else { fetch };
                 let result = fetch(context.job.config, tracker.as_ref(), wanted);
                 (result, Some(tracker.facts()))
             }
@@ -347,7 +367,11 @@ fn refresh_tracker(
             began,
             result,
         };
-        file.save(refresh, facts);
+        if is_every {
+            file.save_every(refresh, facts);
+        } else {
+            file.save(refresh, facts);
+        }
     }
     warnings.sort_unstable();
     warnings.dedup();
@@ -380,5 +404,16 @@ fn fetch(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Foun
     let mut keys = wanted.keys.clone();
     keys.retain(|key| !is_mine(key));
     let others = tracker.get_many(&keys).each;
-    Ok(Found { mine, others })
+    Ok(Found {
+        issues: mine,
+        others,
+    })
+}
+
+/// Fetches everybody's Issues that aren't done or cancelled.
+fn fetch_every(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Found, Error> {
+    let mut issues = tracker.list_all()?;
+    issues.retain(|issue| !config.is_done_or_cancelled(wanted.path, issue));
+    let others = Vec::new();
+    Ok(Found { issues, others })
 }

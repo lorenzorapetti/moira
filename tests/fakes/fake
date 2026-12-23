@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stands in for `rex` and `systemctl`, under whose names each sandbox links it
+# Stands in for `rex`, `systemctl` and others, under whose names each sandbox links it
 # in its folder `fakes/bin`. It logs the call, then runs the script prepared for
 # exactly that call. Any other call fails, and so does the test.
 fakes=${0%/bin/*}
