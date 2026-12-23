@@ -47,6 +47,9 @@ Options:
           - table:  One line for each Worktree
           - detail: A list with a pane about the selected Worktree
 
+      --view <VIEW>
+          The view it starts in, instead of the first: 'worktrees' or the name of an account
+
       --json
           Print JSON on stdout, errors included
 

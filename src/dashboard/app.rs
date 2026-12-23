@@ -6,11 +6,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::cache::{LastRefresh, SourceKind};
 use crate::clock::Time;
-use crate::config::{Config, Layout, StateCategory};
+use crate::config::{Config, Layout, StateCategory, Text, WORKTREES};
 use crate::dashboard::search::{Matches, search};
 use crate::dashboard::shown::{Item, RowId, Shown, names, worktrees_of};
 use crate::dashboard::states::{SharedState, by_state};
-use crate::error::Error;
+use crate::error::{Error, Kind};
 use crate::keys::{self, Action, Key, Keys};
 use crate::list::{Details, ListedIssue, Row, SourceRow, Worktree};
 
@@ -55,6 +55,22 @@ pub enum View {
 }
 
 impl View {
+    /// Whether the user calls it this. An account called `WORKTREES` can't be named.
+    fn is_named(&self, name: &str) -> bool {
+        let is_worktrees = name.eq_ignore_ascii_case(WORKTREES);
+        match self {
+            Self::Worktrees => is_worktrees,
+            Self::Tracker(account) => !is_worktrees && name == account,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Worktrees => WORKTREES,
+            Self::Tracker(account) => account,
+        }
+    }
+
     /// Whether its rows are Issues, and not Worktrees.
     pub fn shows_issues(&self) -> bool {
         matches!(self, Self::Tracker(_))
@@ -141,6 +157,8 @@ pub struct App {
     pub issue_filter: IssueFilter,
     /// Only the Issues of the current cycle are shown, where there is one.
     wants_current_cycle: bool,
+    /// The names of the views that come first.
+    view_order: Vec<Text>,
     pub query: String,
     /// The keys go to the search box.
     pub is_searching: bool,
@@ -166,11 +184,33 @@ impl App {
             shows_every_issue: false,
             issue_filter: IssueFilter::All,
             wants_current_cycle: config.dashboard.current_cycle,
+            view_order: config.dashboard.view_order.clone(),
             query: String::new(),
             is_searching: false,
             cursors: BTreeMap::new(),
             message: None,
         }
+    }
+
+    /// Goes to the view with this name, or else to the first one, before this snapshot
+    /// is shown. Fails if there is no such view.
+    pub fn start_in(&mut self, name: Option<&str>, snapshot: &Snapshot) -> Result<(), Error> {
+        let mut views = self.views_of(snapshot);
+        let place = match name {
+            Some(name) => views.iter().position(|view| view.is_named(name)),
+            None => Some(0),
+        };
+        let Some(place) = place else {
+            let names: Vec<&str> = views.iter().map(View::name).collect();
+            let message = format!(
+                "there is no view {:?}, use one of {}",
+                name.unwrap_or_default(),
+                names.join(", ")
+            );
+            return Err(Error::new(Kind::Usage, message));
+        };
+        self.view = views.swap_remove(place);
+        Ok(())
     }
 
     /// Shows what was read. The selection stays on its row.
@@ -182,15 +222,26 @@ impl App {
         self.settle();
     }
 
-    /// The Worktrees, and one view for each account that a Project uses, by name.
+    /// The Worktrees, and one view for each account that a Project uses. Those that
+    /// the config doesn't order come last, the Worktrees before the accounts by name.
     pub fn views(&self) -> Vec<View> {
-        let accounts = self.snapshot.projects.iter();
+        self.views_of(&self.snapshot)
+    }
+
+    fn views_of(&self, snapshot: &Snapshot) -> Vec<View> {
+        let accounts = snapshot.projects.iter();
         let accounts = accounts.filter_map(|project| project.account.clone());
         let views: BTreeSet<View> = accounts
             .map(View::Tracker)
             .chain([View::Worktrees])
             .collect();
-        views.into_iter().collect()
+        let mut views: Vec<View> = views.into_iter().collect();
+        views.sort_by_key(|view| {
+            let mut order = self.view_order.iter();
+            let place = order.position(|name| view.is_named(name.as_str()));
+            place.unwrap_or(usize::MAX)
+        });
+        views
     }
 
     /// Goes to the view next to the current one. The first and the last are neighbours too.

@@ -1257,6 +1257,15 @@ fn with_account(account: &str, mut row: Row) -> Row {
 
 /// The accounts `lab`, of `busy`, and `home` and `work`, each with a Project.
 fn with_accounts() -> App {
+    show_accounts(app())
+}
+
+fn show_accounts(mut app: App) -> App {
+    app.show(accounts());
+    app
+}
+
+fn accounts() -> Snapshot {
     let mut home = with_account("home", project("garden", Vec::new()));
     home.issues = vec![
         listed("#7", "Plant a tree", "Todo", StateKind::Open),
@@ -1264,12 +1273,10 @@ fn with_accounts() -> App {
     ];
     home.every_issue = vec![listed("#8", "Buy seeds", "Todo", StateKind::Open)];
     let work = with_account("work", project("empty", Vec::new()));
-    let mut app = app();
-    app.show(Snapshot {
+    Snapshot {
         projects: vec![api(), work, home, shop()],
         ..Snapshot::default()
-    });
-    app
+    }
 }
 
 fn view(app: &App) -> &str {
@@ -1309,6 +1316,51 @@ fn each_account_in_use_has_a_view() {
         ["work", "lab", "home", "Worktrees"]
     );
     assert_eq!(app.message(NOW), None);
+}
+
+#[test]
+fn the_config_can_order_the_views() {
+    let accounts = "[tracker.work]\nkind = \"github\"\n[tracker.lab]\nkind = \"github\"\n\
+                    [tracker.unused]\nkind = \"github\"\n";
+    let order = |order: &str| {
+        let config = format!("{accounts}[dashboard]\nview_order = {order}\n");
+        let mut app = show_accounts(app_with(&config));
+        assert_eq!(view(&app), "Worktrees");
+        let mut visit = || {
+            press(&mut app, KeyCode::Tab);
+            view(&app).to_owned()
+        };
+        [visit(), visit(), visit(), visit()]
+    };
+    // An account that no Project uses has no view.
+    assert_eq!(
+        order("[\"work\", \"unused\", \"Worktrees\", \"lab\"]"),
+        ["lab", "home", "work", "Worktrees"]
+    );
+    // The others come last, in their usual order.
+    assert_eq!(order("[\"work\"]"), ["home", "lab", "work", "Worktrees"]);
+}
+
+#[test]
+fn it_starts_in_the_first_view_or_the_one_asked_for() {
+    let start = |config: &str, name: Option<&str>| {
+        let mut app = app_with(config);
+        let snapshot = accounts();
+        app.start_in(name, &snapshot)
+            .map_err(|error| error.message)?;
+        app.show(snapshot);
+        Ok::<_, String>(view(&app).to_owned())
+    };
+    let config = "[tracker.work]\nkind = \"github\"\n[tracker.unused]\nkind = \"github\"\n\
+                  [dashboard]\nview_order = [\"unused\", \"work\"]\n";
+    assert_eq!(start("", None).unwrap(), "Worktrees");
+    assert_eq!(start(config, None).unwrap(), "work");
+    assert_eq!(start(config, Some("home")).unwrap(), "home");
+    assert_eq!(start(config, Some("Worktrees")).unwrap(), "Worktrees");
+    assert_eq!(
+        start(config, Some("unused")).unwrap_err(),
+        "there is no view \"unused\", use one of work, worktrees, home, lab"
+    );
 }
 
 #[test]

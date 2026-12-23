@@ -171,6 +171,21 @@ fn it_shows_the_git_state_of_a_worktree() {
 }
 
 #[test]
+fn it_starts_in_the_view_the_user_names() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &["dashboard", "--view", "lab"]);
+    // Only the views with Issues have this key.
+    terminal.wait_for("everybody's");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+
+    let terminal = Terminal::start_without_rex(&sandbox, &["dashboard", "--view", "nope"]);
+    terminal.wait_for("there is no view \"nope\", use one of worktrees, lab");
+    assert_eq!(terminal.wait().code(), Some(2));
+}
+
+#[test]
 fn it_refreshes_what_is_old_by_itself() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);

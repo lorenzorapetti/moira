@@ -182,7 +182,7 @@ To use it for the first time:
 | --- | --- |
 | `↑` `↓` or `k` `j` | Move the selection |
 | `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
-| `tab` / `shift-tab` | Go to the next / the previous view: the Worktrees, then the accounts by name, and around |
+| `tab` / `shift-tab` | Go to the next / the previous view: the Worktrees, then the accounts by name, and around. `view_order` changes the order |
 | `v` | Switch between the table and the detail layout |
 | `g` | Group by Project or by state: the State category among the Worktrees, and the Tracker's own state in the view of an account |
 | `a` | In the views with Issues: show yours or everybody's |
@@ -195,6 +195,15 @@ To use it for the first time:
 The view of an account is there even when it has no Issues. A red `⚠` by its name means that the last refresh of it failed, and a line at the bottom says why. In a narrow terminal, `…` stands for the views that have no room.
 
 It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group if they are of the same kind, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started, done or cancelled comes from the category. Issues fetched before moira knew that order come last until the next refresh.
+
+To put the views in another order, name them in the config. `worktrees` is the view with the Worktrees, and the others are accounts, such as `github` for `[tracker.github]`. Views you leave out come after these, in their usual order. The dashboard starts in the first view:
+
+```toml
+[dashboard]
+view_order = ["work", "worktrees", "github"]
+```
+
+To start in another one, name it in the same way: `moira dashboard --view github`.
 
 What `g`, `a`, `f` and `C` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
 

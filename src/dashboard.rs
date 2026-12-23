@@ -60,8 +60,8 @@ enum End {
     Signal(i32),
 }
 
-/// Runs until the user quits.
-pub fn run(config: Config, layout: Option<Layout>) -> Result<(), Error> {
+/// Runs until the user quits. It starts in the view with this name, or else in the first.
+pub fn run(config: Config, layout: Option<Layout>, view: Option<&str>) -> Result<(), Error> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         let message = "the dashboard needs a terminal: `moira list` works without one, and \
                        `moira --help` shows the other commands";
@@ -84,6 +84,7 @@ pub fn run(config: Config, layout: Option<Layout>) -> Result<(), Error> {
     let snapshot = dashboard
         .desk
         .read(Reading::Cached, dashboard.schedule.max_age());
+    dashboard.app.start_in(view, &snapshot)?;
     dashboard.show(snapshot);
     let end = dashboard.run(&messages).map_err(|error| {
         let message = format!("the terminal can't be used any more: {error}");

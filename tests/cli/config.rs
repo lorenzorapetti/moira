@@ -15,6 +15,7 @@ interval = "60s"            # at least 30s, or "off"
 [dashboard]
 layout = "table"            # or "detail"
 current_cycle = true
+view_order = ["lab", "worktrees"]
 
 [[state_category]]          # ordered; the order means "forward"
 name = "Todo"
@@ -142,6 +143,14 @@ fn check_names_the_problem() {
             "line 1: write this path without needless slashes and dots",
         ),
         // References.
+        (
+            "[dashboard]\nview_order = [\"worktrees\", \"lab\"]".to_owned(),
+            "[dashboard]: view_order: there is no [tracker.lab], and it isn't \"worktrees\"",
+        ),
+        (
+            "[dashboard]\nview_order = [\"worktrees\", \"Worktrees\"]".to_owned(),
+            "[dashboard]: view_order: \"Worktrees\" is there twice, since case is ignored",
+        ),
         (
             "[state_map]\n\"In Review\" = \"Reviewing\"".to_owned(),
             "[state_map]: \"In Review\" maps to \"Reviewing\", which isn't a state_category",

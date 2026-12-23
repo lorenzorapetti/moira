@@ -93,7 +93,13 @@ pub struct Dashboard {
     /// Whether it starts with only the Issues of the current cycle.
     #[serde(default)]
     pub current_cycle: bool,
+    /// The views that come first: names of accounts, and `WORKTREES`.
+    #[serde(default)]
+    pub view_order: Vec<Text>,
 }
+
+/// The name of the view with the Worktrees, whatever the case.
+pub const WORKTREES: &str = "worktrees";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -396,7 +402,24 @@ impl Config {
                 .and_then(|()| self.validate_forge(binding))
                 .map_err(|problem| problem.in_table(&["project", path]))?;
         }
+        self.validate_view_order().map_err(|problem| {
+            let problem = problem.below(&["view_order"]).titled("view_order");
+            problem.in_table(&["dashboard"])
+        })?;
         self.validate_state_maps(|map| self.validate_categories(map))
+    }
+
+    fn validate_view_order(&self) -> Result<(), Problem> {
+        let order = &self.dashboard.view_order;
+        no_duplicates(order.iter())?;
+        let is_known = |name: &&Text| name.is(WORKTREES) || self.accounts.contains_key(*name);
+        match order.iter().find(|name| !is_known(name)) {
+            Some(Text(name)) => {
+                let problem = format!("there is no [tracker.{name}], and it isn't {WORKTREES:?}");
+                Err(Problem::new(problem))
+            }
+            None => Ok(()),
+        }
     }
 
     fn validate_categories(&self, StateMap(map): &StateMap) -> Result<(), Problem> {

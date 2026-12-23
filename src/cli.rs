@@ -76,6 +76,10 @@ enum Command {
         /// How it looks at first, instead of what the config says
         #[arg(long)]
         layout: Option<Layout>,
+
+        /// The view it starts in, instead of the first: 'worktrees' or the name of an account
+        #[arg(long, value_name = "VIEW", value_parser = NonEmptyStringValueParser::new())]
+        view: Option<String>,
     },
     /// List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
     #[command(after_help = EXIT_CODES)]
@@ -336,8 +340,10 @@ fn asked_protocol() -> Option<u32> {
 
 fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     let command = match &cli.command {
-        Some(Command::Dashboard { layout }) => return run_dashboard(*layout, cli.json),
-        None => return run_dashboard(None, cli.json),
+        Some(Command::Dashboard { layout, view }) => {
+            return run_dashboard(*layout, view.as_deref(), cli.json);
+        }
+        None => return run_dashboard(None, None, cli.json),
         Some(command) => command,
     };
     // Without the user's own config, which can be broken or missing.
@@ -418,12 +424,16 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_dashboard(layout: Option<Layout>, json: bool) -> Result<ExitCode, Error> {
+fn run_dashboard(
+    layout: Option<Layout>,
+    view: Option<&str>,
+    json: bool,
+) -> Result<ExitCode, Error> {
     if json {
         let message = "the dashboard has no JSON: use `moira list --json`";
         return Err(Error::new(Kind::Usage, message));
     }
-    dashboard::run(Config::load()?, layout)?;
+    dashboard::run(Config::load()?, layout, view)?;
     Ok(ExitCode::SUCCESS)
 }
 
