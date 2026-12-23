@@ -1,12 +1,13 @@
 //! What the threads of the dashboard work with: they read what it shows, refresh the
 //! cache and ask Rex.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::clock::{self, Time};
 use crate::config::Config;
+use crate::daemon;
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
 use crate::error::{Error, Kind};
@@ -17,6 +18,13 @@ use crate::refresh::{self, Due, Job, Progress, Target, Trigger};
 use crate::rex;
 use crate::state::{State, Store};
 use crate::wt::Wt;
+
+/// What the dashboard shows about Rex.
+pub struct RexReport {
+    pub tabs: OpenTabs,
+    /// Rex runs, and the daemon doesn't.
+    pub lacks_daemon: bool,
+}
 
 pub struct Desk {
     /// Read only once. Its tokens are read again when the user refreshes, because one
@@ -224,14 +232,30 @@ impl Desk {
     }
 }
 
-/// Asks Rex which of these windows are open.
-pub fn find_open(windows: &[String]) -> OpenTabs {
+/// Asks Rex which of these windows are open, and looks whether it runs without the
+/// daemon.
+pub fn look_at_rex(windows: &[String]) -> RexReport {
+    // Before Rex is asked, because the daemon ends with it. If this fails, nobody can
+    // tell whether the daemon is missing.
+    let has_no_daemon = daemon::is_running().is_ok_and(|is_running| !is_running);
+    if windows.is_empty() {
+        return RexReport {
+            tabs: OpenTabs::Known(HashMap::new()),
+            lacks_daemon: has_no_daemon && rex::find(&[]).is_ok(),
+        };
+    }
     let ids: Vec<&str> = windows.iter().map(String::as_str).collect();
     match rex::find(&ids) {
-        Err(unavailable) => OpenTabs::Unknown(unavailable.reason()),
+        Err(unavailable) => RexReport {
+            tabs: OpenTabs::Unknown(unavailable.reason()),
+            lacks_daemon: false,
+        },
         Ok(found) => {
             let is_open = found.iter().map(Option::is_some);
-            OpenTabs::Known(windows.iter().cloned().zip(is_open).collect())
+            RexReport {
+                tabs: OpenTabs::Known(windows.iter().cloned().zip(is_open).collect()),
+                lacks_daemon: has_no_daemon,
+            }
         }
     }
 }

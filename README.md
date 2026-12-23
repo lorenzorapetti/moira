@@ -219,6 +219,8 @@ A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagr
 
 While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min, or at the interval if it is longer. `"off"` leaves only `r` and pressing `a`.
 
+**`daemon not running`** at the bottom means that Rex runs without `moira daemon`, so moira only notices tabs you create yourself once it runs again, and doesn't know which Tab you used last. The [home-manager module](#with-nix-and-home-manager) runs the daemon for you. Without it, run `moira daemon` in a terminal. The line goes away within a few seconds.
+
 ## Issue Links
 
 Tell moira in `~/.config/moira/config.toml` where a Project's Issues live. A repo named there is a Project from then on:

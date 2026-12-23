@@ -98,6 +98,8 @@ pub struct App {
     pub home: Option<String>,
     pub snapshot: Snapshot,
     pub tabs: OpenTabs,
+    /// Rex runs, and the daemon doesn't.
+    pub lacks_daemon: bool,
     /// From how many sources each Project is being fetched, by its path.
     fetching: BTreeMap<String, u32>,
     pub view: View,
@@ -122,6 +124,7 @@ impl App {
             home,
             snapshot: Snapshot::default(),
             tabs: OpenTabs::Unasked,
+            lacks_daemon: false,
             fetching: BTreeMap::new(),
             view: View::Worktrees,
             layout,

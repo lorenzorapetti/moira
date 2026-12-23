@@ -153,6 +153,24 @@ fn a_second_daemon_says_so_and_exits_0() {
     assert!(daemon.is_running());
 }
 
+/// The dashboard looks at the lock like this, though only for a moment.
+#[test]
+fn it_starts_while_another_process_looks_whether_a_daemon_runs() {
+    let sandbox = Sandbox::new();
+    let _events = sandbox.rex_events();
+    fs::create_dir(sandbox.dir("runtime/moira")).unwrap();
+    let lock = File::create(sandbox.dir("runtime/moira/daemon.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    let looking = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        lock.unlock().unwrap();
+    });
+
+    let mut daemon = Daemon::start(&sandbox);
+    looking.join().unwrap();
+    assert!(daemon.is_running());
+}
+
 #[test]
 fn a_lock_it_cannot_use_is_an_error_with_its_path() {
     let sandbox = Sandbox::new();

@@ -12,7 +12,6 @@ mod shown;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::io::{self, IsTerminal};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -27,8 +26,8 @@ use signal_hook::low_level::emulate_default_handler;
 use crate::browser;
 use crate::clock;
 use crate::config::{Config, Layout};
-use crate::dashboard::app::{App, Effect, OpenTabs, Snapshot};
-use crate::dashboard::desk::Desk;
+use crate::dashboard::app::{App, Effect, Snapshot};
+use crate::dashboard::desk::{Desk, RexReport};
 use crate::dashboard::schedule::{Reading, Refresh, Schedule};
 use crate::dashboard::screen::Screen;
 use crate::error::{Error, Kind};
@@ -49,7 +48,7 @@ enum Message {
     FetchEnded(String),
     /// With what to tell the user if it failed.
     Refreshed(Refresh, Option<String>),
-    Tabs(OpenTabs),
+    Rex(RexReport),
     /// The browser couldn't be opened, for this reason.
     NoBrowser(String),
 }
@@ -181,9 +180,10 @@ impl Dashboard {
                     self.app.say(failure, now);
                 }
             }
-            Message::Tabs(tabs) => {
+            Message::Rex(report) => {
                 self.is_asking_rex = false;
-                self.app.tabs = tabs;
+                self.app.tabs = report.tabs;
+                self.app.lacks_daemon = report.lacks_daemon;
             }
             Message::NoBrowser(reason) => self.app.say(reason, clock::now()),
         }
@@ -252,20 +252,19 @@ impl Dashboard {
         });
     }
 
-    /// Asks which of the Tabs shown are open. Without any there is nothing to ask.
+    /// Asks which of the Tabs shown are open, and whether Rex runs without the daemon.
     fn ask_rex(&mut self) {
+        if self.is_asking_rex {
+            return;
+        }
+        self.is_asking_rex = true;
         let projects = self.app.snapshot.projects.iter();
         let worktrees = projects.flat_map(|project| &project.worktrees);
         let windows = worktrees.flat_map(|worktree| worktree.tabs.iter().cloned());
         let windows: Vec<String> = windows.collect();
-        if windows.is_empty() {
-            self.app.tabs = OpenTabs::Known(HashMap::new());
-        } else if !self.is_asking_rex {
-            self.is_asking_rex = true;
-            self.work(move |_, sender| {
-                let _ = sender.send(Message::Tabs(desk::find_open(&windows)));
-            });
-        }
+        self.work(move |_, sender| {
+            let _ = sender.send(Message::Rex(desk::look_at_rex(&windows)));
+        });
     }
 
     /// Does something slow in a thread of its own. When its messages can't be sent any

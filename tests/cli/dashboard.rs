@@ -14,8 +14,9 @@ use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 
+use crate::daemon::Daemon;
 use crate::http::Orbit;
-use crate::sandbox::{Sandbox, listed, refresh, sandbox, wait_until};
+use crate::sandbox::{LIST_SOCKETS, STATUS, Sandbox, listed, refresh, sandbox, wait_until};
 
 const LINES: NonZero<u16> = NonZero::new(20).unwrap();
 const COLUMNS: NonZero<u16> = NonZero::new(150).unwrap();
@@ -70,6 +71,12 @@ impl Terminal {
         }
     }
 
+    /// Rex is stopped, for what has nothing to do with it.
+    fn start_without_rex(sandbox: &Sandbox, args: &[&str]) -> Self {
+        sandbox.rex_service("inactive");
+        Self::start(sandbox, args)
+    }
+
     fn type_text(&mut self, text: &str) {
         self.outside.write_all(text.as_bytes()).unwrap();
     }
@@ -85,6 +92,10 @@ impl Terminal {
             assert!(!is_late, "it never showed {text}:\n{}", self.screen());
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn wait_until_gone(&self, text: &str) {
+        wait_until(&format!("{text} is gone"), || !self.screen().contains(text));
     }
 
     fn is_raw(&self) -> bool {
@@ -116,7 +127,7 @@ fn it_follows_what_changes_until_the_user_quits() {
     let orbit = Orbit::start();
     let sandbox = sandbox(&orbit);
     sandbox.worktree("home/moira", "moira-9-guide");
-    let mut terminal = Terminal::start(&sandbox, &[]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.wait_for("moira-9-guide");
     assert!(terminal.is_raw());
 
@@ -150,7 +161,7 @@ fn it_shows_the_git_state_of_a_worktree() {
     fs::write(sandbox.dir("home/moira.feature/file"), "two\nthree\n").unwrap();
     sandbox.moira_in("home/moira", &["list"]);
 
-    let mut terminal = Terminal::start(&sandbox, &[]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.wait_for("✗conflict ↑1 ↓2 ● +1");
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
@@ -162,7 +173,7 @@ fn it_refreshes_what_is_old_by_itself() {
     let sandbox = sandbox(&orbit);
     sandbox.worktree("home/moira", "moira-9-guide");
     sandbox.refresh_every("60s");
-    let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "table"]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &["dashboard", "--layout", "table"]);
     terminal.wait_for("Write the guide");
     terminal.type_text("q");
     assert_eq!(terminal.wait().code(), Some(0));
@@ -174,7 +185,7 @@ fn it_fetches_everybodys_issues_only_once_the_user_shows_them() {
     orbit.has_every_issue();
     let sandbox = sandbox(&orbit);
     // Automatic refreshes are off, but this one the user asks for.
-    let mut terminal = Terminal::start(&sandbox, &[]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.type_text("\tr");
     terminal.wait_for("Write the guide");
     assert!(!orbit.server.take_paths().contains(&Orbit::every()));
@@ -216,7 +227,7 @@ fn everybodys_issues_wait_for_their_turn_with_the_tracker() {
     sandbox.moira(&["refresh"]);
     let lock = File::open(&sandbox.source_files(".refresh.lock")[0]).unwrap();
     lock.lock().unwrap();
-    let mut terminal = Terminal::start(&sandbox, &[]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.type_text("\ta");
     terminal.wait_for("everybody's");
     thread::sleep(Duration::from_millis(500));
@@ -236,7 +247,7 @@ fn it_opens_an_issue_in_the_browser() {
     let url = listed(&sandbox)["worktrees"][0]["issue"]["url"].clone();
     let call = format!("xdg-open {}", url.as_str().unwrap());
     sandbox.reply(&call, "exit 0");
-    let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "detail"]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &["dashboard", "--layout", "detail"]);
     terminal.wait_for("Tab & sync");
     terminal.wait_for("Write the guide");
     terminal.type_text("O");
@@ -262,7 +273,7 @@ fn it_warns_of_a_done_issue_until_its_commits_are_merged() {
     let folder = "home/moira.research";
     sandbox.moira_in(folder, &["link", "MOIRA-3"]);
     refresh(&sandbox);
-    let mut terminal = Terminal::start(&sandbox, &["dashboard", "--layout", "detail"]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &["dashboard", "--layout", "detail"]);
     terminal.wait_for("Research the API");
     assert!(!terminal.screen().contains("The Issue is done"));
 
@@ -294,7 +305,7 @@ fn a_new_token_works_once_the_user_refreshes() {
     let file = sandbox.dir("home/token");
     let token = fs::read_to_string(&file).unwrap();
     fs::remove_file(&file).unwrap();
-    let mut terminal = Terminal::start(&sandbox, &[]);
+    let mut terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.wait_for("moira-9-guide");
     terminal.type_text("r");
     // The message at the bottom, which comes once the refresh is over.
@@ -313,6 +324,7 @@ fn a_new_tab_shows_without_the_focus() {
     sandbox.worktree("home/moira", "feature");
     sandbox.moira_in("home/moira", &["list"]);
     sandbox.rex_service("active");
+    sandbox.reply(STATUS, "echo '{}'");
     sandbox.rex_finds(&[("window:1", Some("session:1"))]);
     let mut terminal = Terminal::start(&sandbox, &["dashboard"]);
     terminal.wait_for("feature");
@@ -349,9 +361,64 @@ fn it_goes_on_without_rex_and_with_the_state_of_a_newer_moira() {
 }
 
 #[test]
+fn it_says_when_rex_runs_without_the_daemon() {
+    let note = "daemon not running";
+    let sandbox = Sandbox::new();
+    let _events = sandbox.rex_events();
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.wait_for(note);
+
+    let daemon = Daemon::start(&sandbox);
+    terminal.wait_until_gone(note);
+    daemon.kill();
+    terminal.wait_for(note);
+
+    // While it stops, nobody can tell whether it runs.
+    sandbox.rex_service("deactivating");
+    terminal.wait_until_gone(note);
+    sandbox.rex_service("active");
+    terminal.wait_for(note);
+    sandbox.rex_service("inactive");
+    terminal.wait_until_gone(note);
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
+fn it_says_that_the_daemon_is_missing_next_to_open_tabs() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/moira");
+    sandbox.worktree("home/moira", "feature");
+    sandbox.moira_in("home/moira", &["list"]);
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("window:1", Some("session:1"))]);
+    let record = ["tab", "record", "feature", "--window", "window:1"];
+    sandbox.moira_in("home/moira", &record);
+    let mut terminal = Terminal::start(&sandbox, &[]);
+    terminal.wait_for("▣ 1");
+    terminal.wait_for("daemon not running");
+    terminal.type_text("q");
+    assert_eq!(terminal.wait().code(), Some(0));
+}
+
+#[test]
+fn it_never_calls_a_stopped_rex() {
+    let sandbox = Sandbox::new();
+    let terminal = Terminal::start_without_rex(&sandbox, &[]);
+    // The second time, it knows the answer of the first.
+    wait_until("it asked twice whether Rex runs", || {
+        let calls = sandbox.calls();
+        calls.iter().filter(|call| *call == LIST_SOCKETS).count() > 1
+    });
+    let screen = terminal.screen();
+    assert!(!screen.contains("daemon not running"), "{screen}");
+    assert_eq!(sandbox.rex_calls(), [""; 0]);
+}
+
+#[test]
 fn a_signal_gives_the_terminal_back() {
     let sandbox = Sandbox::new();
-    let terminal = Terminal::start(&sandbox, &[]);
+    let terminal = Terminal::start_without_rex(&sandbox, &[]);
     terminal.wait_for("No Projects yet");
     let pid = Pid::from_child(&terminal.child);
     kill_process(pid, Signal::TERM).unwrap();

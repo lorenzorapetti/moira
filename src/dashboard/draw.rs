@@ -85,7 +85,13 @@ fn notes(app: &App) -> Vec<Line<'static>> {
         notes.push(format!("and {more} more"));
     }
     let line = |note: String| Line::from(vec![" ⚠ ".red(), one_line(&note).dark_gray()]);
-    notes.into_iter().map(line).collect()
+    let mut lines: Vec<Line> = notes.into_iter().map(line).collect();
+    // Nothing failed, so it looks quieter, and the others don't push it out.
+    if app.lacks_daemon {
+        let note = "   daemon not running: moira doesn't notice new tabs";
+        lines.push(note.dark_gray().into());
+    }
+    lines
 }
 
 /// An error can have several lines.

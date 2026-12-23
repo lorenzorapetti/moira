@@ -320,6 +320,23 @@ fn why_the_tabs_are_unknown_is_never_left_out() {
 }
 
 #[test]
+fn a_missing_daemon() {
+    let mut app = busy();
+    app.lacks_daemon = true;
+    insta::assert_snapshot!(draw(&mut app));
+}
+
+#[test]
+fn that_the_daemon_is_missing_is_never_left_out() {
+    let mut app = busy();
+    app.snapshot.problems = (1..=5).map(|number| format!("problem {number}")).collect();
+    app.lacks_daemon = true;
+    let screen = draw(&mut app).to_string();
+    assert!(screen.contains("and 2 more"), "{screen}");
+    assert!(screen.contains("daemon not running"), "{screen}");
+}
+
+#[test]
 fn nothing_to_show() {
     insta::assert_snapshot!(draw(&mut app()));
 }
