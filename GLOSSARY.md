@@ -31,8 +31,12 @@ _Avoid_: Host, remote
 A Tracker account or a Forge's host, as something moira fetches from over the network. Several Projects can share one. Each source is fetched, and can fail, on its own.
 
 **State category**:
-A user-defined, ordered stage of an Issue (such as backlog, in progress, review, done), shared by every Project. Every tracker state maps to exactly one State category; the tracker's own state name is kept for display.
-_Avoid_: Status (that is the tracker's own name)
+A user-defined, ordered stage of an Issue (such as backlog, in progress, review, done), shared by every Project. Every Tracker state maps to exactly one State category, and keeps its own name and order where one Tracker's Issues are shown by themselves.
+_Avoid_: Status (for the Tracker's own, say Tracker state)
+
+**Tracker state**:
+A state of an Issue as its Tracker names and orders it, such as *Todo* or *In Review*. Teams, projects or repositories of one Tracker account can each have their own.
+_Avoid_: Status
 
 **Start**:
 Moving an Issue forward to a started State category and assigning it to me, done when work on it begins. An Issue already further along is never moved back. Where the Tracker has room for only one assignee, as in Linear, an Issue assigned to someone else stays theirs. Where the Tracker has no states between open and closed, as in a GitHub repository without planning statuses, the Issue is only assigned.
