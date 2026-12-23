@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::issue_branch::{self, Suggested};
 use crate::links;
-use crate::open::{self, ChosenSession, Destination, Opened, Request, Target};
+use crate::open::{self, ChosenSession, Destination, Request, Target};
 use crate::parallel;
 use crate::project;
 use crate::rex;
@@ -56,7 +56,7 @@ pub enum Opening {
         project: String,
         key: String,
         branch: String,
-        /// All Projects that list the Issue. None of them may have a Worktree for it.
+        /// All Projects that have the Issue. None of them may have a Worktree for it.
         sharing: Vec<String>,
     },
 }
@@ -116,6 +116,11 @@ impl Said {
             is_problem: true,
         }
     }
+
+    /// The user cancelled the question where the Tab of this branch goes.
+    pub fn no_tab(branch: &str) -> Self {
+        Self::fine(format!("{branch} got no Tab, and its Worktree stays"))
+    }
 }
 
 /// A session the user can choose for a Project.
@@ -146,6 +151,23 @@ pub enum Outcome {
     },
 }
 
+/// How opening a Worktree went, and what that changed.
+pub struct Opened {
+    pub outcome: Outcome,
+    /// The path of the Project the Worktree is new in, if it is.
+    pub new_in: Option<String>,
+}
+
+impl From<Outcome> for Opened {
+    /// Nothing is new.
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            new_in: None,
+        }
+    }
+}
+
 /// What to say about an error.
 pub fn describe(error: &Error) -> String {
     match error.kind {
@@ -154,10 +176,9 @@ pub fn describe(error: &Error) -> String {
     }
 }
 
-/// Makes or finds a Worktree and has the plugin open its Tab. Also returns whether the
-/// Worktree is new.
-pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
-    let refused = |reason: String| (Outcome::Refused(reason), false);
+/// Makes or finds a Worktree and has the plugin open its Tab.
+pub fn open(config: &Config, state: &State, order: Order) -> Opened {
+    let refused = |reason: String| Outcome::Refused(reason).into();
     let target = match &order.opening {
         Opening::Worktree(worktree) => {
             if let Err(reason) = worktree.check() {
@@ -179,7 +200,7 @@ pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
                 Ok(Some(Destination { project, branch })) => {
                     let name = project::name(config, &project);
                     let text = format!("{key} got a Worktree in the meantime: {branch} in {name}");
-                    return (Outcome::Over(vec![Said::problem(text)]), false);
+                    return Outcome::Over(vec![Said::problem(text)]).into();
                 }
                 Ok(None) => {}
             }
@@ -199,7 +220,7 @@ pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
         Ok(opened) => opened,
         Err(error) if error.kind == Kind::HooksNeedApproval => {
             let hooks = error.hooks;
-            return (Outcome::HooksNeeded { order, hooks }, false);
+            return Outcome::HooksNeeded { order, hooks }.into();
         }
         Err(error) => return refused(describe(&error)),
     };
@@ -208,7 +229,11 @@ pub fn open(config: &Config, state: &State, order: Order) -> (Outcome, bool) {
         destination: opened.destination(),
         path: opened.path,
     };
-    (go_to(config, worktree, said), opened.created)
+    let project = worktree.destination.project.clone();
+    Opened {
+        outcome: go_to(config, worktree, said),
+        new_in: opened.created.then_some(project),
+    }
 }
 
 /// A Worktree for this Issue in any of these Projects, by a stored link or a guess, as the
@@ -240,7 +265,7 @@ fn find_worktree(
     Ok(found.into_iter().flatten().next())
 }
 
-fn describe_opened(opened: &Opened) -> Vec<Said> {
+fn describe_opened(opened: &open::Opened) -> Vec<Said> {
     let created = format!("Created Worktree {}", opened.branch);
     let mut said: Vec<Said> = Vec::new();
     said.extend(opened.created.then(|| Said::fine(created)));
@@ -340,8 +365,11 @@ pub fn hand_off_to(worktree: &WorktreeAt, session: &ChosenSession) -> Vec<Said> 
 fn hand_off(destination: &Destination, session: Option<&ChosenSession>) -> Vec<Said> {
     let branch = &destination.branch;
     match open::hand_off(destination, session) {
-        Ok(warnings) if warnings.is_empty() => vec![Said::fine(format!("Opened {branch}"))],
-        Ok(warnings) => warnings.into_iter().map(Said::problem).collect(),
+        Ok(None) => vec![Said::no_tab(branch)],
+        Ok(Some(warnings)) if warnings.is_empty() => {
+            vec![Said::fine(format!("Opened {branch}"))]
+        }
+        Ok(Some(warnings)) => warnings.into_iter().map(Said::problem).collect(),
         Err(error) => vec![Said::problem(error.message)],
     }
 }

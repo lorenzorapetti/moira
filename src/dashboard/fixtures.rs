@@ -122,6 +122,7 @@ pub fn project(name: &str, worktrees: Vec<Worktree>) -> Row {
         worktrees,
         unmanaged: Vec::new(),
         account: Some("lab".to_owned()),
+        scope: Vec::new(),
         issues: Vec::new(),
         every_issue: Vec::new(),
         tracker: None,

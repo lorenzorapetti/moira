@@ -31,7 +31,7 @@ use signal_hook::low_level::emulate_default_handler;
 use crate::browser;
 use crate::clock;
 use crate::config::{Config, Layout};
-use crate::dashboard::actions::{NamesFound, Outcome, Said};
+use crate::dashboard::actions::{NamesFound, Opened, Outcome, Said};
 use crate::dashboard::app::{App, Effect, Snapshot};
 use crate::dashboard::desk::{Desk, RexReport};
 use crate::dashboard::schedule::{Reading, Refresh, Schedule};
@@ -57,8 +57,7 @@ enum Message {
     Rex(RexReport),
     /// The browser couldn't be opened, for this reason.
     NoBrowser(String),
-    /// With the path of the Project the Worktree is new in, if it is.
-    Opened(Outcome, Option<String>),
+    Opened(Opened),
     Started(Vec<Said>),
     NamesFound(NamesFound),
 }
@@ -197,7 +196,7 @@ impl Dashboard {
                 self.app.lacks_daemon = report.lacks_daemon;
             }
             Message::NoBrowser(reason) => self.app.say(reason, clock::now()),
-            Message::Opened(outcome, new_in) => {
+            Message::Opened(Opened { outcome, new_in }) => {
                 self.schedule.opened(new_in);
                 self.app.opened(outcome, clock::now());
             }
@@ -242,12 +241,11 @@ impl Dashboard {
                 }
             }),
             Effect::Open(order) => self.work(move |desk, sender| {
-                let (outcome, new_in) = desk.open(order);
-                let _ = sender.send(Message::Opened(outcome, new_in));
+                let _ = sender.send(Message::Opened(desk.open(order)));
             }),
             Effect::HandOff(worktree, session) => self.work(move |desk, sender| {
                 let said = desk.hand_off(&worktree, &session);
-                let _ = sender.send(Message::Opened(Outcome::Over(said), None));
+                let _ = sender.send(Message::Opened(Outcome::Over(said).into()));
             }),
             Effect::Start(to_start) => self.work(move |desk, sender| {
                 let _ = sender.send(Message::Started(desk.start(&to_start)));

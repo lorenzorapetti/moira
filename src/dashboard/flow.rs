@@ -12,7 +12,7 @@ use crate::keys::Action;
 pub struct Work {
     pub what: String,
     /// The dialog to go back to if it is refused.
-    start: Option<StartDialog>,
+    return_to: Option<StartDialog>,
     /// What was said about it before the user answered a question, to say it again.
     said: Vec<Said>,
 }
@@ -37,8 +37,12 @@ pub enum Pressed {
 }
 
 impl Flow {
-    fn begin(&mut self, what: String, start: Option<StartDialog>, said: Vec<Said>) {
-        self.work = Some(Work { what, start, said });
+    fn begin(&mut self, what: String, return_to: Option<StartDialog>, said: Vec<Said>) {
+        self.work = Some(Work {
+            what,
+            return_to,
+            said,
+        });
     }
 
     pub fn start(&mut self, to_start: ToStart) -> Effect {
@@ -47,14 +51,14 @@ impl Flow {
     }
 
     /// Opens a Worktree. The start dialog that led to it comes back if that is refused.
-    pub fn open(&mut self, order: Order, start: Option<StartDialog>) -> Effect {
+    pub fn open(&mut self, order: Order, return_to: Option<StartDialog>) -> Effect {
         let what = format!("Opening {}", order.opening.branch());
-        self.begin(what, start, Vec::new());
+        self.begin(what, return_to, Vec::new());
         Effect::Open(order)
     }
 
     /// Asks how to make the Worktree of an Issue.
-    pub fn ask_to_start(&mut self, dialog: StartDialog) -> Effect {
+    pub fn ask_for_worktree(&mut self, dialog: StartDialog) -> Effect {
         let query = dialog.query();
         self.dialog = Some(Dialog::Start(dialog));
         Effect::Suggest(query)
@@ -122,7 +126,7 @@ impl Flow {
     /// still there.
     pub fn names_found(&mut self, names: NamesFound) {
         let dialog = self.dialog.as_mut().or(self.waiting.as_mut());
-        let refused = self.work.as_mut().and_then(|work| work.start.as_mut());
+        let refused = self.work.as_mut().and_then(|work| work.return_to.as_mut());
         if let Some(start) = dialog.and_then(Dialog::start_mut).or(refused) {
             start.take_names(names);
         }
@@ -136,7 +140,7 @@ impl Flow {
 
     /// The same for a Worktree the user opened, which can lead to another question.
     pub fn opened(&mut self, outcome: Outcome, is_searching: bool) -> Vec<Said> {
-        let start = self.work.as_mut().and_then(|work| work.start.take());
+        let start = self.work.as_mut().and_then(|work| work.return_to.take());
         let (dialog, mut said) = match (outcome, start) {
             (Outcome::Over(said), _) => return self.done(said),
             (Outcome::Refused(reason), None) => return self.done(vec![Said::problem(reason)]),

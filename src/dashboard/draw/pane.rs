@@ -265,7 +265,7 @@ fn issue_lines(shown: &Shown, now: Time) -> Vec<Line<'static>> {
     let this = shown.worktree().map(|worktree| &worktree.path);
     let all = match &shown.item {
         Item::Issue { worktrees, .. } => worktrees.clone(),
-        Item::Worktree(_) => worktrees_of([shown.project()], |issue| issue.key == key),
+        Item::Worktree(_) => worktrees_of([shown.project()], |_, issue| issue.key == key),
     };
     let others = all.into_iter();
     let others: Vec<String> = others

@@ -230,7 +230,7 @@ current_cycle = true
 
 Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
 
-The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins. `[keys.new_worktree]` does the same for all its dialogs, with `confirm`, `cancel` and `next_field`:
+The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins. `[keys.new_worktree]` does the same for all its dialogs, with `confirm`, `cancel` and `next_field`, except that only `ctrl-c` quits from a dialog:
 
 ```toml
 [dashboard]

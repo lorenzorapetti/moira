@@ -20,8 +20,8 @@ pub struct StartDialog {
     pub key: String,
     pub title: String,
     /// Never empty. The user has to choose if there are several.
-    pub projects: Vec<Place>,
-    /// The paths of all Projects that list the Issue, also in other accounts.
+    pub projects: Vec<ProjectChoice>,
+    /// The paths of all Projects that have the Issue, also in other accounts.
     pub sharing: Vec<String>,
     pub chosen: Option<usize>,
     pub branch: Input,
@@ -34,8 +34,8 @@ pub struct StartDialog {
     pub problem: Option<String>,
 }
 
-/// A Project to choose.
-pub struct Place {
+/// A Project the user can choose.
+pub struct ProjectChoice {
     pub name: String,
     pub path: String,
 }
@@ -47,7 +47,12 @@ pub enum Field {
 }
 
 impl StartDialog {
-    pub fn new(key: String, title: String, projects: Vec<Place>, sharing: Vec<String>) -> Self {
+    pub fn new(
+        key: String,
+        title: String,
+        projects: Vec<ProjectChoice>,
+        sharing: Vec<String>,
+    ) -> Self {
         let is_clear = projects.len() == 1;
         Self {
             key,
@@ -75,7 +80,7 @@ impl StartDialog {
             projects: self
                 .projects
                 .iter()
-                .map(|place| place.path.clone())
+                .map(|project| project.path.clone())
                 .collect(),
         }
     }
@@ -322,9 +327,9 @@ impl Dialog {
                 start: Some(start), ..
             }) => Left::Back(Box::new(Self::Start(start))),
             Self::Session(mut dialog) => {
-                let branch = dialog.worktree.destination.branch;
-                let text = format!("{branch} got no Tab, and its Worktree stays");
-                dialog.said.push(Said::fine(text));
+                dialog
+                    .said
+                    .push(Said::no_tab(&dialog.worktree.destination.branch));
                 Left::Gone(dialog.said)
             }
         }

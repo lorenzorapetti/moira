@@ -684,6 +684,11 @@ fn enter_goes_to_the_tab_of_a_worktree() {
     terminal.type_text("\r");
     terminal.wait_for("▸ no Rex app is connected");
 
+    // The user cancelled what it asked.
+    sandbox.reply(&call, "echo null");
+    terminal.type_text("\r");
+    terminal.wait_for("▸ feature got no Tab, and its Worktree stays");
+
     // A row can be older than what the user did elsewhere. The branch is still there,
     // and gets no Worktree again.
     sandbox.run_in(
@@ -779,12 +784,17 @@ fn a_project_without_a_session_gets_the_one_the_user_chooses() {
 
 /// Another Project, `home/other`, with the same scope.
 fn share_the_scope(sandbox: &Sandbox) {
+    share_the_scope_unfetched(sandbox);
+    assert_eq!(refresh(sandbox).code, Some(0));
+}
+
+/// The same, but nothing is fetched for it yet.
+fn share_the_scope_unfetched(sandbox: &Sandbox) {
     sandbox.repo("home/other");
     let path = sandbox.path("home/other");
     let config = sandbox.read_config();
     let table = format!("[project.{path:?}]\naccount = \"lab\"\nscope = [\"MOIRA\"]\n");
     sandbox.config(&format!("{config}{table}"));
-    assert_eq!(refresh(sandbox).code, Some(0));
 }
 
 #[test]
@@ -812,6 +822,20 @@ fn a_shared_issue_never_gets_a_second_worktree() {
     // Now its row leads there.
     terminal.wait_for("moira-9-guide  ");
     sandbox.rex_service("inactive");
+    terminal.type_text("\r");
+    terminal.wait_for("▸ can't open a Tab: Rex isn't running");
+    assert!(!sandbox.dir(&format!("home/moira.{BRANCH}")).exists());
+}
+
+#[test]
+fn a_shared_issue_leads_to_a_worktree_in_a_project_not_fetched_yet() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    share_the_scope_unfetched(&sandbox);
+    sandbox.worktree("home/other", "moira-9-guide");
+    sandbox.rex_service("inactive");
+    let mut terminal = at_issue_9(&sandbox);
+    terminal.wait_for("moira-9-guide  ");
     terminal.type_text("\r");
     terminal.wait_for("▸ can't open a Tab: Rex isn't running");
     assert!(!sandbox.dir(&format!("home/moira.{BRANCH}")).exists());

@@ -216,6 +216,9 @@ pub struct Row {
     /// The name of the account of its Tracker, if it has one.
     #[serde(skip)]
     pub account: Option<String>,
+    /// Which part of that account is its Tracker. Empty without one.
+    #[serde(skip)]
+    pub scope: Vec<String>,
     /// My Issues that aren't done, cancelled or in a hidden state, with a Worktree or not.
     pub issues: Vec<ListedIssue>,
     /// The same of everybody's Issues, as they were when the dashboard last showed them.
@@ -236,6 +239,24 @@ impl Row {
     /// Whether its Tracker is in the account with this name.
     pub fn uses(&self, account: &str) -> bool {
         self.account.as_deref() == Some(account)
+    }
+
+    /// Whether an Issue of the other Project is one of this Project too, whatever each has
+    /// fetched or hides.
+    pub fn shares_issue(&self, other: &Self, key: &str) -> bool {
+        self.account.is_some()
+            && self.account == other.account
+            && match key.rsplit_once('-') {
+                Some((prefix, _)) => {
+                    let mut scope = self.scope.iter();
+                    scope.any(|part| part.eq_ignore_ascii_case(prefix))
+                }
+                // A number only means something in its repository.
+                None => match (self.scope.first(), other.scope.first()) {
+                    (Some(own), Some(other)) => own.eq_ignore_ascii_case(other),
+                    _ => false,
+                },
+            }
     }
 
     /// Whether the last refresh couldn't fetch this Issue of one of its Worktrees.
@@ -597,6 +618,11 @@ fn row(
         worktrees: with_details(config, &cached, path, records, listing.worktrees),
         unmanaged: listing.unmanaged,
         account: tracker.map(|tracker| tracker.name.as_str().to_owned()),
+        scope: cached
+            .scope
+            .iter()
+            .map(|part| part.as_str().to_owned())
+            .collect(),
         issues: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.mine)),
         every_issue: fetched.map_or_else(Vec::new, |fetched| issues(&fetched.every_issue.keys)),
         tracker: last(|fetched| &fetched.last),

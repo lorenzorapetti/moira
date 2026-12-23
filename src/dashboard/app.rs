@@ -11,7 +11,7 @@ use crate::config::{Config, Layout, StateCategory, Text, WORKTREES};
 use crate::dashboard::actions::{
     NameQuery, NamesFound, Opening, Order, Outcome, Said, ToStart, UPDATED, WorktreeAt,
 };
-use crate::dashboard::dialog::{Place, StartDialog};
+use crate::dashboard::dialog::{ProjectChoice, StartDialog};
 use crate::dashboard::flow::{Flow, Pressed, Work};
 use crate::dashboard::input::Input;
 use crate::dashboard::search::{Matches, search};
@@ -531,22 +531,23 @@ impl App {
         let Item::Issue { key, details, .. } = &shown.item else {
             return None;
         };
-        let places = shown.projects.iter().map(|project| Place {
+        let choices = shown.projects.iter().map(|project| ProjectChoice {
             name: project.name.clone(),
             path: project.path.clone(),
         });
-        let lists_it = |project: &&Row| {
+        let has_it = |project: &&Row| {
             let mut listed = project.issues.iter().chain(&project.every_issue);
             listed.any(|issue| issue.details.url == details.url)
+                || project.shares_issue(shown.project(), key)
         };
-        let sharing = self.snapshot.projects.iter().filter(lists_it);
+        let sharing = self.snapshot.projects.iter().filter(has_it);
         let dialog = StartDialog::new(
             (*key).to_owned(),
             details.title.clone(),
-            places.collect(),
+            choices.collect(),
             sharing.map(|project| project.path.clone()).collect(),
         );
-        Some(self.flow.ask_to_start(dialog))
+        Some(self.flow.ask_for_worktree(dialog))
     }
 
     /// The Issue of the selected row, or why it can't be Started.
@@ -805,7 +806,8 @@ impl App {
         let others = projects.iter().filter(|_| self.shows_every_issue);
         let others = others.map(|project| (project, &project.every_issue));
 
-        // Where each is listed. Projects that share the scope of a Tracker list the same ones.
+        // Where each is listed. Projects that share the scope of a Tracker list the same ones,
+        // once they are fetched.
         let mut found: Vec<Vec<(&Row, &ListedIssue)>> = Vec::new();
         let mut places: HashMap<&str, usize> = HashMap::new();
         for (project, issues) in mine.chain(others) {
@@ -827,10 +829,12 @@ impl App {
         let items = found.into_iter().filter_map(|listed| {
             // Another account can list it too, and even have its Worktree.
             let mut here = listed.iter().filter(|(project, _)| project.uses(account));
-            let (_, first) = here.next()?;
-            let worktrees = worktrees_of(projects, |issue| {
-                let details = issue.details.as_ref();
-                details.is_some_and(|details| details.url == first.details.url)
+            let (lister, first) = here.next()?;
+            let is_shared_by = |project: &Row| project.shares_issue(lister, &first.key);
+            let worktrees = worktrees_of(projects, |project, issue| match &issue.details {
+                Some(details) => details.url == first.details.url,
+                // Its Project may have fetched nothing yet.
+                None => issue.key == first.key && is_shared_by(project),
             });
             let is_shown = match self.issue_filter {
                 IssueFilter::All => true,
@@ -849,12 +853,14 @@ impl App {
                     let is_in = |project: &&Row| {
                         let mut listed = listed.iter();
                         listed.any(|(known, _)| known.path == project.path)
+                            || !project.missing && is_shared_by(project)
                     };
                     all.filter(|project| project.uses(account) && is_in(project))
                         .collect()
                 }
             };
-            let (details, fetched) = details_in(projects[0], &listed, &worktrees)?;
+            let (details, fetched) = details_in(projects[0], &listed, &worktrees)
+                .unwrap_or((&first.details, first.fetched));
             if details.kind.is_done_or_cancelled() {
                 return None;
             }
@@ -938,7 +944,7 @@ impl App {
 }
 
 /// What this Project says about an Issue that is listed in these and has these Worktrees,
-/// and when that was fetched.
+/// and when that was fetched. None if it hasn't fetched it.
 fn details_in<'a>(
     project: &Row,
     listed: &[(&'a Row, &'a ListedIssue)],

@@ -981,6 +981,7 @@ fn sharing(worktrees: [Vec<Worktree>; 3]) -> App {
     let mut projects: Vec<Row> = names
         .map(|(name, worktrees)| {
             let mut row = project(name, worktrees);
+            row.scope = vec!["ENG".to_owned()];
             row.issues = vec![
                 listed("ENG-1", "Gift cards", "Todo", StateKind::Open),
                 listed("ENG-2", "Refunds", "Todo", StateKind::Open),
@@ -1762,6 +1763,29 @@ fn enter_on_a_shared_issue_goes_to_the_worktree_its_row_shows() {
     select_issue(&mut app, "ENG-2");
     let effect = press(&mut app, KeyCode::Enter);
     assert_eq!(effect, Some(open_worktree("two", "eng-2-refunds")));
+}
+
+#[test]
+fn a_project_shares_an_issue_before_its_list_is_fetched() {
+    let mut found = refunds("two", false);
+    found.issue.as_mut().unwrap().details = None;
+    let mut app = sharing([vec![], vec![found], vec![]]);
+    let unfetched = &mut app.snapshot.projects[1];
+    unfetched.issues.clear();
+    unfetched.every_issue.clear();
+    select_issue(&mut app, "ENG-2");
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(open_worktree("two", "eng-2-refunds")));
+    app.opened(Outcome::Over(Vec::new()), NOW);
+
+    // The dialog offers it too, and its Worktrees are checked.
+    select_issue(&mut app, "ENG-1");
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(Effect::Suggest(query())));
+    app.names_found(names());
+    press(&mut app, KeyCode::Down);
+    let effect = press(&mut app, KeyCode::Enter);
+    assert_eq!(effect, Some(order("one", "eng-1-gift-cards")));
 }
 
 #[test]

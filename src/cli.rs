@@ -878,7 +878,8 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
     warn(&opened.warnings);
     warn(&opened.writes.failures());
     if hand_off {
-        warn(&open::hand_off(&opened.destination(), None)?);
+        // A user who cancelled a question of the plugin knows that there is no Tab.
+        warn(&open::hand_off(&opened.destination(), None)?.unwrap_or_default());
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::daemon;
 use crate::dashboard::actions::{
-    self, NameQuery, NamesFound, Order, Outcome, Said, ToStart, WorktreeAt,
+    self, NameQuery, NamesFound, Opened, Order, Outcome, Said, ToStart, WorktreeAt,
 };
 use crate::dashboard::app::{OpenTabs, Snapshot};
 use crate::dashboard::schedule::{Reading, Refresh};
@@ -147,16 +147,12 @@ impl Desk {
         }
     }
 
-    /// Opens a Worktree, and returns the Project it is new in, if it is.
-    pub fn open(&self, order: Order) -> (Outcome, Option<String>) {
+    pub fn open(&self, order: Order) -> Opened {
         let config = &*self.config();
-        let state = match self.read_state(config) {
-            (state, None) => state,
-            (_, Some(error)) => return (Outcome::Refused(actions::describe(&error)), None),
-        };
-        let project = order.opening.project().to_owned();
-        let (outcome, is_new) = actions::open(config, &state, order);
-        (outcome, is_new.then_some(project))
+        match self.read_state(config) {
+            (state, None) => actions::open(config, &state, order),
+            (_, Some(error)) => Outcome::Refused(actions::describe(&error)).into(),
+        }
     }
 
     /// Opens the Tab of a Worktree in the session the user chose.

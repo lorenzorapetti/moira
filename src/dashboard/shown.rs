@@ -148,7 +148,7 @@ pub fn names(projects: &[&Row]) -> String {
 /// among them those with a PR, and then those that could have one.
 pub fn worktrees_of<'a>(
     projects: impl IntoIterator<Item = &'a Row>,
-    is_wanted: impl Fn(&Issue) -> bool,
+    is_wanted: impl Fn(&Row, &Issue) -> bool,
 ) -> Vec<(&'a Row, &'a Worktree)> {
     let projects = projects.into_iter();
     let worktrees = projects.flat_map(|project| {
@@ -159,7 +159,8 @@ pub fn worktrees_of<'a>(
     });
     let mut found: Vec<(_, (&Row, &Worktree))> = worktrees
         .filter_map(|(project, worktree)| {
-            let issue = worktree.issue.as_ref().filter(|issue| is_wanted(issue))?;
+            let issue = worktree.issue.as_ref();
+            let issue = issue.filter(|issue| is_wanted(project, issue))?;
             let place = match worktree.known_pr() {
                 KnownPr::Is(_) => 0,
                 KnownPr::Unknown => 1,

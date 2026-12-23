@@ -9,12 +9,12 @@ use serde_json::json;
 use crate::cache;
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::issue_branch::{self, Asked};
+use crate::issue_branch::{self, Asked, IssueBranch};
 use crate::links;
 use crate::project;
 use crate::rex;
 use crate::start::{self, Writes};
-use crate::state::{State, Store};
+use crate::state::{self, State, Store};
 use crate::wt::{Hooks, Switch, Switched, Wt};
 
 /// What to open.
@@ -98,58 +98,15 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     let (state, project, folder) = find_project(config, &store, request)?;
     let wt = Wt::find()?;
     let records = &state.projects[&project];
-    let mut key = match request.target {
-        Target::KeyOrBranch(text) => {
-            let format = config.key_format(&project);
-            format.and_then(|format| format.parse(text))
-        }
-        Target::Branch(_) => None,
-        Target::NewFor { key, .. } => Some(links::parse_key(config, &project, key)?),
-    };
-    // A branch can be named like a key. Its own link says what it is for.
-    let named = match request.target {
-        Target::KeyOrBranch(text)
-            if key.is_some() && project::find_branch(&project, text)?.here =>
-        {
-            Some(text)
-        }
-        _ => None,
-    };
-    let linked = named.and_then(|branch| records.issue_key(branch));
-    if linked.is_some() && linked != key.as_deref() {
-        key = None;
-    }
-    let mut warnings = Vec::new();
-    let branch = match &key {
-        Some(key) => {
-            let asked = Asked {
-                project: &project,
-                records,
-                key,
-                named,
-            };
-            if let Target::NewFor { branch, .. } = request.target {
-                issue_branch::check_not_taken(&asked, branch)?;
-                // It is for something else, and a Start needs a new one.
-                if wt.list(&project)?.has_worktree(branch) {
-                    let message = format!(
-                        "{branch} already has a Worktree: choose another name, or link it to \
-                         {key} with `moira link` first"
-                    );
-                    return Err(Error::new(Kind::Usage, message));
-                }
-                branch.to_owned()
-            } else {
-                let chosen = issue_branch::choose(config, &wt, &asked)?;
-                warnings.extend(chosen.warnings);
-                chosen.branch
-            }
-        }
-        None => match request.target {
-            Target::KeyOrBranch(branch)
-            | Target::Branch(branch)
-            | Target::NewFor { branch, .. } => branch.to_owned(),
-        },
+    let Chosen {
+        branch,
+        key,
+        is_named,
+        mut warnings,
+    } = match request.target {
+        Target::KeyOrBranch(text) => choose(config, &wt, &project, records, text)?,
+        Target::Branch(branch) => Chosen::only_branch(branch),
+        Target::NewFor { key, branch } => choose_new(config, &wt, &project, records, key, branch)?,
     };
     let branch = branch.as_str();
     project::check_branch_name(branch)?;
@@ -178,7 +135,7 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
         warnings.extend(links::store_opened(&store, &project, branch, key, seen));
     }
     // A branch opened by its own name isn't the user naming the Issue.
-    let starts = switched.created && named.is_none() && request.start;
+    let starts = switched.created && !is_named && request.start;
     let writes = match &key {
         Some(key) if starts && config.starts_on_open(&project) => start::run(config, &project, key),
         _ => Writes::default(),
@@ -218,12 +175,98 @@ pub fn open(config: &Config, request: &Request) -> Result<Opened, Error> {
     })
 }
 
+/// What a target turned out to mean.
+struct Chosen {
+    branch: String,
+    /// The Issue it is for, if the target says so.
+    key: Option<String>,
+    /// The branch has exactly the name the user typed, which looks like a key.
+    is_named: bool,
+    warnings: Vec<String>,
+}
+
+impl Chosen {
+    fn only_branch(branch: &str) -> Self {
+        Self {
+            branch: branch.to_owned(),
+            key: None,
+            is_named: false,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Chooses the branch for the key of an Issue, or else takes the text for a branch.
+fn choose(
+    config: &Config,
+    wt: &Wt,
+    project: &str,
+    records: &state::Project,
+    text: &str,
+) -> Result<Chosen, Error> {
+    let format = config.key_format(project);
+    let Some(key) = format.and_then(|format| format.parse(text)) else {
+        return Ok(Chosen::only_branch(text));
+    };
+    // A branch can be named like a key. Its own link says what it is for.
+    let is_named = project::find_branch(project, text)?.here;
+    let named = is_named.then_some(text);
+    let linked = named.and_then(|branch| records.issue_key(branch));
+    if linked.is_some_and(|linked| linked != key) {
+        return Ok(Chosen::only_branch(text));
+    }
+    let asked = Asked {
+        project,
+        records,
+        key: &key,
+        named,
+    };
+    let IssueBranch { branch, warnings } = issue_branch::choose(config, wt, &asked)?;
+    Ok(Chosen {
+        branch,
+        key: Some(key),
+        is_named,
+        warnings,
+    })
+}
+
+/// Takes the branch the user chose for an Issue, if it isn't for something else.
+fn choose_new(
+    config: &Config,
+    wt: &Wt,
+    project: &str,
+    records: &state::Project,
+    key: &str,
+    branch: &str,
+) -> Result<Chosen, Error> {
+    let key = links::parse_key(config, project, key)?;
+    let asked = Asked {
+        project,
+        records,
+        key: &key,
+        named: None,
+    };
+    issue_branch::check_not_taken(&asked, branch)?;
+    // A Start needs a new one.
+    if wt.list(project)?.has_worktree(branch) {
+        let message = format!(
+            "{branch} already has a Worktree: choose another name, or link it to {key} with \
+             `moira link` first"
+        );
+        return Err(Error::new(Kind::Usage, message));
+    }
+    Ok(Chosen {
+        key: Some(key),
+        ..Chosen::only_branch(branch)
+    })
+}
+
 /// Has the Rex plugin go to the Tab of the Worktree or make one (ADR 0002). Returns what
-/// the plugin couldn't do.
+/// the plugin couldn't do, or None if the user cancelled a question of it.
 pub fn hand_off(
     destination: &Destination,
     session: Option<&ChosenSession>,
-) -> Result<Vec<String>, Error> {
+) -> Result<Option<Vec<String>>, Error> {
     let mut args = json!({
         "target": destination.branch,
         "as_branch": true,
@@ -241,10 +284,9 @@ pub fn hand_off(
         |reason: String| Error::new(Kind::RexUnavailable, format!("can't open a Tab: {reason}"));
     let stdout =
         rex::run_action("moira_open", &args).map_err(|unavailable| failed(unavailable.reason()))?;
-    // Null if the user cancelled a question of the plugin.
     let result: Option<HandedOff> = serde_json::from_slice(&stdout)
         .map_err(|error| failed(format!("can't read the plugin's answer: {error}")))?;
-    Ok(result.map(|result| result.warnings).unwrap_or_default())
+    Ok(result.map(|result| result.warnings))
 }
 
 /// What the plugin's `moira_open` returns, as far as moira needs it.
