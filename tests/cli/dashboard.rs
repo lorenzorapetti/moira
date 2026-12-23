@@ -505,7 +505,7 @@ fn a_started_github_issue_keeps_its_place() {
 }
 
 /// This long ago, as the Trackers write a time.
-fn ago(time: Duration) -> String {
+fn time_before_now(time: Duration) -> String {
     let then = OffsetDateTime::now_utc() - time;
     then.format(&Rfc3339).expect("it is a time of this era")
 }
@@ -537,7 +537,7 @@ fn wait_for_facts(sandbox: &Sandbox, always: &[&str], of_everybody: &[&str]) {
 fn it_shows_what_else_linear_says_about_an_issue() {
     let linear = Linear::start();
     let mut mine = Linear::fixture("mine");
-    mine["data"]["issues"]["nodes"][0]["updatedAt"] = json!(ago(TWO_HOURS));
+    mine["data"]["issues"]["nodes"][0]["updatedAt"] = json!(time_before_now(TWO_HOURS));
     let operation = Linear::operation("Issues");
     linear.server.reply(&operation, 200, &mine.to_string());
     let sandbox = linear::sandbox(&linear);
@@ -549,7 +549,7 @@ fn it_shows_what_else_orbit_says_about_an_issue() {
     let orbit = Orbit::start();
     orbit.has_every_issue();
     let mut mine: Value = serde_json::from_str(&crate::http::fixture("mine_1")).unwrap();
-    mine["items"][0]["updated_at"] = json!(ago(TWO_HOURS));
+    mine["items"][0]["updated_at"] = json!(time_before_now(TWO_HOURS));
     orbit.server.reply(&Orbit::mine(), 200, &mine.to_string());
     let sandbox = sandbox(&orbit);
     // Orbit knows labels and people by their IDs.
@@ -562,7 +562,7 @@ fn it_shows_what_else_github_says_about_an_issue() {
     let github = Github::start();
     let mut mine = Github::fixture("mine");
     let issues = &mut mine["data"]["repository"]["issues"];
-    issues["nodes"][0]["updatedAt"] = json!(ago(TWO_HOURS));
+    issues["nodes"][0]["updatedAt"] = json!(time_before_now(TWO_HOURS));
     github.answers("Issues", &mine);
     let sandbox = github::sandbox(&github);
     wait_for_facts(&sandbox, &["2h ago", "bug +1"], &["octocat +1"]);

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use crate::error::Error;
 
 /// A list that comes in one piece.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Nodes<T> {
     pub nodes: Vec<T>,
 }

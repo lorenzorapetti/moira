@@ -31,7 +31,7 @@ const TABS_WIDTH: usize = 6;
 const PRIORITY_WIDTH: usize = 10;
 const LABELS_WIDTH: usize = 14;
 /// From this many columns on, there is room for the labels.
-const WIDE: usize = 110;
+const WIDTH_WITH_LABELS: usize = 110;
 
 /// A column of the table layout. Each holds two facts that belong together, one above
 /// the other.
@@ -139,7 +139,7 @@ impl Look {
         let mut fixed = Vec::new();
         if shows_issues {
             fixed.push((Column::Priority, PRIORITY_WIDTH));
-            if width >= WIDE {
+            if width >= WIDTH_WITH_LABELS {
                 fixed.push((Column::Labels, LABELS_WIDTH));
             }
         }
@@ -299,9 +299,10 @@ impl Column {
             }
             Self::Issue => issue_cells(app, shown, now),
             Self::Priority => {
-                let Some(extra) = shown.item.details().map(|details| &details.extra) else {
+                let Some(details) = shown.item.details() else {
                     return Default::default();
                 };
+                let extra = &details.extra;
                 let updated = extra.updated_at.map(|at| ago(now.saturating_sub(at)));
                 [
                     extra.priority.map(priority).unwrap_or_default().into(),
@@ -309,9 +310,10 @@ impl Column {
                 ]
             }
             Self::Labels => {
-                let Some(extra) = shown.item.details().map(|details| &details.extra) else {
+                let Some(details) = shown.item.details() else {
                     return Default::default();
                 };
+                let extra = &details.extra;
                 // Mine are all mine.
                 let assignees: &[String] = if app.shows_every_issue {
                     &extra.assignees

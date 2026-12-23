@@ -3,6 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
 use crate::clock::{self, Time};
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -11,9 +15,6 @@ use crate::start::{self, Rules, Skip, Started};
 use crate::token::Token;
 use crate::tracker::facts::{Dated, forget_wrong};
 use crate::tracker::{Extra, Issue, Position, Priority, State, Tracker};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 pub struct Orbit {
     client: Client,
@@ -136,7 +137,7 @@ struct Task {
     label_ids: Vec<String>,
     /// Such as `high`, or `none`.
     #[serde(default)]
-    priority: String,
+    priority: Option<String>,
     /// As in RFC 3339.
     #[serde(default)]
     updated_at: Option<String>,
@@ -302,52 +303,45 @@ impl Orbit {
 
     /// The names of what has these IDs in the list at this path, in their order. What
     /// Orbit doesn't name is left out. It reads the list for an ID it doesn't know yet,
-    /// once in a run.
-    fn names<T: Named + DeserializeOwned>(
-        &self,
-        path: &str,
-        ids: &[String],
-    ) -> Result<Vec<String>, Error> {
+    /// once in a run. The names are only for show, so a list that can't be read, by this
+    /// token or right now, leaves the names it had and is no error.
+    fn names<T: Named + DeserializeOwned>(&self, path: &str, ids: &[String]) -> Vec<String> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        self.with_facts(|facts| {
-            let known = facts.names.get(path).and_then(Dated::fresh);
-            let knows_all = known.is_some_and(|known| ids.iter().all(|id| known.contains_key(id)));
-            if !knows_all && facts.names_read.insert(path.to_owned()) {
-                let listed: Result<Vec<T>, Error> = self.pages(path, &[("limit", "100")], "names");
-                let listed = match listed {
-                    // A token that can't see them is still good for the Issues.
-                    Err(error) if matches!(error.kind, Kind::NotFound | Kind::Auth) => Vec::new(),
-                    listed => listed?,
-                };
+        let mut facts = self.lock_facts();
+        let known = facts.names.get(path).and_then(Dated::fresh);
+        let knows_all = known.is_some_and(|known| ids.iter().all(|id| known.contains_key(id)));
+        if !knows_all && facts.names_read.insert(path.to_owned()) {
+            let listed: Result<Vec<T>, Error> = self.pages(path, &[("limit", "100")], "names");
+            if let Ok(listed) = listed {
                 let names = listed.into_iter().map(Named::into_id_and_name).collect();
                 facts.names.insert(path.to_owned(), Dated::new(names));
             }
-            let known = facts.names.get(path).map(Dated::value);
-            let names = ids.iter().filter_map(|id| known?.get(id).cloned());
-            Ok(names.collect())
-        })
+        }
+        let known = facts.names.get(path).map(Dated::value);
+        let names = ids.iter().filter_map(|id| known?.get(id).cloned());
+        names.collect()
     }
 
     /// What else there is to show about a task.
-    fn extra(&self, me: &Me, task: &Task) -> Result<Extra, Error> {
+    fn extra(&self, me: &Me, task: &Task) -> Extra {
         let workspace = format!("/workspaces/{}", me.workspace_id);
         let labels = format!("{workspace}/projects/{}/labels", task.project_id);
         let members = format!("{workspace}/members");
-        Ok(Extra {
-            priority: match task.priority.as_str() {
-                "urgent" => Some(Priority::Urgent),
-                "high" => Some(Priority::High),
-                "medium" => Some(Priority::Medium),
-                "low" => Some(Priority::Low),
+        Extra {
+            priority: match task.priority.as_deref() {
+                Some("urgent") => Some(Priority::Urgent),
+                Some("high") => Some(Priority::High),
+                Some("medium") => Some(Priority::Medium),
+                Some("low") => Some(Priority::Low),
                 // `none`, or one a newer Orbit added.
                 _ => None,
             },
             updated_at: task.updated_at.as_deref().and_then(clock::parse),
-            labels: self.names::<Label>(&labels, &task.label_ids)?,
-            assignees: self.names::<Member>(&members, &task.assignee_ids)?,
-        })
+            labels: self.names::<Label>(&labels, &task.label_ids),
+            assignees: self.names::<Member>(&members, &task.assignee_ids),
+        }
     }
 
     /// Reads `what` is at this path. Orbit doesn't tell what is missing from
@@ -414,7 +408,7 @@ impl Orbit {
     fn issue(&self, me: &Me, task: Task) -> Result<Issue, Error> {
         let state = self.state(me, &task.project_id, &task.status_id)?;
         let current_cycle = self.current_cycle(me, &task.project_id)?;
-        let extra = self.extra(me, &task)?;
+        let extra = self.extra(me, &task);
         Ok(task.into_issue(state, current_cycle.as_deref(), extra))
     }
 
@@ -449,7 +443,7 @@ impl Orbit {
         let plan = rules.plan(&state, stays_assigned, || {
             self.find_state(me, &task.project_id, |states| rules.target(states))
         })?;
-        let extra = self.extra(me, &task)?;
+        let extra = self.extra(me, &task);
         let issue = task
             .clone()
             .into_issue(state, current_cycle.as_deref(), extra);

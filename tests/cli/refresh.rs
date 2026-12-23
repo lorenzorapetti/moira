@@ -404,6 +404,18 @@ fn a_project_the_token_no_longer_sees_is_not_found() {
 
 /// Their names are only for the dashboard.
 #[test]
+fn labels_and_members_that_cannot_be_read_now_still_leave_the_issues() {
+    let orbit = Orbit::start();
+    orbit.server.reply(&Orbit::labels(), 500, "{}");
+    orbit.server.reply(&Orbit::members(), 500, "{}");
+    let sandbox = sandbox(&orbit);
+
+    assert_refreshed(&sandbox.moira(&["refresh", "--json"]));
+
+    assert_eq!(list(&sandbox, &orbit)["projects"][0]["issues"], my_issues());
+}
+
+#[test]
 fn a_token_that_cannot_read_labels_or_members_still_gets_the_issues() {
     let orbit = Orbit::start();
     orbit.fails(&Orbit::labels(), 404, "not_found");

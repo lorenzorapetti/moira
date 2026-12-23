@@ -239,15 +239,10 @@ struct LinearIssue {
     #[serde(default, rename = "updatedAt")]
     updated_at: Option<String>,
     #[serde(default)]
-    labels: Labels,
+    labels: Option<Nodes<Named>>,
     /// By another name than where moira also asks who that is.
     #[serde(default, rename = "assignedTo")]
     assignee: Option<Named>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-struct Labels {
-    nodes: Vec<Named>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -475,17 +470,16 @@ impl LinearIssue {
     fn into_issue(self) -> Issue {
         let state = self.state.into_state();
         let current = self.team.active_cycle;
-        let priorities = [
-            Priority::Urgent,
-            Priority::High,
-            Priority::Medium,
-            Priority::Low,
-        ];
-        let mut priorities = [1.0, 2.0, 3.0, 4.0].into_iter().zip(priorities);
-        let priority = priorities.find(|(number, _)| *number == self.priority);
-        let labels = self.labels.nodes.into_iter();
+        let labels = self.labels.into_iter().flat_map(|labels| labels.nodes);
         let extra = Extra {
-            priority: priority.map(|(_, priority)| priority),
+            priority: match self.priority {
+                1.0 => Some(Priority::Urgent),
+                2.0 => Some(Priority::High),
+                3.0 => Some(Priority::Medium),
+                4.0 => Some(Priority::Low),
+                // None, or one a newer Linear added.
+                _ => None,
+            },
             updated_at: self.updated_at.as_deref().and_then(clock::parse),
             labels: labels.map(|label| label.name).collect(),
             assignees: self.assignee.into_iter().map(|user| user.name).collect(),
