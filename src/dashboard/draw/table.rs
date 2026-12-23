@@ -160,7 +160,7 @@ impl Look {
         let lines = match self {
             Self::List => {
                 let mut line = summary_line(app, shown, now);
-                line.spans.insert(0, mark(is_selected));
+                line.spans.insert(0, selection_mark(is_selected));
                 vec![line]
             }
             Self::Table(columns) => {
@@ -184,7 +184,7 @@ impl Look {
 }
 
 /// What every line of the selected row starts with, or the room for it.
-fn mark(is_selected: bool) -> Span<'static> {
+fn selection_mark(is_selected: bool) -> Span<'static> {
     if is_selected {
         "▌".cyan()
     } else {
@@ -198,7 +198,7 @@ fn in_columns(
     is_selected: bool,
     cells: impl Iterator<Item = (Line<'static>, usize)>,
 ) -> Line<'static> {
-    let mut spans = vec![mark(is_selected), " ".repeat(MARGIN - 1).into()];
+    let mut spans = vec![selection_mark(is_selected), " ".repeat(MARGIN - 1).into()];
     for (at, (cell, width)) in cells.enumerate() {
         if at > 0 {
             spans.push(" ".repeat(GAP).into());
@@ -223,14 +223,16 @@ fn fit(line: Line<'static>, width: usize) -> Vec<Span<'static>> {
     for span in spans {
         let mut text = String::new();
         for character in span.content.chars() {
-            let needs = Span::raw(character.to_string()).width();
-            if needs > room {
+            text.push(character);
+            // Of the text so far, because some characters change how wide the one before
+            // them is.
+            if Span::raw(text.as_str()).width() > room {
+                text.pop();
                 is_full = true;
                 break;
             }
-            room -= needs;
-            text.push(character);
         }
+        room -= Span::raw(text.as_str()).width();
         kept.push(Span::styled(text, span.style));
         if is_full {
             break;
@@ -275,16 +277,18 @@ impl Column {
                 let Some(worktree) = worktree else {
                     return Default::default();
                 };
-                let has_missed = project.has_missed_pr(worktree);
-                let mark = has_missed.then(|| failure_mark(worktree.pr_fetched, now));
-                [
-                    pr_line(worktree, mark),
-                    checks_line(worktree.pr.as_ref()).unwrap_or_default(),
-                ]
+                let checks = checks_line(worktree.pr.as_ref());
+                let mut below = checks.map(|line| line.spans).unwrap_or_default();
+                // Below, where it always fits: the number and the state can fill the
+                // column.
+                if worktree.pr.is_some() && project.has_missed_pr(worktree) {
+                    below.push(failure_mark(worktree.pr_fetched, now));
+                }
+                [pr_line(worktree), spaced(below)]
             }
             Self::Tabs => {
                 let tabs = worktree.and_then(|worktree| tabs_line(&worktree.tabs, &app.tabs));
-                [tabs.unwrap_or_default(), stale_line(app, shown, now)]
+                [tabs.unwrap_or_default(), row_age(app, shown, now)]
             }
         }
     }
@@ -308,14 +312,13 @@ fn worktree_line(app: &App, shown: &Shown, style: Style) -> Line<'static> {
 fn issue_cells(app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
     let [_, _, in_key, in_title] = &shown.matches;
     let by_state = app.grouping() == Grouping::State;
-    let state = |details: &Details| Line::from(details.state.clone().fg(kind_color(details.kind)));
     let mut about = Vec::new();
     let title = match &shown.item {
         Item::Issue { key, details, .. } => {
             about.push(highlight(key, in_key, Style::new().dark_gray()).into());
             // The title of the group says it already.
             if !by_state {
-                about.push(state(details));
+                about.push(state(details).into());
             }
             highlight(&details.title, in_title, Style::new().bold()).into()
         }
@@ -329,7 +332,7 @@ fn issue_cells(app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
                     // The title of the group says it already, unless the Tracker has its
                     // own name for the State category.
                     if !(by_state && details.is_state_named_like_category()) {
-                        about.push(state(details));
+                        about.push(state(details).into());
                     }
                     highlight(&details.title, in_title, Style::new()).into()
                 }
@@ -347,6 +350,11 @@ fn issue_cells(app: &App, shown: &Shown, now: Time) -> [Line<'static>; 2] {
         below.spans.extend(part.spans);
     }
     [title, below]
+}
+
+/// The state of an Issue in its Tracker, in the colour of its kind.
+fn state(details: &Details) -> Span<'static> {
+    details.state.clone().fg(kind_color(details.kind))
 }
 
 /// The key of the Issue of a Worktree, with what there is to say about the link.
@@ -377,9 +385,8 @@ fn linked_key(shown: &Shown, issue: &Issue, style: Style, now: Time) -> Line<'st
     line
 }
 
-/// The PR of a Worktree, or why there is none to show. The mark is for a PR that
-/// couldn't be looked up again.
-fn pr_line(worktree: &Worktree, failure_mark: Option<Span<'static>>) -> Line<'static> {
+/// The PR of a Worktree, or why there is none to show.
+fn pr_line(worktree: &Worktree) -> Line<'static> {
     let Some(pr) = &worktree.pr else {
         return match worktree.pr_lookup {
             PrLookup::Failed { .. } => "⚠ unknown".red().into(),
@@ -387,20 +394,18 @@ fn pr_line(worktree: &Worktree, failure_mark: Option<Span<'static>>) -> Line<'st
             PrLookup::Done | PrLookup::NoForge => Line::default(),
         };
     };
-    let mut parts = vec![format!("#{}", pr.number).into(), pr_state(pr)];
-    parts.extend(failure_mark);
-    spaced(parts)
+    spaced(vec![format!("#{}", pr.number).into(), pr_state(pr)])
 }
 
 /// How old the oldest is that was fetched for the row, only if that is too old to trust.
-fn stale_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
+fn row_age(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let project = shown.project();
     if app.is_fetching_for(shown) {
         return spinner(now).to_string().cyan().into();
     }
     let worktree = match &shown.item {
         Item::Worktree(worktree) => worktree,
-        Item::Issue { fetched, .. } => return stale(*fetched, now),
+        Item::Issue { fetched, .. } => return age_if_old(*fetched, now),
     };
     // A Tracker has nothing to do with a row without an Issue.
     let tracker = project.tracker.as_ref().zip(worktree.issue.as_ref());
@@ -422,11 +427,11 @@ fn stale_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
     let Some(oldest) = oldest.or_else(|| missed.into_iter().min()) else {
         return Line::default();
     };
-    stale(oldest, now)
+    age_if_old(oldest, now)
 }
 
 /// The age of something fetched, unless it is new enough.
-fn stale(fetched: Option<Time>, now: Time) -> Line<'static> {
+fn age_if_old(fetched: Option<Time>, now: Time) -> Line<'static> {
     let Some(at) = fetched else {
         return "never".dark_gray().into();
     };
@@ -447,8 +452,7 @@ fn summary_line(app: &App, shown: &Shown, now: Time) -> Line<'static> {
             let mut spans = highlight(key, in_key, Style::new().bold());
             // The title of the group says it already.
             if !by_state {
-                let state = details.state.clone().fg(kind_color(details.kind));
-                spans.extend([" ".into(), state]);
+                spans.extend([" ".into(), state(details)]);
             }
             spans.push(" ".into());
             spans.extend(highlight(&details.title, in_title, Style::new()));

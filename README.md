@@ -254,16 +254,16 @@ In the table layout a row has two lines, and each column holds two facts that be
 | Column | First line | Second line |
 | --- | --- | --- |
 | worktree | The branch. For an Issue without a Worktree, `⏎ to start` | Its changes |
-| issue | The title of the Issue, or `no issue` | Its key and its state in the Tracker. Grouped by state, also the Project |
+| issue | The title of the Issue, or `no issue` | Its key and its state in the Tracker. Grouped by state, the Project, without the state if the title of the group says it already |
 | PR | Its number and state | Its checks |
-| tabs | The open Tabs | How old the row is, only when that is too old to trust |
+| tabs | The open Tabs | How old the row is, only when that is too old to trust. While the row is fetched, a spinner |
 
 The Worktrees have the worktree column first, and the view of an account the issue column. What has nothing to say is left empty, except that a Worktree without changes says `clean`.
 
 - **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
 - **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees in the Project. An Issue that was never fetched has its key in place of the title. In the view of an account, `+1` after the branch counts its other Worktrees.
 - **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
-- **Age:** how long ago the Tracker and the Forge last answered. The one at the top right is for all of them: yellow from 2 min, red with `⚠` from 10 min. A row only has its own below its Tabs from 10 min, or `never`. If one of them fails, only what it couldn't fetch has a `⚠` in its column, with the age of what it still shows, and a line at the bottom says why.
+- **Age:** how long ago the Tracker and the Forge last answered. The one at the top right is for all of them: yellow from 2 min, red with `⚠` from 10 min. A row only has its own below its Tabs from 10 min, or `never`. If one of them fails, only what it couldn't fetch has a `⚠` in its column, with the age of what it still shows: after the key of an Issue, and below a PR. A line at the bottom says why.
 
 While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min, or at the interval if it is longer. `"off"` leaves only `r` and pressing `a`.
 

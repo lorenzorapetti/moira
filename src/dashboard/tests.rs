@@ -411,9 +411,54 @@ fn a_forge_that_fails_says_so_for_the_prs() {
     });
     let screen = draw(&mut app).to_string();
     // With how old that is.
-    assert!(screen.contains("#51 open ⚠ 3h"), "{screen}");
+    assert!(screen.contains("#51 open"), "{screen}");
+    // Below it, with how old that is.
+    assert!(screen.contains("◌ 5/7 ⚠ 3h"), "{screen}");
     assert!(screen.contains("⚠ unknown"), "{screen}");
     assert!(screen.contains("Empty the cart"), "{screen}");
+}
+
+#[test]
+fn a_pr_that_could_not_be_looked_up_says_so_however_long_it_is() {
+    let mut shop = shop();
+    shop.worktrees[0].pr.as_mut().unwrap().number = 15200;
+    shop.worktrees[0].pr_lookup = PrLookup::Failed {
+        error: Error::new(Kind::Unavailable, "GitHub can't be reached"),
+    };
+    shop.worktrees[0].pr_fetched = Some(NOW - 3 * 60 * MINUTE);
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![shop],
+        ..Snapshot::default()
+    });
+    let screen = draw_at(&mut app, 90, NOW).to_string();
+    assert!(screen.contains("#15200 open"), "{screen}");
+    assert!(screen.contains("⚠ 3h"), "{screen}");
+}
+
+#[test]
+fn a_cell_that_is_cut_off_leaves_the_next_column_in_its_place() {
+    let mut shop = shop();
+    let details = shop.worktrees[0].issue.as_mut().unwrap().details.as_mut();
+    // The heart is two characters, and as wide as two letters.
+    details.unwrap().title =
+        "Fix \u{2764}\u{fe0f} the login of everybody who can't get in".to_owned();
+    let mut app = app();
+    app.show(Snapshot {
+        projects: vec![shop],
+        ..Snapshot::default()
+    });
+    let screen = draw_at(&mut app, 90, NOW);
+    let text = screen.to_string();
+    // Each line is in quotes.
+    let names = text.lines().nth(4).unwrap().trim_start_matches('"');
+    let pr = names
+        .chars()
+        .take_while(|character| *character != 'P')
+        .count();
+    let row = line_of(&screen, "eng-12-login");
+    let pr = u16::try_from(pr).unwrap();
+    assert_eq!(screen.buffer()[(pr, row)].symbol(), "#", "{screen}");
 }
 
 #[test]
