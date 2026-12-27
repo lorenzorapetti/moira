@@ -6,10 +6,12 @@ use crate::wt::{Listing, Wt};
 
 /// The records of a branch to forget, as they were when moira looked.
 pub struct Stale {
-    project: String,
-    branch: String,
-    issue: Option<String>,
-    tabs: Vec<String>,
+    /// The Project's path.
+    pub project: String,
+    pub branch: String,
+    /// The key in its Issue Link, if that goes too.
+    pub issue: Option<String>,
+    pub tabs: Vec<String>,
 }
 
 /// Finds what to forget of the Project at this path: the Tabs of Worktrees that

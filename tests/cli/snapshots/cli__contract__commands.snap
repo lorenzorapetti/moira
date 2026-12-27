@@ -16,8 +16,9 @@ Commands:
   suggest  Suggest a branch for the first Worktree of an Issue, for the Rex plugin
   link     Store which Issue a Worktree is for
   unlink   Clear the stored Issue Link of a Worktree
-  cleanup  Show which Worktrees are finished, which of them would be removed or kept, and why
+  cleanup  Remove the Worktrees that are finished, with their branches and Tabs, if nothing gets lost
   tab      Work with the Tabs of a Worktree
+  forget   Drop what moira recorded about a removed Worktree, for the post-remove hook of worktrunk
   session  Work with a Project's Rex session
   daemon   Follow Rex for as long as it runs and refresh what is old, as the only copy
   config   Work with the config file
@@ -184,9 +185,9 @@ Exit codes:
 
 $ moira cleanup
 
-Show which Worktrees are finished, which of them would be removed or kept, and why
+Remove the Worktrees that are finished, with their branches and Tabs, if nothing gets lost
 
-Usage: moira cleanup [OPTIONS] --dry-run [BRANCH]...
+Usage: moira cleanup [OPTIONS] [BRANCH]...
 
 Arguments:
   [BRANCH]...  Look at the Worktrees of these branches, finished or not, instead of the finished ones
@@ -194,7 +195,10 @@ Arguments:
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --all                Look at every Project
-      --dry-run            Remove nothing. moira can't do more yet, so it is required
+      --dry-run            Only show what would be removed or kept, and why
+      --yes                Remove without asking. This doesn't approve hooks
+      --approve-hooks      Run the projects' worktrunk hooks, even those nobody approved
+      --no-hooks           Skip every worktrunk hook
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help
@@ -237,6 +241,29 @@ Arguments:
 Options:
       --window <ID>        The full ID of the window
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+  6  protocol mismatch
+
+$ moira forget
+
+Drop what moira recorded about a removed Worktree, for the post-remove hook of worktrunk
+
+Usage: moira forget [OPTIONS] <BRANCH>
+
+Arguments:
+  <BRANCH>  The branch of the Worktree
+
+Options:
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --unlink             Drop the link to its issue even if the branch is still there
+      --close-tab          Close its Tabs, except one that also has a pane outside the Worktree
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help

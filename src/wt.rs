@@ -340,7 +340,7 @@ impl ListedWorktree {
 }
 
 /// A project hook that nobody approved.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Hook {
     /// When it runs, such as `pre-start`.
     #[serde(rename = "type")]
@@ -363,7 +363,14 @@ impl Display for Hook {
     }
 }
 
-/// What to do with the hooks of a switch.
+/// The kinds of hooks `wt` wants approved before it makes a worktree and switches to it.
+pub const HOOKS_OF_CREATE: &[&str] = &["pre-switch", "pre-start", "post-start", "post-switch"];
+/// The same for an existing worktree.
+pub const HOOKS_OF_SWITCH: &[&str] = &["pre-switch", "post-switch"];
+/// The same for removing one. It asks about `post-switch` even if it won't switch.
+pub const HOOKS_OF_REMOVE: &[&str] = &["pre-remove", "post-remove", "post-switch"];
+
+/// What to do with the hooks of a switch or a removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hooks {
     /// Run them, but fail if a project hook isn't approved.
@@ -371,6 +378,16 @@ pub enum Hooks {
     /// Run them all, approved or not.
     All,
     Skip,
+}
+
+impl Hooks {
+    fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Approved => None,
+            Self::All => Some("--yes"),
+            Self::Skip => Some("--no-hooks"),
+        }
+    }
 }
 
 /// What to ask `wt switch` for.
@@ -400,7 +417,37 @@ struct SwitchResult {
     action: String,
 }
 
+/// What to ask `wt remove` for.
+pub struct Remove<'a> {
+    pub branch: &'a str,
+    pub delete_branch: DeleteBranch,
+    pub hooks: Hooks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteBranch {
+    IfMerged,
+    Always,
+    Never,
+}
+
+/// The worktree `wt remove` removed.
+pub struct Removed {
+    /// What `wt` says happened to the branch, such as `deleted`.
+    pub branch_outcome: String,
+    /// What went wrong after that.
+    pub failure: Option<Error>,
+}
+
+/// One item of the `wt remove` JSON, which has no version either.
+#[derive(Deserialize)]
+struct RemoveResult {
+    branch: Option<String>,
+    branch_outcome: String,
+}
+
 /// The `wt` found on PATH.
+#[derive(Clone)]
 pub struct Wt {
     pub version: Version,
 }
@@ -514,15 +561,7 @@ impl Wt {
         if let Some(base) = switch.base {
             command.arg(format!("--base={base}"));
         }
-        match switch.hooks {
-            Hooks::Approved => {}
-            Hooks::All => {
-                command.arg("--yes");
-            }
-            Hooks::Skip => {
-                command.arg("--no-hooks");
-            }
-        }
+        command.args(switch.hooks.flag());
         let output = command
             .arg(switch.branch)
             .stdin(Stdio::null())
@@ -542,20 +581,57 @@ impl Wt {
         }
     }
 
-    /// The project hooks nobody approved that a switch would run: those of a
-    /// new worktree too, or only those of an existing one.
-    pub fn unapproved_hooks(&self, folder: &Path, new: bool) -> Result<Vec<Hook>, Error> {
-        let runs: &[&str] = if new {
-            &["pre-switch", "pre-start", "post-start", "post-switch"]
-        } else {
-            &["pre-switch", "post-switch"]
+    /// Removes the Worktree of a branch of the Project at this path. It never forces
+    /// that, and has no time limit, because it waits for the user's hooks.
+    pub fn remove(&self, project: &str, remove: &Remove) -> Result<Removed, Error> {
+        let mut command = process::in_repo("wt", project.as_ref());
+        // In the background, nobody would tell what happened to the branch.
+        command.args(["remove", "--foreground", "--format=json"]);
+        match remove.delete_branch {
+            DeleteBranch::IfMerged => {}
+            DeleteBranch::Always => {
+                command.arg("-D");
+            }
+            DeleteBranch::Never => {
+                command.arg("--no-delete-branch");
+            }
+        }
+        let output = command
+            .args(remove.hooks.flag())
+            .arg(remove.branch)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| failed("remove", &error.to_string()))?;
+        let failure = (!output.status.success())
+            .then(|| failed("remove", String::from_utf8_lossy(&output.stderr).trim()));
+        // Also after a failure: the worktree can be gone by then.
+        let results = serde_json::from_slice::<Vec<RemoveResult>>(&output.stdout);
+        let reason = match results {
+            Ok(results) => {
+                let mut results = results.into_iter();
+                let removed =
+                    results.find(|result| result.branch.as_deref() == Some(remove.branch));
+                if let Some(removed) = removed {
+                    return Ok(Removed {
+                        branch_outcome: removed.branch_outcome,
+                        failure,
+                    });
+                }
+                "it removed nothing".to_owned()
+            }
+            Err(error) => format!("can't read its JSON: {error}"),
         };
+        Err(failure.unwrap_or_else(|| failed("remove", &reason)))
+    }
+
+    /// The project hooks of these kinds that nobody approved.
+    pub fn unapproved_hooks(&self, folder: &Path, kinds: &[&str]) -> Result<Vec<Hook>, Error> {
         let mut command = process::in_repo("wt", folder);
         command.args(["hook", "show", "--format=json"]);
         let json = read("hook show", command)?;
         let mut hooks: Vec<Hook> = serde_json::from_slice(&json)
             .map_err(|error| failed("hook show", &format!("can't read its JSON: {error}")))?;
-        hooks.retain(|hook| hook.needs_approval && runs.contains(&hook.kind.as_str()));
+        hooks.retain(|hook| hook.needs_approval && kinds.contains(&hook.kind.as_str()));
         Ok(hooks)
     }
 

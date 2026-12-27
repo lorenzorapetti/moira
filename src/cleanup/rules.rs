@@ -13,17 +13,19 @@ pub struct Facts<'a> {
     pub worktree: &'a ListedWorktree,
     /// None if nobody can tell it.
     pub default_branch: Option<&'a str>,
-    pub here: Here,
+    pub in_use: InUse,
     pub pr: Pr<'a>,
     pub issue: LinkedIssue,
 }
 
-/// Whether moira itself runs in a worktree.
+/// Whether something runs in a worktree or its Tabs that a removal would disturb.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Here {
+pub enum InUse {
     No,
-    Yes,
-    /// Rex couldn't say whether moira's pane is in one of its Tabs, for this reason.
+    ByMoira,
+    /// An Agent works or waits for the user, in these words.
+    ByAgent(String),
+    /// Rex couldn't say what is in its Tabs, for this reason.
     Unknown(String),
 }
 
@@ -73,17 +75,25 @@ pub enum ReasonKind {
     Locked,
     CheckedOutTwice,
     MoiraRunsHere,
+    AgentActive,
     TabsUnknown,
+    HooksNeedApproval,
+    /// It was fine when moira first looked, but now there is another last commit.
+    HeadMoved,
+    /// Someone else removed it meanwhile.
+    WorktreeMissing,
     OperationInProgress,
     UncommittedChanges,
     UnmergedCommits,
     GitStateUnknown,
     PrUnknown,
     IssueUnknown,
+    // Why it is still there although it should have been removed.
+    RemoveFailed,
 }
 
 impl Reason {
-    fn new(kind: ReasonKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: ReasonKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -99,14 +109,34 @@ pub enum BranchOutcome {
     Kept,
 }
 
+/// What to do with the branch of a Worktree that is removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchPlan {
+    /// `wt` sees that it is merged and deletes it.
+    Delete,
+    /// Only its PR shows that it is merged, so `wt` has to be told to delete it.
+    ForceDelete,
+    /// The work was abandoned, not merged.
+    Keep,
+    /// Only `wt` can tell: it deletes the branch if that is merged.
+    LeaveToWt,
+}
+
+impl BranchPlan {
+    /// What will happen to the branch, if moira can tell.
+    pub fn expected(self) -> Option<BranchOutcome> {
+        match self {
+            Self::Delete | Self::ForceDelete => Some(BranchOutcome::Deleted),
+            Self::Keep => Some(BranchOutcome::Kept),
+            Self::LeaveToWt => None,
+        }
+    }
+}
+
 /// What cleanup would do with a worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
-    Remove {
-        reason: Reason,
-        /// None if only `wt` can tell: it deletes the branch if that is merged.
-        branch: Option<BranchOutcome>,
-    },
+    Remove { reason: Reason, branch: BranchPlan },
     Keep(Reason),
 }
 
@@ -215,13 +245,14 @@ impl<'a> Facts<'a> {
             let message = "its branch is checked out in two worktrees";
             (ReasonKind::CheckedOutTwice, message)
         } else {
-            return match &self.here {
-                Here::No => None,
-                Here::Yes => Some(Reason::new(
+            return match &self.in_use {
+                InUse::No => None,
+                InUse::ByMoira => Some(Reason::new(
                     ReasonKind::MoiraRunsHere,
                     "moira is running here",
                 )),
-                Here::Unknown(reason) => Some(Reason::new(
+                InUse::ByAgent(message) => Some(Reason::new(ReasonKind::AgentActive, message)),
+                InUse::Unknown(reason) => Some(Reason::new(
                     ReasonKind::TabsUnknown,
                     format!("couldn't check its Tabs: {reason}"),
                 )),
@@ -232,15 +263,17 @@ impl<'a> Facts<'a> {
 
     /// What happens to the branch if removing the Worktree loses nothing, or else why it
     /// would.
-    fn safe_to_remove(&self) -> Result<Option<BranchOutcome>, Reason> {
+    fn safe_to_remove(&self) -> Result<BranchPlan, Reason> {
         let worktree = self.worktree;
         let is_abandoned = self.is_abandoned();
         if worktree.is_gone {
             // No files are left to lose, and nothing is known about its commits.
             return Ok(if self.is_merged_head() {
-                Some(BranchOutcome::Deleted)
+                BranchPlan::ForceDelete
+            } else if is_abandoned {
+                BranchPlan::Keep
             } else {
-                is_abandoned.then_some(BranchOutcome::Kept)
+                BranchPlan::LeaveToWt
             });
         }
         match &worktree.operation {
@@ -256,13 +289,11 @@ impl<'a> Facts<'a> {
             }
             None => return Err(cant_check_files()),
         }
-        if self.is_merged_head() {
-            return Ok(Some(BranchOutcome::Deleted));
-        }
         match worktree.integration {
-            Integration::By(_) => Ok(Some(BranchOutcome::Deleted)),
+            Integration::By(_) => Ok(BranchPlan::Delete),
+            _ if self.is_merged_head() => Ok(BranchPlan::ForceDelete),
             Integration::Unknown => Err(cant_check_commits()),
-            Integration::None if is_abandoned => Ok(Some(BranchOutcome::Kept)),
+            Integration::None if is_abandoned => Ok(BranchPlan::Keep),
             Integration::None => Err(self.uncovered()),
         }
     }
@@ -481,7 +512,7 @@ mod tests {
         Facts {
             worktree,
             default_branch: Some("main"),
-            here: Here::No,
+            in_use: InUse::No,
             pr,
             issue,
         }
@@ -493,7 +524,7 @@ mod tests {
 
     fn shorten(decision: Option<Decision>) -> Short {
         Some(match decision? {
-            Decision::Remove { reason, branch } => Ok((reason.kind, branch)),
+            Decision::Remove { reason, branch } => Ok((reason.kind, branch.expected())),
             Decision::Keep(reason) => Err(reason.kind),
         })
     }
@@ -800,6 +831,30 @@ mod tests {
     }
 
     #[test]
+    fn wt_is_told_to_delete_a_branch_only_if_just_its_pr_shows_the_merge() {
+        let merged = pr(PrState::Merged, HEAD);
+        let closed = pr(PrState::Closed, HEAD);
+        let plan = |worktree: &ListedWorktree, pr: Pr| {
+            let decision = decide(&facts(worktree, pr, Missing), true);
+            match decision.unwrap() {
+                Decision::Remove { branch, .. } => branch,
+                Decision::Keep(reason) => panic!("{reason:?}"),
+            }
+        };
+        for reason in ALL_REASONS {
+            let integrated = integrated(reason);
+            for pr in [Pr::Is(&merged), Pr::Is(&closed), Pr::Missing] {
+                assert_eq!(plan(&integrated, pr), BranchPlan::Delete);
+            }
+        }
+        assert_eq!(plan(&worktree(), Pr::Is(&merged)), BranchPlan::ForceDelete);
+        assert_eq!(plan(&worktree(), Pr::Is(&closed)), BranchPlan::Keep);
+        assert_eq!(plan(&gone(), Pr::Is(&merged)), BranchPlan::ForceDelete);
+        assert_eq!(plan(&gone(), Pr::Is(&closed)), BranchPlan::Keep);
+        assert_eq!(plan(&gone(), Pr::Missing), BranchPlan::LeaveToWt);
+    }
+
+    #[test]
     fn some_worktrees_are_never_removed() {
         let done = || integrated(TreesMatch);
         let main = ListedWorktree {
@@ -838,13 +893,14 @@ mod tests {
             assert_eq!(suggested(&worktree, Pr::Missing, Missing), kept(kind));
             assert_eq!(named(&worktree, Pr::Missing, Missing), kept(kind));
         }
-        for (here, kind) in [
-            (Here::Yes, ReasonKind::MoiraRunsHere),
-            (Here::Unknown("why".to_owned()), ReasonKind::TabsUnknown),
+        for (in_use, kind) in [
+            (InUse::ByMoira, ReasonKind::MoiraRunsHere),
+            (InUse::ByAgent("why".to_owned()), ReasonKind::AgentActive),
+            (InUse::Unknown("why".to_owned()), ReasonKind::TabsUnknown),
         ] {
             let done = done();
             let facts = Facts {
-                here,
+                in_use,
                 ..facts(&done, Pr::Missing, Missing)
             };
             for is_named in [false, true] {

@@ -1,19 +1,20 @@
-//! `moira cleanup`: which Worktrees are finished, and what would happen to them.
+//! `moira cleanup`: which Worktrees are finished, and removing them.
 
+mod removal;
 mod rules;
 
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use serde::Serialize;
 
 use crate::cache::TrackerFile;
 use crate::cache::forge::ForgeFile;
+pub use crate::cleanup::removal::HookChoice;
 pub use crate::cleanup::rules::{BranchOutcome, Reason};
-use crate::cleanup::rules::{Decision, Facts, Here, LinkedIssue, Pr};
+use crate::cleanup::rules::{BranchPlan, Decision, Facts, InUse, LinkedIssue, Pr};
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::error::{Error, Kind};
@@ -21,8 +22,9 @@ use crate::forge::{self, ForgeOf, PullRequest};
 use crate::parallel;
 use crate::project;
 use crate::refresh::{self, FoundWt, Trigger};
-use crate::rex::{self, Unavailable};
+use crate::rex::OpenTab;
 use crate::state::{self, State, Store};
+use crate::tabs;
 use crate::wt::{ListedWorktree, Wt};
 
 pub struct Request<'a> {
@@ -40,17 +42,46 @@ pub enum Scope<'a> {
     All,
 }
 
-#[derive(Serialize)]
+/// What cleanup would do, and all it needs to do it.
 pub struct Plan {
-    pub worktrees: Vec<Planned>,
+    pub report: Report,
+    /// By the path of the Project.
+    known: BTreeMap<String, Known>,
+    myself: Myself,
+    wt: Wt,
+}
+
+/// What cleanup would do or did.
+#[derive(Serialize)]
+pub struct Report {
+    pub worktrees: Vec<Entry>,
     /// The Projects moira couldn't look at.
     pub errors: Vec<ProjectError>,
     /// What moira couldn't fetch, in words for the user. A Worktree can be missing because
     /// of it.
     pub warnings: Vec<String>,
-    /// Whether a Worktree the user named is kept.
+    /// Whether the user named the branches.
     #[serde(skip)]
-    pub keeps_named: bool,
+    pub is_named: bool,
+}
+
+impl Report {
+    pub fn count_to_remove(&self) -> usize {
+        let entries = self.worktrees.iter();
+        entries
+            .filter(|entry| entry.outcome == Outcome::WouldRemove)
+            .count()
+    }
+
+    /// Whether moira couldn't do all the user asked for.
+    pub fn has_failed(&self) -> bool {
+        let is_failure = |entry: &Entry| match entry.outcome {
+            Outcome::Failed => true,
+            Outcome::Kept => self.is_named,
+            Outcome::WouldRemove | Outcome::Removed => false,
+        };
+        !self.errors.is_empty() || self.worktrees.iter().any(is_failure)
+    }
 }
 
 #[derive(Serialize)]
@@ -61,32 +92,42 @@ pub struct ProjectError {
     pub error: Error,
 }
 
-/// What would happen to a Worktree.
+/// What would happen to a Worktree, or did.
 #[derive(Serialize)]
-pub struct Planned {
+pub struct Entry {
     /// The Project's name.
     pub project: String,
     pub project_path: String,
     pub branch: String,
     pub outcome: Outcome,
     pub reason: Reason,
-    /// None if the Worktree is kept, or only `wt` can tell once it removes it.
+    /// None if the Worktree is still there, or only `wt` can tell once it removes it.
     pub branch_outcome: Option<BranchOutcome>,
     /// The ID of its last commit.
     pub head: Option<String>,
     /// The Rex window IDs of its Tabs as recorded.
     pub tabs: Vec<String>,
+    /// What runs in the Tabs that are closed with it, in words for the user.
+    pub programs: Vec<String>,
     /// What disagrees about whether its work is over, in words for the user.
     pub mismatches: Vec<String>,
-    /// What moira couldn't do for the whole Project, in words for the user.
+    /// What moira couldn't do for it or for the whole Project, in words for the user.
     pub warnings: Vec<String>,
+    /// None if it is kept.
+    #[serde(skip)]
+    branch_plan: Option<BranchPlan>,
+    #[serde(skip)]
+    path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     WouldRemove,
+    Removed,
     Kept,
+    /// Removing it didn't work.
+    Failed,
 }
 
 /// Fetches everything and decides about each Worktree. It removes nothing.
@@ -121,7 +162,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
 
     let myself = Myself::find();
     let projects: Vec<_> = paths.iter().zip(&bases).collect();
-    let planned = parallel::map(&projects, |(path, base)| {
+    let looked = parallel::map(&projects, |(path, base)| {
         let records = state.projects.get(**path).cloned().unwrap_or_default();
         let context = ProjectContext {
             config,
@@ -134,16 +175,20 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
         context.plan(found, request.branches)
     });
 
-    let mut plan = Plan {
+    let mut known = BTreeMap::new();
+    let mut report = Report {
         worktrees: Vec::new(),
         errors: Vec::new(),
         warnings,
-        keeps_named: false,
+        is_named: !request.branches.is_empty(),
     };
-    for (path, planned) in paths.iter().zip(planned) {
-        match planned {
-            Ok(worktrees) => plan.worktrees.extend(worktrees),
-            Err(error) => plan.errors.push(ProjectError {
+    for (path, looked) in paths.iter().zip(looked) {
+        match looked {
+            Ok((worktrees, facts)) => {
+                report.worktrees.extend(worktrees);
+                known.insert((*path).to_owned(), facts);
+            }
+            Err(error) => report.errors.push(ProjectError {
                 project: project::name(config, path).to_owned(),
                 project_path: (*path).to_owned(),
                 error,
@@ -151,12 +196,15 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
         }
     }
     // In a Project moira couldn't look at, there can be one.
-    if plan.errors.is_empty() {
-        check_found(request.branches, &plan.worktrees)?;
+    if report.errors.is_empty() {
+        check_found(request.branches, &report.worktrees)?;
     }
-    let is_kept = |planned: &Planned| planned.outcome == Outcome::Kept;
-    plan.keeps_named = !request.branches.is_empty() && plan.worktrees.iter().any(is_kept);
-    Ok(plan)
+    Ok(Plan {
+        report,
+        known,
+        myself,
+        wt: found.clone(),
+    })
 }
 
 /// The state, and the paths of the Projects to look at.
@@ -191,8 +239,8 @@ fn choose(config: &Config, store: &Store, scope: &Scope) -> Result<(State, Vec<S
 }
 
 /// Fails if one of these branches has no worktree.
-fn check_found(branches: &[String], planned: &[Planned]) -> Result<(), Error> {
-    let has_none = |branch: &&String| !planned.iter().any(|planned| planned.branch == **branch);
+fn check_found(branches: &[String], entries: &[Entry]) -> Result<(), Error> {
+    let has_none = |branch: &&String| !entries.iter().any(|entry| entry.branch == **branch);
     let missing: Vec<&str> = branches
         .iter()
         .filter(has_none)
@@ -243,46 +291,78 @@ impl Base {
 /// Where moira itself runs.
 struct Myself {
     folder: Option<PathBuf>,
-    /// The Rex window with its pane, or why Rex can't tell. Asked for only once a
-    /// Worktree has a Tab.
-    window: LazyLock<Result<Option<String>, String>>,
+    /// The ID of its pane in Rex, if it has one.
+    pane: Option<String>,
 }
 
 impl Myself {
     fn find() -> Self {
         Self {
             folder: env::current_dir().ok(),
-            window: LazyLock::new(|| {
-                let pane = env::var("REX_BLOCK").unwrap_or_default();
-                if pane.is_empty() {
-                    return Ok(None);
-                }
-                match rex::window_of(&pane) {
-                    Ok(window) => Ok(Some(window)),
-                    Err(Unavailable::NotRunning) => Ok(None),
-                    Err(Unavailable::CantTell(reason)) => Err(reason),
-                }
-            }),
+            pane: env::var("REX_BLOCK").ok().filter(|pane| !pane.is_empty()),
         }
     }
 
-    /// Whether moira runs in the worktree at this path with these Tabs.
-    fn is_in(&self, path: &str, tabs: &[String]) -> Here {
+    fn is_in_folder(&self, path: &str) -> bool {
         // git resolves symlinks, and so does the folder moira runs in, but not always.
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.into());
-        if self.folder.as_ref().is_some_and(|folder| {
+        self.folder.as_ref().is_some_and(|folder| {
             folder.starts_with(&path)
                 || fs::canonicalize(folder).is_ok_and(|folder| folder.starts_with(&path))
-        }) {
-            return Here::Yes;
+        })
+    }
+
+    fn is_in_tab(&self, tab: &OpenTab) -> bool {
+        let mut panes = tab.panes.iter();
+        self.pane.is_some() && panes.any(|pane| Some(&pane.id) == self.pane.as_ref())
+    }
+
+    /// What would be disturbed by removing the worktree at this path with these open Tabs.
+    /// Instead of them, there can be the reason why nobody knows them.
+    fn find_use(&self, path: &str, tabs: Result<&[&OpenTab], &str>) -> InUse {
+        if self.is_in_folder(path) {
+            return InUse::ByMoira;
         }
-        if tabs.is_empty() {
-            return Here::No;
+        let tabs = match tabs {
+            Ok(tabs) => tabs,
+            Err(reason) => return InUse::Unknown(reason.to_owned()),
+        };
+        if tabs.iter().any(|tab| self.is_in_tab(tab)) {
+            return InUse::ByMoira;
         }
-        match &*self.window {
-            Ok(Some(window)) if tabs.contains(window) => Here::Yes,
-            Ok(_) => Here::No,
-            Err(reason) => Here::Unknown(reason.clone()),
+        tabs::describe_active_agent(tabs.iter().copied()).map_or(InUse::No, InUse::ByAgent)
+    }
+}
+
+/// The programs that would end with the Worktree at this path.
+fn list_programs(path: &str, tabs: &[&OpenTab]) -> Vec<String> {
+    let closing = tabs
+        .iter()
+        .filter(|tab| tabs::why_it_stays(tab, Some(Path::new(path))).is_none());
+    closing
+        .flat_map(|tab| tabs::describe_programs(tab))
+        .collect()
+}
+
+/// What only the refresh finds out about a Project, so that it isn't asked for again before
+/// each removal.
+struct Known {
+    default_branch: Option<String>,
+    prs: Prs,
+    issues: BTreeMap<String, LinkedIssue>,
+}
+
+impl Known {
+    fn facts<'a>(&'a self, branch: &str, worktree: &'a ListedWorktree, in_use: InUse) -> Facts<'a> {
+        Facts {
+            worktree,
+            default_branch: self.default_branch.as_deref(),
+            in_use,
+            pr: self.prs.of(branch),
+            issue: match self.issues.get(branch) {
+                None => LinkedIssue::Missing,
+                Some(issue) => *issue,
+            },
         }
     }
 }
@@ -299,51 +379,80 @@ struct ProjectContext<'a> {
 }
 
 impl ProjectContext<'_> {
-    /// Decides about the worktrees of these branches, or else about all.
-    fn plan(&self, wt: &Wt, branches: &[String]) -> Result<Vec<Planned>, Error> {
+    /// Decides about the worktrees of these branches, or else about all. Also returns what
+    /// it decided by.
+    fn plan(&self, wt: &Wt, branches: &[String]) -> Result<(Vec<Entry>, Known), Error> {
         let mut worktrees = wt.worktrees(self.path)?;
         worktrees.retain(|worktree| {
             let is_named = |branch| branches.contains(branch);
             branches.is_empty() || worktree.branch.as_ref().is_some_and(is_named)
         });
         worktrees.sort_by(|a, b| (&a.branch, &a.path).cmp(&(&b.branch, &b.path)));
-        let prs = self.prs();
-        let issues = self.issues(&worktrees);
-        let planned = worktrees.into_iter().filter_map(|worktree| {
-            // Without a branch it isn't a Worktree.
-            let branch = worktree.branch.clone()?;
-            let tabs = self.records.tabs(&branch);
-            let issue = match issues.get(&branch) {
-                None => LinkedIssue::Missing,
-                Some(issue) => *issue,
-            };
-            let facts = Facts {
-                here: self.myself.is_in(&worktree.path, tabs),
-                worktree: &worktree,
-                default_branch: self.base.branch.as_deref(),
-                pr: prs.of(&branch),
-                issue,
-            };
-            let mismatch = facts.mismatch().map(|mismatch| mismatch.to_string());
-            let decision = rules::decide(&facts, !branches.is_empty())?;
-            let (outcome, reason, branch_outcome) = match decision {
-                Decision::Remove { reason, branch } => (Outcome::WouldRemove, reason, branch),
-                Decision::Keep(reason) => (Outcome::Kept, reason, None),
-            };
-            Some(Planned {
-                project: project::name(self.config, self.path).to_owned(),
-                project_path: self.path.to_owned(),
-                outcome,
-                reason,
-                branch_outcome,
-                tabs: tabs.to_vec(),
-                mismatches: mismatch.into_iter().collect(),
-                warnings: self.base.warnings.clone(),
-                head: worktree.head,
-                branch,
-            })
+        let known = Known {
+            default_branch: self.base.branch.clone(),
+            prs: self.prs(),
+            issues: self.issues(&worktrees),
+        };
+        let recorded = worktrees
+            .iter()
+            .filter_map(|worktree| worktree.branch.as_ref())
+            .flat_map(|branch| self.records.tabs(branch).to_vec());
+        // Without a server, nothing runs in them.
+        let open = tabs::read(&recorded.collect::<Vec<_>>()).map(Option::unwrap_or_default);
+        let entries = worktrees.into_iter().filter_map(|worktree| {
+            self.decide(worktree, &known, open.as_deref(), !branches.is_empty())
         });
-        Ok(planned.collect())
+        let entries = entries.collect();
+        Ok((entries, known))
+    }
+
+    /// None if there is nothing to say about it.
+    fn decide(
+        &self,
+        worktree: ListedWorktree,
+        known: &Known,
+        open: Result<&[OpenTab], &String>,
+        is_named: bool,
+    ) -> Option<Entry> {
+        // Without a branch it isn't a Worktree.
+        let branch = worktree.branch.clone()?;
+        let recorded = self.records.tabs(&branch);
+        let open: Result<Vec<&OpenTab>, &str> = match open {
+            Ok(open) => Ok(open
+                .iter()
+                .filter(|tab| recorded.contains(&tab.id))
+                .collect()),
+            Err(_) if recorded.is_empty() => Ok(Vec::new()),
+            Err(reason) => Err(reason),
+        };
+        let in_use = self
+            .myself
+            .find_use(&worktree.path, open.as_deref().map_err(|reason| *reason));
+        let facts = known.facts(&branch, &worktree, in_use);
+        let mismatch = facts.mismatch().map(|mismatch| mismatch.to_string());
+        let (outcome, reason, branch_plan) = match rules::decide(&facts, is_named)? {
+            Decision::Remove { reason, branch } => (Outcome::WouldRemove, reason, Some(branch)),
+            Decision::Keep(reason) => (Outcome::Kept, reason, None),
+        };
+        let programs = match (outcome, &open) {
+            (Outcome::WouldRemove, Ok(open)) => list_programs(&worktree.path, open),
+            _ => Vec::new(),
+        };
+        Some(Entry {
+            project: project::name(self.config, self.path).to_owned(),
+            project_path: self.path.to_owned(),
+            outcome,
+            reason,
+            branch_outcome: branch_plan.and_then(BranchPlan::expected),
+            tabs: recorded.to_vec(),
+            programs,
+            mismatches: mismatch.into_iter().collect(),
+            warnings: self.base.warnings.clone(),
+            branch_plan,
+            path: worktree.path,
+            head: worktree.head,
+            branch,
+        })
     }
 
     /// What the refresh found out about the PRs, by branch.

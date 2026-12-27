@@ -183,6 +183,16 @@ impl Sandbox {
         self.reply(&read_windows(only), &format!("echo '{reply}'"));
     }
 
+    /// Rex answers what is in these tabs: each of the open ones has an ID and its panes.
+    pub fn rex_panes(&self, asked: &[&str], open: &[(&str, Value)]) {
+        let tabs: Vec<Value> = open
+            .iter()
+            .map(|(id, panes)| json!({"window_id": id, "panes": panes}))
+            .collect();
+        let reply = json!({ "tabs": tabs });
+        self.reply(&read_panes(asked), &format!("echo '{reply}'"));
+    }
+
     /// Rex answers which apps are its clients, each with its ID and the state of its
     /// connection.
     pub fn rex_apps(&self, apps: &[(&str, &str)]) {
@@ -635,6 +645,25 @@ pub fn read_windows(only: &Value) -> String {
     let script = include_str!("../../src/rex/tabs.lua").replace('\n', " ");
     let call = format!("rex --autostart=false do --json --args {only} --eval {script}");
     // As the fake logs it.
+    call.trim_end().to_owned()
+}
+
+/// How moira reads what runs in these tabs.
+pub fn read_panes(windows: &[&str]) -> String {
+    let script = include_str!("../../src/rex/panes.lua");
+    do_with_windows(windows, script)
+}
+
+/// How moira closes these tabs.
+pub fn close_windows(windows: &[&str]) -> String {
+    let script = include_str!("../../src/rex/close.lua");
+    do_with_windows(windows, script)
+}
+
+fn do_with_windows(windows: &[&str], script: &str) -> String {
+    let args = json!({ "windows": windows });
+    let script = script.replace('\n', " ");
+    let call = format!("rex --autostart=false do --json --args {args} --eval {script}");
     call.trim_end().to_owned()
 }
 

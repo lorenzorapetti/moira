@@ -1,5 +1,6 @@
 //! The commands, and the contract they all share.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -13,12 +14,13 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::background;
-use crate::cleanup::{self, BranchOutcome, Outcome, Plan, Planned, Scope};
+use crate::cleanup::{self, BranchOutcome, Entry, HookChoice, Outcome, Plan, Report, Scope};
 use crate::clock;
 use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
+use crate::forget::{self, Forgotten};
 use crate::guess::{self, Guesses, Match, Named, Origin, Unmatched};
 use crate::issue_branch;
 use crate::links::{self, Linked, Target};
@@ -187,7 +189,7 @@ enum Command {
     /// Clear the stored Issue Link of a Worktree
     #[command(after_help = EXIT_CODES)]
     Unlink(TargetArgs),
-    /// Show which Worktrees are finished, which of them would be removed or kept, and why
+    /// Remove the Worktrees that are finished, with their branches and Tabs, if nothing gets lost
     #[command(after_help = EXIT_CODES)]
     Cleanup {
         /// Look at the Worktrees of these branches, finished or not, instead of the finished ones
@@ -202,15 +204,46 @@ enum Command {
         #[arg(long)]
         all: bool,
 
-        /// Remove nothing. moira can't do more yet, so it is required
-        #[arg(long, required = true)]
+        /// Only show what would be removed or kept, and why
+        #[arg(long)]
         dry_run: bool,
+
+        /// Remove without asking. This doesn't approve hooks
+        #[arg(long, conflicts_with = "dry_run")]
+        yes: bool,
+
+        /// Run the projects' worktrunk hooks, even those nobody approved
+        #[arg(long, conflicts_with = "no_hooks")]
+        approve_hooks: bool,
+
+        /// Skip every worktrunk hook
+        #[arg(long)]
+        no_hooks: bool,
     },
     /// Work with the Tabs of a Worktree
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
     Tab {
         #[command(subcommand)]
         command: TabCommand,
+    },
+    /// Drop what moira recorded about a removed Worktree, for the post-remove hook of worktrunk
+    #[command(after_help = EXIT_CODES)]
+    Forget {
+        /// The branch of the Worktree
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        branch: String,
+
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+
+        /// Drop the link to its issue even if the branch is still there
+        #[arg(long)]
+        unlink: bool,
+
+        /// Close its Tabs, except one that also has a pane outside the Worktree
+        #[arg(long)]
+        close_tab: bool,
     },
     /// Work with a Project's Rex session
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
@@ -433,11 +466,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
                 },
                 project: project.as_deref(),
                 base: base.as_deref(),
-                hooks: match (approve_hooks, no_hooks) {
-                    (true, _) => Hooks::All,
-                    (_, true) => Hooks::Skip,
-                    _ => Hooks::Approved,
-                },
+                hooks: choose_hooks(*approve_hooks, *no_hooks),
                 start: !no_start,
                 // Without JSON, nothing would come of it.
                 ask_rex: cli.json && !no_tab,
@@ -464,14 +493,39 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             branches,
             project,
             all,
-            dry_run: _,
+            dry_run,
+            yes,
+            approve_hooks,
+            no_hooks,
         } => {
             let scope = match project {
                 Some(project) => Scope::Project(project),
                 None if *all => Scope::All,
                 None => Scope::Current,
             };
-            return cleanup(&config, &cleanup::Request { branches, scope }, cli.json);
+            let request = cleanup::Request { branches, scope };
+            let mode = CleanupMode {
+                dry_run: *dry_run,
+                yes: *yes,
+                hooks: choose_hooks(*approve_hooks, *no_hooks),
+                json: cli.json,
+            };
+            return cleanup(&config, &request, &mode);
+        }
+        Command::Forget {
+            branch,
+            project,
+            unlink,
+            close_tab,
+        } => {
+            let request = forget::Request {
+                project: project.as_deref(),
+                branch,
+                unlink: *unlink,
+                close_tabs: *close_tab,
+            };
+            print_forgotten(&forget::forget(&config, &request)?, cli.json);
+            Ok(())
         }
         Command::Tab {
             command:
@@ -495,6 +549,50 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Version => version(cli.json),
     }?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_forgotten(forgotten: &Forgotten, json: bool) {
+    for warning in &forgotten.warnings {
+        eprintln!("warning: {warning}");
+    }
+    if json {
+        return print(&json!(forgotten));
+    }
+    let Forgotten {
+        project, branch, ..
+    } = forgotten;
+    if forgotten.has_worktree {
+        return print(&format_args!(
+            "{branch} has a Worktree in {project}, so nothing was forgotten"
+        ));
+    }
+    let mut parts = Vec::new();
+    match forgotten.tabs.len() {
+        0 => {}
+        1 => parts.push("1 Tab".to_owned()),
+        count => parts.push(format!("{count} Tabs")),
+    }
+    parts.extend(
+        forgotten
+            .issue
+            .iter()
+            .map(|key| format!("the link to {key}")),
+    );
+    if parts.is_empty() {
+        return print(&format_args!(
+            "Nothing to forget about {branch} in {project}"
+        ));
+    }
+    let parts = parts.join(" and ");
+    print(&format_args!("Forgot {parts} of {branch} in {project}"));
+}
+
+fn choose_hooks(approve: bool, skip: bool) -> Hooks {
+    match (approve, skip) {
+        (true, _) => Hooks::All,
+        (_, true) => Hooks::Skip,
+        _ => Hooks::Approved,
+    }
 }
 
 fn run_daemon(json: bool) -> ExitCode {
@@ -875,7 +973,7 @@ fn guess(config: &Config, project: Option<&str>, json: bool) -> Result<ExitCode,
 /// Shows each match, and stores those the user confirms. False if one of these
 /// couldn't be stored.
 fn offer_matches(guesses: &Guesses) -> bool {
-    let mut asks = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let mut asks = can_ask();
     if !asks && !guesses.matches.is_empty() {
         eprintln!("warning: this only shows the matches: run it in a terminal to store them");
     }
@@ -947,19 +1045,29 @@ fn describe_origin(origin: Origin) -> String {
     }
 }
 
+/// Whether somebody is there to answer.
+fn can_ask() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 /// Asks the user in the terminal. Anything but a yes is a no, and None is the end of
 /// the input.
 fn confirm(question: &str) -> Option<bool> {
+    let answer = ask(&format!("{question} [y/N] "))?;
+    Some(answer == "y" || answer == "yes")
+}
+
+/// Returns the answer in lower case, or None at the end of the input.
+fn ask(prompt: &str) -> Option<String> {
     let mut stdout = io::stdout();
-    let asked = write!(stdout, "{question} [y/N] ").and_then(|()| stdout.flush());
+    let asked = write!(stdout, "{prompt}").and_then(|()| stdout.flush());
     let mut answer = String::new();
     let read = asked.and_then(|()| io::stdin().read_line(&mut answer));
     if !read.is_ok_and(|length| length > 0) {
         print(&"");
         return None;
     }
-    let answer = answer.trim().to_lowercase();
-    Some(answer == "y" || answer == "yes")
+    Some(answer.trim().to_lowercase())
 }
 
 /// `hand_off` has the Rex plugin open the Tab.
@@ -991,47 +1099,181 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
     Ok(())
 }
 
-/// Exits 1 if moira couldn't look at a Project, or a Worktree the user named is kept.
-fn cleanup(config: &Config, request: &cleanup::Request, json: bool) -> Result<ExitCode, Error> {
-    let plan = cleanup::plan(config, request)?;
-    let code = ExitCode::from(u8::from(plan.keeps_named || !plan.errors.is_empty()));
-    if json {
-        print(&json!(plan));
-        return Ok(code);
-    }
-    let Plan {
-        worktrees, errors, ..
-    } = plan;
-    if worktrees.is_empty() && errors.is_empty() {
-        print(&"No Worktree is finished");
-    }
-    for planned in &worktrees {
-        print(&describe_planned(planned));
-        for mismatch in &planned.mismatches {
-            print(&format_args!("  ⚠ {mismatch}"));
-        }
-    }
-    for failed in &errors {
-        eprintln!("error: {}: {}", failed.project, failed.error.message);
-    }
-    Ok(code)
+/// How far cleanup goes, and whom it asks.
+struct CleanupMode {
+    dry_run: bool,
+    /// Nobody has to confirm the removal.
+    yes: bool,
+    hooks: Hooks,
+    json: bool,
 }
 
-fn describe_planned(planned: &Planned) -> String {
-    let outcome = match (planned.outcome, planned.branch_outcome) {
-        (Outcome::Kept, _) => "kept",
-        (Outcome::WouldRemove, Some(BranchOutcome::Deleted)) => "would be removed with its branch",
-        (Outcome::WouldRemove, Some(BranchOutcome::Kept)) => {
-            "would be removed, but its branch is kept"
+/// Exits 1 if moira couldn't look at a Project, a removal failed, or a Worktree the user
+/// named is kept.
+fn cleanup(
+    config: &Config,
+    request: &cleanup::Request,
+    mode: &CleanupMode,
+) -> Result<ExitCode, Error> {
+    let asks = !mode.json && can_ask();
+    if !(mode.dry_run || mode.yes || asks) {
+        return Err(Error::new(
+            Kind::Usage,
+            "nobody can confirm this: use --dry-run to see what would be removed, or --yes to \
+             remove it",
+        ));
+    }
+    let mut plan = cleanup::plan(config, request)?;
+    // Whoever has to confirm it sees all of it first.
+    let shows_plan = !mode.json && (mode.dry_run || !mode.yes);
+    if shows_plan {
+        print_report(&plan.report);
+    }
+    if !mode.dry_run {
+        let choices = choose_for_projects(&plan, mode.hooks, asks);
+        plan.keep_without_hooks(&choices);
+        let left = plan.report.count_to_remove();
+        let question = format!(
+            "Remove {left} Worktree{}?",
+            if left == 1 { "" } else { "s" }
+        );
+        let is_confirmed = mode.yes || (left > 0 && confirm(&question) == Some(true));
+        if is_confirmed {
+            if !mode.json && !shows_plan {
+                print_rest(&plan.report);
+            }
+            plan.remove(&choices, |entry| {
+                if !mode.json {
+                    print_entry(entry);
+                }
+            });
+        } else if !plan.report.worktrees.is_empty() {
+            print(&"Nothing was removed");
+            // Then the branches the user named are kept.
+            let is_named = plan.report.is_named;
+            return Ok(ExitCode::from(u8::from(
+                is_named || plan.report.has_failed(),
+            )));
         }
-        (Outcome::WouldRemove, None) => "would be removed, with its branch if that is merged",
+    }
+    if mode.json {
+        print(&json!(plan.report));
+    }
+    Ok(ExitCode::from(u8::from(plan.report.has_failed())))
+}
+
+/// Decides about the hooks of each Project with something to remove. If nobody approved
+/// them and no flag says what to do, the user is asked, if somebody is there.
+fn choose_for_projects(plan: &Plan, hooks: Hooks, asks: bool) -> BTreeMap<String, HookChoice> {
+    let projects = plan.projects_to_change().into_iter();
+    projects
+        .map(|project| {
+            let choice = if hooks == Hooks::Approved {
+                choose_for_project(plan, &project, asks)
+            } else {
+                HookChoice::Use(hooks)
+            };
+            (project, choice)
+        })
+        .collect()
+}
+
+fn choose_for_project(plan: &Plan, project: &str, asks: bool) -> HookChoice {
+    let hooks = match plan.unapproved_hooks(project) {
+        Ok(hooks) if hooks.is_empty() => return HookChoice::Use(Hooks::Approved),
+        Ok(hooks) => hooks,
+        // `wt` itself refuses to run them unapproved, and says why.
+        Err(_) => return HookChoice::Use(Hooks::Approved),
     };
-    let Planned {
+    if !asks {
+        return HookChoice::Keep;
+    }
+    let mut entries = plan.report.worktrees.iter();
+    let entry = entries.find(|entry| entry.project_path == project);
+    let name = entry.map_or(project, |entry| &entry.project);
+    print(&format_args!("{name} has hooks nobody approved:"));
+    for hook in &hooks {
+        print(&format_args!("  {hook}"));
+    }
+    let prompt = format!("Run them, skip every hook, or keep the Worktrees of {name}? [r/s/K] ");
+    match ask(&prompt).as_deref() {
+        Some("r" | "run") => HookChoice::Run(hooks),
+        Some("s" | "skip") => HookChoice::Use(Hooks::Skip),
+        _ => HookChoice::Keep,
+    }
+}
+
+fn print_report(report: &Report) {
+    if report.worktrees.is_empty() && report.errors.is_empty() {
+        print(&"No Worktree is finished");
+    }
+    for entry in &report.worktrees {
+        print_entry(entry);
+    }
+    print_errors(report);
+}
+
+/// Prints what won't be removed.
+fn print_rest(report: &Report) {
+    if report.worktrees.is_empty() && report.errors.is_empty() {
+        print(&"No Worktree is finished");
+    }
+    for entry in &report.worktrees {
+        if entry.outcome != Outcome::WouldRemove {
+            print_entry(entry);
+        }
+    }
+    print_errors(report);
+}
+
+fn print_errors(report: &Report) {
+    for failed in &report.errors {
+        eprintln!("error: {}: {}", failed.project, failed.error.message);
+    }
+}
+
+fn print_entry(entry: &Entry) {
+    print(&describe_entry(entry));
+    if entry.outcome == Outcome::WouldRemove && !entry.programs.is_empty() {
+        let programs = entry.programs.join(", ");
+        print(&format_args!(
+            "  running in its Tabs, which are closed: {programs}"
+        ));
+    }
+    for mismatch in &entry.mismatches {
+        print(&format_args!("  ⚠ {mismatch}"));
+    }
+}
+
+fn describe_entry(entry: &Entry) -> String {
+    let outcome = match (entry.outcome, entry.branch_outcome) {
+        (Outcome::Kept, _) => "kept".to_owned(),
+        (Outcome::Failed, _) => "not removed".to_owned(),
+        (Outcome::WouldRemove, Some(BranchOutcome::Deleted)) => {
+            "would be removed with its branch".to_owned()
+        }
+        (Outcome::WouldRemove, Some(BranchOutcome::Kept)) => {
+            "would be removed, but its branch is kept".to_owned()
+        }
+        (Outcome::WouldRemove, None) => {
+            "would be removed, with its branch if that is merged".to_owned()
+        }
+        (Outcome::Removed, Some(BranchOutcome::Deleted)) => match &entry.head {
+            // With this, the user can make it again.
+            Some(head) => {
+                let head = head.get(..7).unwrap_or(head);
+                format!("removed with its branch, which was at {head}")
+            }
+            None => "removed with its branch".to_owned(),
+        },
+        (Outcome::Removed, _) => "removed, but its branch is kept".to_owned(),
+    };
+    let Entry {
         project,
         branch,
         reason,
         ..
-    } = planned;
+    } = entry;
     format!("{project}  {branch}  {outcome}: {}", reason.message)
 }
 

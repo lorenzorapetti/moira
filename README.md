@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) inside Rex or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, remembers which Issue a Worktree is for, and says which Worktrees are [finished](#cleanup).
+It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) inside Rex or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, remembers which Issue a Worktree is for, and removes the Worktrees that are [finished](#cleanup).
 
 ## Requirements
 
@@ -62,7 +62,7 @@ The build fails if `settings` has a mistake, such as an unknown name. It doesn't
 
 Two more options are on by default:
 
-- **`worktrunkHook.enable`** adds a `post-remove` hook named `moira` to `programs.worktrunk.settings`, so that a Worktree removed with `wt` is forgotten and its Tabs are closed. It needs `programs.worktrunk.enable`, with `package = null` if you get `wt` elsewhere. The command it runs, `moira forget`, isn't built yet, so for now the hook fails in the background and changes nothing.
+- **`worktrunkHook.enable`** adds a `post-remove` hook named `moira` to `programs.worktrunk.settings`, so that a Worktree removed with `wt` is forgotten and its Tabs are closed. It needs `programs.worktrunk.enable`, with `package = null` if you get `wt` elsewhere. It runs [`moira forget`](#worktrees-removed-with-wt).
 - **`daemon.enable`** adds the user service `moira.service`, which starts and stops with `rex.service` and never starts Rex. Its log is in `journalctl --user -u moira`. A switch restarts it if moira or `settings` changed.
 
 ### From source
@@ -479,7 +479,10 @@ forge = "github.com/owner/name"
 
 ## Cleanup
 
-`moira cleanup --dry-run` shows which Worktrees of the Project you are in are finished, which of them would be removed, and why it would keep the others. It can't remove anything yet.
+`moira cleanup` removes the Worktrees of the Project you are in that are finished, with their branches and Tabs.
+
+1. Run `moira cleanup --dry-run` to see which would be removed, and why it would keep the others. This changes nothing.
+2. Run `moira cleanup`. It shows the same, asks once, and removes them one at a time.
 
 ```
 moira  login  would be removed with its branch: PR #47 was merged into main
@@ -496,15 +499,36 @@ moira  search  kept: it has uncommitted changes
 - The Issue in its stored link is done or cancelled. A guess never counts.
 - Its folder is gone.
 
-**It would only be removed if nothing gets lost.** It is kept if it has uncommitted changes, a merge or rebase in progress, or commits that aren't in the default branch, and if moira can't check one of these. One that looks finished is also kept if its PR or Issue can't be checked. If the PR was closed or the Issue cancelled, such commits don't keep the Worktree, but the branch stays. Files that git ignores don't count, and would be deleted.
+**It is only removed if nothing gets lost.** It is kept if it has uncommitted changes, a merge or rebase in progress, or commits that aren't in the default branch, and if moira can't check one of these. One that looks finished is also kept if its PR or Issue can't be checked. If the PR was closed or the Issue cancelled, such commits don't keep the Worktree, but the branch stays. Files that git ignores don't count, and would be deleted.
 
 If moira doesn't know the [host of the PRs](#prs), it warns that it can't look for them. An open PR doesn't keep the Worktree then.
 
 **Never removed:** the main worktree, a detached or locked one, one whose branch is checked out twice, and any that moira runs in, by its folder or by its Tab.
 
-To ask about Worktrees that aren't finished, name their branches: `moira cleanup --dry-run login search`. They have to be safe to remove all the same, and it exits 1 if one would be kept.
+To remove Worktrees that aren't finished, name their branches: `moira cleanup login search`. They have to be safe to remove all the same.
 
-With `--json`, each entry of `worktrees` has an `outcome` (`would_remove` or `kept`), a `reason` with a `kind` and a `message`, and a `branch_outcome`: `deleted`, `kept`, or null if the Worktree is kept or only `wt` can tell. `errors` has the Projects moira couldn't look at, and `warnings` what it couldn't fetch, so a finished Worktree can be missing.
+**Just before each removal**, moira looks again. A Worktree is kept if it has a new commit by then, or anything else that would have kept it. moira never forces a removal, and never deletes a branch on the remote. After a removal it says which commit a deleted branch was at, so `git branch login 1a2b3c4` brings it back.
+
+**Tabs.** An agent that is working or waiting for you in one of its Tabs keeps the Worktree. Other programs are named before you confirm, and end when their Tab is closed. A Tab that also has a pane outside the Worktree's folder stays open, and moira says so. If Rex isn't running, the Worktree is removed all the same. If Rex can't tell what is in the Tabs, it is kept.
+
+**Hooks.** If the Project has [worktrunk hooks](https://worktrunk.dev/hook/) that nobody approved, moira shows them and asks whether to run them this time, skip every hook, or keep the Project's Worktrees. `--approve-hooks` and `--no-hooks` answer that beforehand. If a `pre-remove` hook fails, the Worktree stays.
+
+**In scripts.** With `--json`, or without a terminal, it needs `--dry-run` or `--yes`. `--yes` never approves hooks: without one of the two flags above, those Worktrees are kept. It exits 1 if a removal failed, a branch you named was kept, or moira couldn't look at a Project.
+
+With `--json`, each entry of `worktrees` has an `outcome` (`would_remove`, `removed`, `kept` or `failed`), a `reason` with a `kind` and a `message`, a `branch_outcome` (`deleted`, `kept`, or null if the Worktree is still there or only `wt` can tell), its last commit as `head`, its `tabs`, the `programs` in those that are closed, `mismatches` and `warnings`. `errors` has the Projects moira couldn't look at, and `warnings` what it couldn't fetch, so a finished Worktree can be missing.
+
+### Worktrees removed with `wt`
+
+`moira forget <branch>` drops the Tabs moira recorded for a Worktree that is gone, and its Issue link once the branch is gone too. `--unlink` drops the link in any case, and `--close-tab` closes the Tabs, except one that also has a pane elsewhere. It does nothing if the branch has a Worktree again, and running it twice is fine.
+
+To have `wt remove` run it, add this to `~/.config/worktrunk/config.toml`. The [home-manager module](#with-nix-and-home-manager) does it for you:
+
+```toml
+[post-remove]
+moira = "moira forget --project {{ repo_path }} {{ branch }} --close-tab"
+```
+
+Without the hook, moira forgets such Worktrees the next time it lists them, but their Tabs stay open.
 
 ## Development
 

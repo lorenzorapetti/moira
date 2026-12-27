@@ -15,7 +15,7 @@ use crate::project;
 use crate::rex;
 use crate::start::{self, Writes};
 use crate::state::{self, State, Store};
-use crate::wt::{Hooks, Switch, Switched, Wt};
+use crate::wt::{HOOKS_OF_CREATE, HOOKS_OF_SWITCH, Hooks, Switch, Switched, Wt};
 
 /// What to open.
 #[derive(Clone, Copy)]
@@ -327,9 +327,11 @@ fn recover(
         .find(|worktree| worktree.branch == switch.branch && Path::new(&worktree.path).exists());
     if switch.hooks == Hooks::Approved {
         // Without an answer, the error from the switch still says what is wrong.
-        let hooks = wt
-            .unapproved_hooks(folder, found.is_none())
-            .unwrap_or_default();
+        let kinds = match found {
+            Some(_) => HOOKS_OF_SWITCH,
+            None => HOOKS_OF_CREATE,
+        };
+        let hooks = wt.unapproved_hooks(folder, kinds).unwrap_or_default();
         if !hooks.is_empty() {
             return Err(Error::hooks_need_approval(hooks));
         }

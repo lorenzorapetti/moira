@@ -23,12 +23,17 @@ use crate::xdg;
 /// For both calls of `systemctl` together.
 const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(2);
 const REX_TIMEOUT: Duration = Duration::from_secs(5);
+/// Closing a tab waits until its programs have ended.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a new event stream gets to show its first event, and how often moira
 /// causes one until then.
 const LIVE_TRIES: u32 = 25;
 const LIVE_RETRY: Duration = Duration::from_millis(200);
 /// Reads the folders of tabs.
 const TABS_SCRIPT: &str = include_str!("rex/tabs.lua");
+/// Reads what runs in some tabs.
+const PANES_SCRIPT: &str = include_str!("rex/panes.lua");
+const CLOSE_SCRIPT: &str = include_str!("rex/close.lua");
 /// How `rex` exits when no server runs and it may not start one.
 const NO_SERVER: i32 = 4;
 
@@ -104,20 +109,74 @@ pub fn find(ids: &[&str]) -> Result<Vec<Option<String>>, Unavailable> {
     lookup.results.into_iter().map(session).collect()
 }
 
-/// The ID of the window with this pane.
-pub fn window_of(pane: &str) -> Result<String, Unavailable> {
+/// An open tab with what runs in it.
+#[derive(Clone, Deserialize)]
+pub struct OpenTab {
+    #[serde(rename = "window_id")]
+    pub id: String,
+    #[serde(default)]
+    pub panes: Vec<Pane>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Pane {
+    #[serde(rename = "block_id")]
+    pub id: String,
+    /// Where its program is. None too if that ended.
+    pub folder: Option<PathBuf>,
+    /// It isn't in a folder moira can know, such as on another machine.
+    #[serde(default)]
+    pub is_elsewhere: bool,
+    /// What runs in the foreground, unless that is a shell or one of the `agents`.
+    pub program: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+}
+
+/// A program that still runs and tells Rex what it does.
+#[derive(Clone, Deserialize)]
+pub struct Agent {
+    pub app: Option<String>,
+    /// Such as `working`. Rex's docs say to treat one they don't list as `idle`.
+    pub state: String,
+}
+
+/// Reads those of the windows with these IDs that are still open.
+pub fn open_tabs(windows: &[String]) -> Result<Vec<OpenTab>, Unavailable> {
     #[derive(Deserialize)]
     struct Answer {
-        block: Block,
+        #[serde(default)]
+        tabs: Vec<OpenTab>,
     }
+    let args = json!({ "windows": windows }).to_string();
+    let stdout = call(&["do", "--json", "--args", &args, "--eval", PANES_SCRIPT])?;
+    let answer: Answer = serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its tabs: {error}")))?;
+    Ok(answer.tabs)
+}
+
+/// A window that is still open.
+#[derive(Deserialize)]
+pub struct NotClosed {
+    #[serde(rename = "window_id")]
+    pub id: String,
+    pub reason: String,
+}
+
+/// Closes the windows with these IDs and ends what runs in them. Returns those it
+/// couldn't close.
+pub fn close(windows: &[&str]) -> Result<Vec<NotClosed>, Unavailable> {
     #[derive(Deserialize)]
-    struct Block {
-        window_id: String,
+    struct Answer {
+        #[serde(default)]
+        failed: Vec<NotClosed>,
     }
-    let stdout = call(&["block", "inspect", pane, "--json"])?;
+    let args = json!({ "windows": windows }).to_string();
+    let args = ["do", "--json", "--args", &args, "--eval", CLOSE_SCRIPT];
+    let stdout = run(&args, Some(CLOSE_TIMEOUT))?;
     let answer: Answer = serde_json::from_slice(&stdout)
         .map_err(|error| Unavailable::CantTell(format!("can't read its answer: {error}")))?;
-    Ok(answer.block.window_id)
+    Ok(answer.failed)
 }
 
 /// Runs an action of the user's Rex config and returns its result as JSON. It
