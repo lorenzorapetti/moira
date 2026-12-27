@@ -567,11 +567,12 @@ fn a_tab_the_plugin_records_meanwhile_stays_with_the_worktree_it_chose() {
     let recorded = sandbox.dir("recorded.json");
     fs::write(&recorded, state_with(&sandbox, &records)).unwrap();
 
-    // The plugin is done while the daemon asks Rex about the tab.
+    // The plugin is done while the daemon asks Rex about the tab. As moira does, it replaces
+    // the state in one go.
     let target = json!({"kind": "window", "session_id": "session:a", "label": "Tab"});
     let result = json!({"query": "window:1", "status": "resolved", "target": target});
     let script = format!(
-        "cp '{}' '{}'; echo '{}'",
+        "mv '{}' '{}'; echo '{}'",
         recorded.display(),
         sandbox.path("state/moira/state.json"),
         json!({"results": [result]})
