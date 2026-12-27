@@ -63,6 +63,20 @@ pub fn save_listing(project: &str, listing: &Listing) {
     }
 }
 
+/// Drops a removed Worktree from the saved `wt list` of its Project.
+pub fn drop_worktree(project: &str, branch: &str) {
+    let Some(mut listing) = load_listing(project) else {
+        return;
+    };
+    let count = listing.worktrees.len();
+    listing
+        .worktrees
+        .retain(|worktree| worktree.branch != branch);
+    if listing.worktrees.len() < count {
+        save_listing(project, &listing);
+    }
+}
+
 /// The Rex windows used last, the latest first. Most of them are no Tabs: only the
 /// state knows whose Tab one is. A damaged file counts as missing.
 pub fn load_used_windows() -> Vec<String> {

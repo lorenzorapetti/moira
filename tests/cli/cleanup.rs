@@ -895,6 +895,60 @@ fn an_agent_that_starts_after_the_plan_keeps_the_worktree() {
 }
 
 #[test]
+fn a_commit_made_while_rex_answers_keeps_the_worktree() {
+    let sandbox = with_tabs(&[("a", &["window:1"])]);
+    let folder = sandbox.path("home/moira.a");
+    // The second time is the last look before the removal.
+    let seen = sandbox.path("seen");
+    let commit = format!("git -C {folder} commit --quiet --allow-empty -m Late");
+    let script = format!("if [ -e {seen} ]; then {commit}; else touch {seen}; fi; echo '{{}}'");
+    sandbox.reply(&read_panes(&["window:1"]), &script);
+
+    let run = remove(&sandbox, &[]);
+
+    assert_eq!(short(&run), json!([["a", "kept", "head_moved", null]]));
+    assert!(sandbox.dir("home/moira.a").exists());
+}
+
+#[test]
+fn a_tab_that_gets_a_pane_elsewhere_during_the_removal_stays_open() {
+    let sandbox = with_tabs(&[("a", &["window:1"])]);
+    let inside = shell_in(&sandbox, "home/moira.a");
+    let tabs = |panes: Value| json!({"tabs": [{"window_id": "window:1", "panes": panes}]});
+    let script = format!(
+        "if [ -e {} ]; then echo '{}'; else echo '{}'; fi",
+        sandbox.path("home/moira.a"),
+        tabs(json!([inside])),
+        tabs(json!([inside, shell_in(&sandbox, "home/moira")]))
+    );
+    sandbox.reply(&read_panes(&["window:1"]), &script);
+
+    let run = remove(&sandbox, &[]);
+
+    let folder = sandbox.path("home/moira");
+    let stays = format!("window:1 stays open: it also has a pane in {folder}");
+    assert_eq!(run.json()["worktrees"][0]["warnings"], json!([stays]));
+}
+
+#[test]
+fn a_removed_worktree_is_no_longer_listed_when_wt_fails() {
+    let mut sandbox = sandbox();
+    for branch in ["a", "b"] {
+        work(&sandbox, branch);
+    }
+    merge(&sandbox, "a");
+    sandbox.moira_in("home/moira", &["list"]);
+    let removed = json!([["a", "removed", "changes_in_default_branch", "deleted"]]);
+    assert_eq!(short(&remove(&sandbox, &[])), removed);
+
+    sandbox.stub_wt_list("echo broken >&2; exit 1");
+    let run = sandbox.moira_in("home/moira", &["list"]);
+
+    assert!(run.stdout.contains(" b "), "{run:?}");
+    assert!(!run.stdout.contains(" a "), "{run:?}");
+}
+
+#[test]
 fn closes_the_tabs_except_one_with_a_pane_outside_the_worktree() {
     let sandbox = with_tabs(&[("a", &["window:1", "window:2", "window:3"])]);
     let inside = shell_in(&sandbox, "home/moira.a");
@@ -996,5 +1050,11 @@ fn the_plan_names_the_programs_that_would_end() {
     let run = sandbox.moira_in("home/moira", &["cleanup", "--dry-run"]);
 
     let programs = "  running in its Tabs, which are closed: nvim, claude (idle)\n";
+    assert!(run.stdout.ends_with(programs), "{run:?}");
+
+    // Without a question, this is the only time they are named.
+    sandbox.reply(&close_windows(&["window:1"]), "echo '{}'");
+    let run = sandbox.moira_in("home/moira", &["cleanup", "--yes"]);
+    let programs = "  closed with its Tabs: nvim, claude (idle)\n";
     assert!(run.stdout.ends_with(programs), "{run:?}");
 }

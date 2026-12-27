@@ -153,6 +153,36 @@ fn records_go_even_if_the_tabs_cannot_be_closed() {
 }
 
 #[test]
+fn a_tab_that_cannot_be_closed_does_not_hide_the_others() {
+    let sandbox = with_records();
+    sandbox.rex_finds(&[
+        ("window:2", Some("session:a")),
+        ("window:1", Some("session:a")),
+    ]);
+    let record = ["tab", "record", "feature", "--window", "window:2"];
+    assert_eq!(sandbox.moira_in("home/moira", &record).code, Some(0));
+    remove_worktree(&sandbox);
+    let windows = ["window:1", "window:2"];
+    sandbox.rex_panes(&windows, &windows.map(|window| (window, json!([]))));
+    let failed = json!({"failed": [{"window_id": "window:1", "reason": "boom"}]});
+    sandbox.reply(&close_windows(&windows), &format!("echo '{failed}'"));
+
+    let run = forget(&sandbox, &["--close-tab"]);
+
+    let expected = json!([windows, null, ["window:2"], ["can't close window:1: boom"]]);
+    assert_eq!(forgotten(&run), expected);
+}
+
+#[test]
+fn waits_for_a_wt_that_is_slow_after_a_fetch() {
+    let mut sandbox = with_records();
+    remove_worktree(&sandbox);
+    sandbox.stub_wt_list("sleep 2.5; echo '{\"schema\": 2, \"items\": []}'");
+    let expected = json!([["window:1"], null, [], []]);
+    assert_eq!(forgotten(&forget(&sandbox, &[])), expected);
+}
+
+#[test]
 fn a_repo_that_is_no_project_has_nothing_to_forget() {
     let sandbox = with_records();
     sandbox.repo("home/other");

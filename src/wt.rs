@@ -433,10 +433,19 @@ pub enum DeleteBranch {
 
 /// The worktree `wt remove` removed.
 pub struct Removed {
-    /// What `wt` says happened to the branch, such as `deleted`.
-    pub branch_outcome: String,
+    pub branch: BranchFate,
     /// What went wrong after that.
     pub failure: Option<Error>,
+}
+
+/// What happened to the branch of a removed worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchFate {
+    Deleted,
+    /// It is still there, for this reason in the words of `wt`.
+    Kept(String),
+    /// Nobody can tell.
+    Unknown,
 }
 
 /// One item of the `wt remove` JSON, which has no version either.
@@ -612,10 +621,11 @@ impl Wt {
                 let removed =
                     results.find(|result| result.branch.as_deref() == Some(remove.branch));
                 if let Some(removed) = removed {
-                    return Ok(Removed {
-                        branch_outcome: removed.branch_outcome,
-                        failure,
-                    });
+                    let branch = match removed.branch_outcome.as_str() {
+                        "deleted" => BranchFate::Deleted,
+                        _ => BranchFate::Kept(removed.branch_outcome),
+                    };
+                    return Ok(Removed { branch, failure });
                 }
                 "it removed nothing".to_owned()
             }

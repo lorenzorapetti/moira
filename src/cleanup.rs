@@ -101,7 +101,7 @@ pub struct Entry {
     pub branch: String,
     pub outcome: Outcome,
     pub reason: Reason,
-    /// None if the Worktree is still there, or only `wt` can tell once it removes it.
+    /// None if the Worktree is still there, or nobody can tell yet or any more.
     pub branch_outcome: Option<BranchOutcome>,
     /// The ID of its last commit.
     pub head: Option<String>,

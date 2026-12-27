@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::cache;
 use crate::cleanup::rules::{self, BranchOutcome, BranchPlan, Decision, InUse, Reason, ReasonKind};
 use crate::cleanup::{Entry, Outcome, Plan, list_programs};
 use crate::error::Error;
@@ -11,7 +12,7 @@ use crate::reconcile::{self, Stale};
 use crate::rex::OpenTab;
 use crate::state::{Store, WorktreeRecords};
 use crate::tabs;
-use crate::wt::{DeleteBranch, HOOKS_OF_REMOVE, Hook, Hooks, Remove, Removed};
+use crate::wt::{BranchFate, DeleteBranch, HOOKS_OF_REMOVE, Hook, Hooks, Remove, Removed};
 
 /// What to do with the worktrunk hooks of a Project.
 pub enum HookChoice {
@@ -28,8 +29,6 @@ struct Ready<'a> {
     branch: BranchPlan,
     hooks: Hooks,
     records: WorktreeRecords,
-    /// None if Rex isn't running.
-    open: Option<Vec<OpenTab>>,
     project: &'a str,
 }
 
@@ -71,7 +70,7 @@ impl Plan {
                 continue;
             }
             let project = entry.project_path.clone();
-            match self.check(entry, &project, choices.get(&project)) {
+            match self.check_again(entry, &project, choices.get(&project)) {
                 Ok(ready) => self.remove_one(entry, ready),
                 Err(reason) => entry.keep(reason),
             }
@@ -81,14 +80,15 @@ impl Plan {
     }
 
     /// Looks again at everything that could have changed here, but not at the PR and the
-    /// Issue. Returns why the Worktree has to stay if something did.
-    fn check<'a>(
+    /// Issue. Returns why the Worktree has to stay if something did. The entry gets the
+    /// Tabs and programs there are now.
+    fn check_again<'a>(
         &self,
         entry: &mut Entry,
         project: &'a str,
         choice: Option<&HookChoice>,
     ) -> Result<Ready<'a>, Reason> {
-        let hooks = self.choose_hooks(project, choice)?;
+        let hooks = self.hooks_to_run(project, choice)?;
         let unknown = |error: Error| {
             let message = format!("couldn't check it again: {}", error.message);
             Reason::new(ReasonKind::GitStateUnknown, message)
@@ -98,24 +98,22 @@ impl Plan {
             .into_iter()
             .find(|found| found.branch.as_ref() == Some(&entry.branch) && found.path == entry.path)
             .ok_or_else(|| Reason::new(ReasonKind::WorktreeMissing, "it isn't there any more"))?;
-        if worktree.head != entry.head {
+        let head_moved = || {
             let message = "its last commit changed since moira checked it";
-            return Err(Reason::new(ReasonKind::HeadMoved, message));
+            Reason::new(ReasonKind::HeadMoved, message)
+        };
+        if worktree.head != entry.head {
+            return Err(head_moved());
         }
 
-        // Last, because it changes the fastest.
-        let cant_check_tabs = |reason: String| {
-            let message = format!("couldn't check its Tabs: {reason}");
-            Reason::new(ReasonKind::TabsUnknown, message)
-        };
         let state = Store::open()
             .and_then(|store| store.read())
-            .map_err(|error| cant_check_tabs(error.message))?;
+            .map_err(|error| Reason::tabs_unknown(&error.message))?;
         let records = state.projects.get(project);
         let records = records.and_then(|records| records.worktrees.get(&entry.branch));
         let records = records.cloned().unwrap_or_default();
         entry.tabs.clone_from(&records.tabs);
-        let open = tabs::read(&records.tabs).map_err(cant_check_tabs)?;
+        let open = tabs::read(&records.tabs).map_err(|reason| Reason::tabs_unknown(&reason))?;
         let seen: Vec<&OpenTab> = open.iter().flatten().collect();
         entry.programs = list_programs(&entry.path, &seen);
         let in_use: InUse = self.myself.find_use(&entry.path, Ok(&seen));
@@ -128,6 +126,10 @@ impl Plan {
             Some(Decision::Keep(reason)) => return Err(reason),
             None => unreachable!("there is a decision about every named one"),
         };
+        // Once more, because Rex can take a while and `-D` deletes any commit.
+        if project::last_commit(project, &entry.branch).map_err(unknown)? != entry.head {
+            return Err(head_moved());
+        }
         Ok(Ready {
             // The user was told that the branch stays.
             branch: match entry.branch_plan {
@@ -136,12 +138,11 @@ impl Plan {
             },
             hooks,
             records,
-            open,
             project,
         })
     }
 
-    fn choose_hooks(&self, project: &str, choice: Option<&HookChoice>) -> Result<Hooks, Reason> {
+    fn hooks_to_run(&self, project: &str, choice: Option<&HookChoice>) -> Result<Hooks, Reason> {
         let need_approval = |message: String| Reason::new(ReasonKind::HooksNeedApproval, message);
         match choice {
             Some(HookChoice::Use(hooks)) => Ok(*hooks),
@@ -175,10 +176,7 @@ impl Plan {
             .wt
             .remove(ready.project, &request)
             .or_else(|error| self.recover(entry, ready.project, error));
-        let Removed {
-            branch_outcome,
-            failure,
-        } = match removed {
+        let Removed { branch, failure } = match removed {
             Ok(removed) => removed,
             Err(error) => {
                 entry.outcome = Outcome::Failed;
@@ -188,18 +186,20 @@ impl Plan {
             }
         };
 
-        let is_deleted = branch_outcome == "deleted";
         entry.outcome = Outcome::Removed;
-        entry.branch_outcome = Some(if is_deleted {
-            BranchOutcome::Deleted
-        } else {
-            BranchOutcome::Kept
-        });
         let mut warnings: Vec<String> = failure.map(|error| error.message).into_iter().collect();
-        if !is_deleted && ready.branch.expected() == Some(BranchOutcome::Deleted) {
-            warnings.push(format!("`wt` didn't delete the branch: {branch_outcome}"));
-        }
-        warnings.extend(self.leave(entry, ready, is_deleted));
+        entry.branch_outcome = match branch {
+            BranchFate::Deleted => Some(BranchOutcome::Deleted),
+            BranchFate::Kept(why) => {
+                if ready.branch.expected() == Some(BranchOutcome::Deleted) {
+                    warnings.push(format!("`wt` didn't delete the branch: {why}"));
+                }
+                Some(BranchOutcome::Kept)
+            }
+            BranchFate::Unknown => None,
+        };
+        cache::drop_worktree(ready.project, &entry.branch);
+        warnings.extend(close_and_forget(entry, ready));
         for warning in &warnings {
             eprintln!("warning: {}: {}: {warning}", entry.project, entry.branch);
         }
@@ -215,48 +215,58 @@ impl Plan {
         if !is_gone {
             return Err(error);
         }
-        let branch = project::find_branch(project, &entry.branch);
-        let branch_outcome = match branch {
-            Ok(found) if !found.here => "deleted",
-            _ => "unknown",
+        let branch = match project::find_branch(project, &entry.branch) {
+            Ok(found) if found.here => BranchFate::Kept("it is still there".to_owned()),
+            Ok(_) => BranchFate::Deleted,
+            Err(_) => BranchFate::Unknown,
         };
         Ok(Removed {
-            branch_outcome: branch_outcome.to_owned(),
+            branch,
             failure: Some(error),
         })
     }
+}
 
-    /// Closes the Tabs of a removed Worktree and forgets its records. A `post-remove` hook
-    /// can do the same at the same time. Returns what went wrong.
-    fn leave(&self, entry: &Entry, ready: Ready, is_deleted: bool) -> Vec<String> {
-        let mut warnings = Vec::new();
-        let mut closing = Vec::new();
-        for tab in ready.open.iter().flatten() {
-            match tabs::why_it_stays(tab, Some(Path::new(&entry.path))) {
-                Some(why) => warnings.push(why),
-                None => closing.push(tab.id.as_str()),
+/// Closes the Tabs of a removed Worktree and forgets its records. A `post-remove` hook can
+/// do the same at the same time. Returns what went wrong.
+fn close_and_forget(entry: &mut Entry, ready: Ready) -> Vec<String> {
+    let recorded = ready.records.tabs;
+    let mut closing = Vec::new();
+    let mut warnings = Vec::new();
+    // Again, because a hook can take long, and a pane can be elsewhere by now.
+    let tabs = match tabs::read(&recorded) {
+        Ok(Some(open)) => {
+            // If none is open, the hook closed them.
+            let is_any_open = !open.is_empty();
+            (closing, warnings) = tabs::choose_to_close(open, Some(Path::new(&entry.path)));
+            if is_any_open {
+                let closing: Vec<&OpenTab> = closing.iter().collect();
+                entry.programs = list_programs(&entry.path, &closing);
             }
+            recorded
         }
-        warnings.extend(tabs::close(&closing));
-        let stale = Stale {
-            project: ready.project.to_owned(),
-            branch: entry.branch.clone(),
-            issue: ready.records.issue.filter(|_| is_deleted),
-            // Without Rex, nobody knows whether they are closed. `moira list` forgets them.
-            tabs: match ready.open {
-                Some(_) => ready.records.tabs,
-                None => Vec::new(),
-            },
-        };
-        let is_nothing = stale.issue.is_none() && stale.tabs.is_empty();
-        let forgotten = if is_nothing {
-            Ok(())
-        } else {
-            Store::open().and_then(|store| reconcile::forget(&store, &[stale]))
-        };
+        // Nobody knows whether they are closed. `moira list` forgets them.
+        Ok(None) => Vec::new(),
+        Err(reason) => {
+            warnings.push(tabs::cant_close(&recorded.join(", "), &reason));
+            entry.programs.clear();
+            recorded
+        }
+    };
+    let is_deleted = entry.branch_outcome == Some(BranchOutcome::Deleted);
+    let stale = Stale {
+        project: ready.project.to_owned(),
+        branch: entry.branch.clone(),
+        issue: ready.records.issue.filter(|_| is_deleted),
+        tabs,
+    };
+    // First, because closing takes long enough for someone to make the Worktree again.
+    if stale.issue.is_some() || !stale.tabs.is_empty() {
+        let forgotten = Store::open().and_then(|store| reconcile::forget(&store, &[stale]));
         warnings.extend(forgotten.err().map(|error| error.message));
-        warnings
     }
+    warnings.extend(tabs::close(&closing).warnings);
+    warnings
 }
 
 impl Entry {

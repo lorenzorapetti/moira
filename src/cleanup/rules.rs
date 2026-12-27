@@ -8,7 +8,7 @@ use crate::forge::{PrState, PullRequest};
 use crate::mismatch::{self, KnownPr, Mismatch};
 use crate::wt::{Integration, IntegrationReason, ListedWorktree, Operation};
 
-/// What is known about a worktree now. Nothing in it may be from an earlier refresh.
+/// What is known about a worktree now. Nothing in it may be from before cleanup began.
 pub struct Facts<'a> {
     pub worktree: &'a ListedWorktree,
     /// None if nobody can tell it.
@@ -98,6 +98,11 @@ impl Reason {
             kind,
             message: message.into(),
         }
+    }
+
+    pub fn tabs_unknown(reason: &str) -> Self {
+        let message = format!("couldn't check its Tabs: {reason}");
+        Self::new(ReasonKind::TabsUnknown, message)
     }
 }
 
@@ -252,10 +257,7 @@ impl<'a> Facts<'a> {
                     "moira is running here",
                 )),
                 InUse::ByAgent(message) => Some(Reason::new(ReasonKind::AgentActive, message)),
-                InUse::Unknown(reason) => Some(Reason::new(
-                    ReasonKind::TabsUnknown,
-                    format!("couldn't check its Tabs: {reason}"),
-                )),
+                InUse::Unknown(reason) => Some(Reason::tabs_unknown(reason)),
             };
         };
         Some(Reason::new(kind, message))

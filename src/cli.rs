@@ -237,7 +237,7 @@ enum Command {
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
 
-        /// Drop the link to its issue even if the branch is still there
+        /// Drop its Issue Link even if the branch is still there
         #[arg(long)]
         unlink: bool,
 
@@ -1127,7 +1127,7 @@ fn cleanup(
     // Whoever has to confirm it sees all of it first.
     let shows_plan = !mode.json && (mode.dry_run || !mode.yes);
     if shows_plan {
-        print_report(&plan.report);
+        print_report(&plan.report, |_| true);
     }
     if !mode.dry_run {
         let choices = choose_for_projects(&plan, mode.hooks, asks);
@@ -1140,7 +1140,8 @@ fn cleanup(
         let is_confirmed = mode.yes || (left > 0 && confirm(&question) == Some(true));
         if is_confirmed {
             if !mode.json && !shows_plan {
-                print_rest(&plan.report);
+                // The others come once they are removed.
+                print_report(&plan.report, |entry| entry.outcome != Outcome::WouldRemove);
             }
             plan.remove(&choices, |entry| {
                 if !mode.json {
@@ -1203,30 +1204,14 @@ fn choose_for_project(plan: &Plan, project: &str, asks: bool) -> HookChoice {
     }
 }
 
-fn print_report(report: &Report) {
+/// Prints the entries that `shows` picks, and the errors.
+fn print_report(report: &Report, shows: impl Fn(&Entry) -> bool) {
     if report.worktrees.is_empty() && report.errors.is_empty() {
         print(&"No Worktree is finished");
     }
-    for entry in &report.worktrees {
+    for entry in report.worktrees.iter().filter(|entry| shows(entry)) {
         print_entry(entry);
     }
-    print_errors(report);
-}
-
-/// Prints what won't be removed.
-fn print_rest(report: &Report) {
-    if report.worktrees.is_empty() && report.errors.is_empty() {
-        print(&"No Worktree is finished");
-    }
-    for entry in &report.worktrees {
-        if entry.outcome != Outcome::WouldRemove {
-            print_entry(entry);
-        }
-    }
-    print_errors(report);
-}
-
-fn print_errors(report: &Report) {
     for failed in &report.errors {
         eprintln!("error: {}: {}", failed.project, failed.error.message);
     }
@@ -1234,11 +1219,14 @@ fn print_errors(report: &Report) {
 
 fn print_entry(entry: &Entry) {
     print(&describe_entry(entry));
-    if entry.outcome == Outcome::WouldRemove && !entry.programs.is_empty() {
-        let programs = entry.programs.join(", ");
-        print(&format_args!(
+    let programs = entry.programs.join(", ");
+    match entry.outcome {
+        _ if programs.is_empty() => {}
+        Outcome::WouldRemove => print(&format_args!(
             "  running in its Tabs, which are closed: {programs}"
-        ));
+        )),
+        Outcome::Removed => print(&format_args!("  closed with its Tabs: {programs}")),
+        Outcome::Kept | Outcome::Failed => {}
     }
     for mismatch in &entry.mismatches {
         print(&format_args!("  ⚠ {mismatch}"));
@@ -1266,7 +1254,10 @@ fn describe_entry(entry: &Entry) -> String {
             }
             None => "removed with its branch".to_owned(),
         },
-        (Outcome::Removed, _) => "removed, but its branch is kept".to_owned(),
+        (Outcome::Removed, Some(BranchOutcome::Kept)) => {
+            "removed, but its branch is kept".to_owned()
+        }
+        (Outcome::Removed, None) => "removed, but maybe not its branch".to_owned(),
     };
     let Entry {
         project,

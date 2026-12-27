@@ -262,7 +262,7 @@ Arguments:
 
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
-      --unlink             Drop the link to its issue even if the branch is still there
+      --unlink             Drop its Issue Link even if the branch is still there
       --close-tab          Close its Tabs, except one that also has a pane outside the Worktree
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin

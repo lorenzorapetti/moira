@@ -502,6 +502,18 @@ pub fn find_branch(project: &str, branch: &str) -> Result<Found, Error> {
     })
 }
 
+/// The ID of the last commit of a local branch. None if there is no such branch.
+pub fn last_commit(project: &str, branch: &str) -> Result<Option<String>, Error> {
+    let name = format!("refs/heads/{branch}");
+    let args = ["for-each-ref", "--format=%(refname) %(objectname)", &name];
+    let found = git_in_project(project, &args)?;
+    // Git also matches the branches below that name.
+    let mut branches = found.lines().filter_map(|line| line.split_once(' '));
+    Ok(branches
+        .find(|(found, _)| *found == name)
+        .map(|(_, commit)| commit.to_owned()))
+}
+
 /// Reads something about the branches of the Project at this path.
 fn git_in_project(project: &str, args: &[&str]) -> Result<String, Error> {
     git(Path::new(project), args).map_err(|reason| cant_read_branches(project, &reason))

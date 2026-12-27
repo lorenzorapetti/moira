@@ -62,6 +62,19 @@ pub fn why_it_stays(tab: &OpenTab, path: Option<&Path>) -> Option<String> {
     Some(format!("{} stays open: it also has a pane {place}", tab.id))
 }
 
+/// Splits the Tabs of a removed Worktree into those to close, and why the others stay.
+pub fn choose_to_close(open: Vec<OpenTab>, path: Option<&Path>) -> (Vec<OpenTab>, Vec<String>) {
+    let mut closing = Vec::new();
+    let mut reasons = Vec::new();
+    for tab in open {
+        match why_it_stays(&tab, path) {
+            Some(why) => reasons.push(why),
+            None => closing.push(tab),
+        }
+    }
+    (closing, reasons)
+}
+
 fn is_outside(pane: &Pane, path: Option<&Path>) -> bool {
     let Some(folder) = &pane.folder else {
         return pane.is_elsewhere;
@@ -78,20 +91,47 @@ fn is_outside(pane: &Pane, path: Option<&Path>) -> bool {
     !is_in_trash && folder.try_exists().unwrap_or(true)
 }
 
-/// Closes these Tabs. Returns what went wrong, in words for the user. One that is closed
-/// already is fine, and so is a Rex that isn't running any more.
-pub fn close(tabs: &[&str]) -> Vec<String> {
+/// What came of closing Tabs.
+#[derive(Default)]
+pub struct Closed {
+    /// The IDs of the windows that are closed now.
+    pub tabs: Vec<String>,
+    /// What went wrong, in words for the user.
+    pub warnings: Vec<String>,
+}
+
+/// Closes these Tabs. One that is closed already is fine, and so is a Rex that isn't
+/// running any more.
+pub fn close(tabs: &[OpenTab]) -> Closed {
     if tabs.is_empty() {
-        return Vec::new();
+        return Closed::default();
     }
-    match rex::close(tabs) {
-        Ok(failed) => failed
-            .into_iter()
-            .map(|tab| format!("can't close {}: {}", tab.id, tab.reason))
-            .collect(),
+    let ids: Vec<&str> = tabs.iter().map(|tab| tab.id.as_str()).collect();
+    let failed = match rex::close(&ids) {
+        Ok(failed) => failed,
         Err(Unavailable::NotRunning) => Vec::new(),
         Err(Unavailable::CantTell(reason)) => {
-            vec![format!("can't close {}: {reason}", tabs.join(", "))]
+            return Closed {
+                tabs: Vec::new(),
+                warnings: vec![cant_close(&ids.join(", "), &reason)],
+            };
         }
+    };
+    let is_closed = |id: &&str| !failed.iter().any(|tab| tab.id == *id);
+    Closed {
+        tabs: ids
+            .into_iter()
+            .filter(is_closed)
+            .map(str::to_owned)
+            .collect(),
+        warnings: failed
+            .iter()
+            .map(|tab| cant_close(&tab.id, &tab.reason))
+            .collect(),
     }
+}
+
+/// The warning about Tabs that stay open although they shouldn't.
+pub fn cant_close(tabs: &str, reason: &str) -> String {
+    format!("can't close {tabs}: {reason}")
 }

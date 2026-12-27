@@ -11,7 +11,7 @@ use crate::project;
 use crate::reconcile::{self, Stale};
 use crate::state::{State, Store};
 use crate::tabs;
-use crate::wt::Wt;
+use crate::wt::{ListedWorktree, Wt};
 
 pub struct Request<'a> {
     /// The Project, if not the one moira runs in.
@@ -62,7 +62,10 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
     let Some(records) = records.and_then(|records| records.worktrees.get(branch)) else {
         return Ok(forgotten);
     };
-    if Wt::find()?.list(&project)?.has_worktree(branch) {
+    // Not `list`, which gives up too soon for a hook that nobody runs again.
+    let worktrees = Wt::find()?.worktrees(&project)?;
+    let is_its = |worktree: &ListedWorktree| worktree.branch.as_deref() == Some(branch);
+    if worktrees.iter().any(is_its) {
         forgotten.has_worktree = true;
         return Ok(forgotten);
     }
@@ -76,18 +79,12 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
     if request.close_tabs {
         match tabs::read(&records.tabs) {
             Ok(open) => {
-                for tab in open.unwrap_or_default() {
-                    match tabs::why_it_stays(&tab, None) {
-                        Some(why) => forgotten.warnings.push(why),
-                        None => closing.push(tab.id),
-                    }
-                }
+                (closing, forgotten.warnings) =
+                    tabs::choose_to_close(open.unwrap_or_default(), None);
             }
             Err(reason) => {
-                let tabs = records.tabs.join(", ");
-                forgotten
-                    .warnings
-                    .push(format!("can't close {tabs}: {reason}"));
+                let warning = tabs::cant_close(&records.tabs.join(", "), &reason);
+                forgotten.warnings.push(warning);
             }
         }
     }
@@ -99,12 +96,9 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
         tabs: forgotten.tabs.clone(),
     };
     reconcile::forget(&store, &[stale])?;
-    let ids: Vec<&str> = closing.iter().map(String::as_str).collect();
-    let problems = tabs::close(&ids);
-    if problems.is_empty() {
-        forgotten.closed_tabs = closing;
-    }
-    forgotten.warnings.extend(problems);
+    let closed = tabs::close(&closing);
+    forgotten.closed_tabs = closed.tabs;
+    forgotten.warnings.extend(closed.warnings);
     Ok(forgotten)
 }
 
