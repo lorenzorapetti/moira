@@ -7,7 +7,7 @@ local M = {
   name = "rail",
   hints = {
     { "⏎", "go" }, { "?", "help" }, { "⇥", "inbox" }, { "/", "filter" }, { "j/k", "move" },
-    { "o", "PR" }, { "O", "issue" }, { "r", "reload" }, { "q", "close" },
+    { "o", "PR" }, { "O", "issue" }, { "c", "clean up" }, { "r", "reload" }, { "q", "close" },
   },
 }
 
@@ -40,6 +40,7 @@ local function row(self, item)
     if item.here then frame:print(1, 1, look.cyan, "▌") end
     local agent = look.agent(self, item)
     if agent then frame:print(2, 1, agent[1], agent[2]) end
+    if self.marked[item.id] then frame:print(3, 1, look.blue, look.MARK) end
     -- A tag such as [Shop] costs too much room here.
     local title = item.title:gsub("^%b[]%s*", "")
     if title == "" then title = item.title end

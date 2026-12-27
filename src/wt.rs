@@ -354,10 +354,18 @@ pub struct Hook {
     #[serde(rename = "type")]
     pub kind: String,
     pub name: Option<String>,
-    /// As it is in the project's config, with its `{{ variables }}`.
-    #[serde(rename(deserialize = "template"))]
+    /// As it is in the project's config, with its `{{ variables }}`. `wt` calls it
+    /// `template`.
+    #[serde(alias = "template")]
     pub command: String,
-    #[serde(default, skip_serializing)]
+}
+
+/// A hook as `wt hook show` has it.
+#[derive(Deserialize)]
+struct ShownHook {
+    #[serde(flatten)]
+    hook: Hook,
+    #[serde(default)]
     needs_approval: bool,
 }
 
@@ -647,10 +655,13 @@ impl Wt {
         let mut command = process::in_repo("wt", folder);
         command.args(["hook", "show", "--format=json"]);
         let json = read("hook show", command)?;
-        let mut hooks: Vec<Hook> = serde_json::from_slice(&json)
+        let hooks: Vec<ShownHook> = serde_json::from_slice(&json)
             .map_err(|error| failed("hook show", &format!("can't read its JSON: {error}")))?;
-        hooks.retain(|hook| hook.needs_approval && kinds.contains(&hook.kind.as_str()));
-        Ok(hooks)
+        let hooks = hooks.into_iter().filter(|shown| shown.needs_approval);
+        let hooks = hooks.map(|shown| shown.hook);
+        Ok(hooks
+            .filter(|hook| kinds.contains(&hook.kind.as_str()))
+            .collect())
     }
 
     pub fn is_supported(&self) -> bool {

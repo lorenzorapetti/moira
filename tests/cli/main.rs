@@ -8,6 +8,7 @@ mod contract;
 mod daemon;
 mod daemon_refresh;
 mod dashboard;
+mod dashboard_cleanup;
 mod facts;
 mod forge;
 mod forget;

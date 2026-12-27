@@ -30,7 +30,7 @@ const CHANGES: char = '\u{f040}';
 const CONFLICT: char = '\u{f071}';
 
 /// What a block shows: each cell and its style.
-struct Screen(Vec<Vec<(char, Value)>>);
+pub struct Screen(Vec<Vec<(char, Value)>>);
 
 impl Screen {
     fn lines(&self) -> Vec<String> {
@@ -39,11 +39,11 @@ impl Screen {
         lines.map(|line| line.trim_end().to_owned()).collect()
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         self.lines().join("\n")
     }
 
-    fn has(&self, text: &str) -> bool {
+    pub fn has(&self, text: &str) -> bool {
         self.lines().iter().any(|line| line.contains(text))
     }
 
@@ -62,7 +62,7 @@ impl Screen {
     }
 
     /// The style of this text.
-    fn style(&self, text: &str) -> &Value {
+    pub fn style(&self, text: &str) -> &Value {
         let (y, x) = self.find(text);
         &self.0[y][x].1
     }
@@ -102,7 +102,7 @@ impl Screen {
 }
 
 /// The name of a color, and `dim` for the grey one.
-fn color(style: &Value) -> &str {
+pub fn color(style: &Value) -> &str {
     match &style["fg"] {
         Value::String(name) => name,
         Value::Null => "",
@@ -111,26 +111,26 @@ fn color(style: &Value) -> &str {
 }
 
 /// The block in a sandbox. Its time only passes in `wait`.
-struct Block {
+pub struct Block {
     lua: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
 
 /// Rex without any session.
-fn no_sessions() -> Value {
+pub fn no_sessions() -> Value {
     json!({"session.list": {"ok": {"sessions": []}}})
 }
 
 impl Block {
     /// Opens it with these options, and waits until what it shows is up to date.
-    fn open(sandbox: &Sandbox, options: &Value, replies: &Value) -> Self {
+    pub fn open(sandbox: &Sandbox, options: &Value, replies: &Value) -> Self {
         let mut block = Self::start(sandbox, options, replies);
         block.until(|screen| !screen.is_updating());
         block
     }
 
-    fn inbox(sandbox: &Sandbox) -> Self {
+    pub fn inbox(sandbox: &Sandbox) -> Self {
         Self::open(sandbox, &json!({}), &no_sessions())
     }
 
@@ -156,7 +156,7 @@ impl Block {
         Self { lua, stdin, stdout }
     }
 
-    fn answer(&mut self, event: &Value) -> Value {
+    pub fn answer(&mut self, event: &Value) -> Value {
         // The answer is missing if it broke, and why is on stderr.
         let _ = writeln!(self.stdin, "{event}");
         let mut answer = String::new();
@@ -178,15 +178,15 @@ impl Block {
         Screen(rows.iter().map(cells).collect())
     }
 
-    fn size(&mut self, width: usize, height: usize) -> Screen {
+    pub fn size(&mut self, width: usize, height: usize) -> Screen {
         self.send(&json!({"size": [width, height]}))
     }
 
-    fn screen(&mut self) -> Screen {
+    pub fn screen(&mut self) -> Screen {
         self.wait(0.0)
     }
 
-    fn key(&mut self, key: &str) -> Screen {
+    pub fn key(&mut self, key: &str) -> Screen {
         let is_text = key.chars().count() == 1;
         self.send(&json!({"key": key, "text": is_text.then_some(key)}))
     }
@@ -199,7 +199,7 @@ impl Block {
     }
 
     /// Selects the row with this title. A click on the selected one would open it.
-    fn select(&mut self, title: &str) {
+    pub fn select(&mut self, title: &str) {
         let screen = self.screen();
         let (y, _) = screen.find(title);
         if screen.0[y][0].0 != '▌' {
@@ -213,7 +213,7 @@ impl Block {
         self.send(&json!({"mouse": press}))
     }
 
-    fn wait(&mut self, seconds: f64) -> Screen {
+    pub fn wait(&mut self, seconds: f64) -> Screen {
         self.send(&json!({"wait": seconds}))
     }
 
@@ -240,7 +240,7 @@ impl Block {
         }
     }
 
-    fn until_it_has(&mut self, text: &str) -> Screen {
+    pub fn until_it_has(&mut self, text: &str) -> Screen {
         self.until(|screen| screen.has(text))
     }
 }

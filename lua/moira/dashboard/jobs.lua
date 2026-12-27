@@ -39,6 +39,16 @@ function M.moira(self, args, done)
   end)
 end
 
+-- The same for a command that has to know which pane it runs for: the block's own.
+function M.moira_in_pane(self, args, done)
+  local argv = { "env", "REX_BLOCK=" .. self.id }
+  for _, arg in ipairs(binary.argv(args)) do argv[#argv + 1] = arg end
+  M.run(self, argv, function(block, run)
+    if run.code == nil then return done(block, nil, { message = run.stderr }) end
+    done(block, binary.read(run, args[1]))
+  end)
+end
+
 -- Runs a command of moira while the block waits, for one that answers at once. Returns
 -- its answer, or nil if it has none.
 function M.ask(args)

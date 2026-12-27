@@ -10,7 +10,7 @@ use crate::sandbox::{Run, Sandbox, close_windows, error, read_panes};
 use crate::terminal::Terminal;
 
 /// A sandbox with the repo `home/moira`, whose `main` tracks the one of `home/remote`.
-fn sandbox() -> Sandbox {
+pub fn sandbox() -> Sandbox {
     let sandbox = Sandbox::new();
     sandbox.repo("home/moira");
     add_remote(&sandbox);
@@ -35,7 +35,7 @@ fn git(sandbox: &Sandbox, folder: &str, args: &[&str]) {
 }
 
 /// Commits a file with this name in this folder.
-fn commit_file(sandbox: &Sandbox, folder: &str, name: &str) {
+pub fn commit_file(sandbox: &Sandbox, folder: &str, name: &str) {
     fs::write(sandbox.dir(folder).join(name), "content\n").unwrap();
     git(sandbox, folder, &["add", name]);
     // With the same subject, a squashed commit could be the very same one.
@@ -43,17 +43,17 @@ fn commit_file(sandbox: &Sandbox, folder: &str, name: &str) {
 }
 
 /// Makes a Worktree with a commit of its own.
-fn work(sandbox: &Sandbox, branch: &str) {
+pub fn work(sandbox: &Sandbox, branch: &str) {
     sandbox.worktree("home/moira", branch);
     commit_file(sandbox, &format!("home/moira.{branch}"), branch);
 }
 
 /// Squash-merges the branch that `work` made, on the remote only.
-fn merge(sandbox: &Sandbox, branch: &str) {
+pub fn merge(sandbox: &Sandbox, branch: &str) {
     commit_file(sandbox, "home/remote", branch);
 }
 
-fn rev(sandbox: &Sandbox, folder: &str, name: &str) -> String {
+pub fn rev(sandbox: &Sandbox, folder: &str, name: &str) -> String {
     let output = sandbox
         .command("git")
         .current_dir(sandbox.dir(folder))
@@ -125,6 +125,7 @@ fn lists_the_finished_worktrees_and_removes_nothing() {
             "project": "moira",
             "project_path": sandbox.path("home/moira"),
             "branch": "merged",
+            "path": sandbox.path("home/moira.merged"),
             "outcome": "would_remove",
             "reason": {"kind": "changes_in_default_branch", "message": "its changes are in main"},
             "branch_outcome": "deleted",
@@ -480,7 +481,7 @@ git worktree lock moira.locked 2>/dev/null || git -C moira worktree lock ../moir
 }
 
 /// Writes the user's own hook of this kind, which needs no approval.
-fn user_hook(sandbox: &Sandbox, kind: &str, command: &str) {
+pub fn user_hook(sandbox: &Sandbox, kind: &str, command: &str) {
     let folder = sandbox.dir("config/worktrunk");
     fs::create_dir_all(&folder).unwrap();
     let hook = format!("{kind} = {command:?}\n");
@@ -532,7 +533,7 @@ fn a_named_branch_that_is_kept_exits_1() {
 }
 
 /// The hooks of the repo that nobody approved.
-fn project_hooks(sandbox: &Sandbox) {
+pub fn project_hooks(sandbox: &Sandbox) {
     let hooks = "[pre-remove]\nsave = 'echo {{ branch }} >> ../saved'\n";
     sandbox.project_hooks("home/moira", hooks);
     git(sandbox, "home/moira", &["add", ".config"]);
@@ -565,6 +566,129 @@ fn yes_never_approves_the_hooks_of_a_project() {
     let run = remove(&sandbox, &["two", "--approve-hooks"]);
     assert_eq!(short(&run), removed("two"));
     assert_eq!(saved(), "two\n");
+}
+
+/// What the dashboard needs to ask about them.
+#[test]
+fn a_dry_run_has_the_hooks_nobody_approved() {
+    let sandbox = sandbox();
+    work(&sandbox, "one");
+    project_hooks(&sandbox);
+    // Without anything to remove, none would run.
+    assert_eq!(cleanup(&sandbox, &[]).json()["hooks"], json!([]));
+
+    merge(&sandbox, "one");
+    let command = "echo {{ branch }} >> ../saved";
+    let hook = json!({"type": "pre-remove", "name": "save", "command": command});
+    let mut expected = json!([{
+        "project": "moira",
+        "project_path": sandbox.path("home/moira"),
+        "hooks": [hook],
+        "error": null,
+    }]);
+    assert_eq!(cleanup(&sandbox, &[]).json()["hooks"], expected);
+    let run = cleanup(&sandbox, &["--no-hooks"]);
+    assert_eq!(run.json()["hooks"], json!([]));
+
+    sandbox.project_hooks("home/moira", "[pre-remove\n");
+    let hooks = cleanup(&sandbox, &[]).json()["hooks"].take();
+    expected[0]["hooks"] = json!([]);
+    expected[0]["error"] = hooks[0]["error"].clone();
+    assert_eq!(hooks, expected);
+    assert_eq!(hooks[0]["error"]["kind"], "wt_failed");
+}
+
+/// Removes a Worktree as the dashboard does: as this dry run had it, with these arguments
+/// too.
+fn remove_as_checked(sandbox: &Sandbox, checked: &Run, branch: &str, args: &[&str]) -> Run {
+    let json = checked.json();
+    let mut worktrees = json["worktrees"].as_array().unwrap().iter();
+    let entry = worktrees.find(|entry| entry["branch"] == branch).unwrap();
+    let project = format!("--project={}", entry["project_path"].as_str().unwrap());
+    let at = format!("--checked-at={}", json["checked_at"]);
+    let head = format!("--head={}", entry["head"].as_str().unwrap());
+    remove(sandbox, &[&[&project, &at, &head, branch], args].concat())
+}
+
+#[test]
+fn what_was_checked_is_removed_without_fetching_again() {
+    let github = Github::start();
+    let sandbox = with_prs(&github);
+    prs(&sandbox, &github, ["MERGED", "CLOSED", "OPEN"]);
+    let checked = cleanup(&sandbox, &[]);
+    github.server.take_requests();
+    // It isn't fetched either.
+    merge(&sandbox, "other");
+    let main = rev(&sandbox, "home/moira", "local/main");
+
+    let run = remove_as_checked(&sandbox, &checked, "login", &[]);
+    let login = json!([["login", "removed", "pr_merged", "deleted"]]);
+    assert_eq!(short(&run), login);
+    let run = remove_as_checked(&sandbox, &checked, "rotate-keys", &[]);
+    let rotate = json!([["rotate-keys", "removed", "pr_closed", "kept"]]);
+    assert_eq!(short(&run), rotate);
+    assert!(github.server.take_requests().is_empty());
+    assert_eq!(rev(&sandbox, "home/moira", "local/main"), main);
+}
+
+#[test]
+fn a_commit_after_the_check_keeps_the_worktree() {
+    let sandbox = sandbox();
+    work(&sandbox, "one");
+    merge(&sandbox, "one");
+    let checked = cleanup(&sandbox, &[]);
+    git(
+        &sandbox,
+        "home/moira.one",
+        &["commit", "--quiet", "--allow-empty", "-m", "Late"],
+    );
+
+    let run = remove_as_checked(&sandbox, &checked, "one", &[]);
+
+    assert_eq!(short(&run), json!([["one", "kept", "head_moved", null]]));
+    assert!(sandbox.dir("home/moira.one").exists());
+}
+
+/// Such as when its PR was merged after the user was told so.
+#[test]
+fn a_branch_that_was_to_be_kept_stays() {
+    let sandbox = sandbox();
+    work(&sandbox, "one");
+    merge(&sandbox, "one");
+    let checked = cleanup(&sandbox, &[]);
+
+    let run = remove_as_checked(&sandbox, &checked, "one", &["--keep-branch"]);
+
+    let removed = json!([["one", "removed", "changes_in_default_branch", "kept"]]);
+    assert_eq!(short(&run), removed);
+    assert!(has_branch(&sandbox, "one"));
+}
+
+#[test]
+fn only_the_hooks_the_user_saw_are_run() {
+    let sandbox = sandbox();
+    for branch in ["one", "two"] {
+        work(&sandbox, branch);
+        merge(&sandbox, branch);
+    }
+    project_hooks(&sandbox);
+    let checked = cleanup(&sandbox, &[]);
+    let seen = format!("--seen-hooks={}", checked.json()["hooks"][0]["hooks"]);
+
+    let run = remove_as_checked(&sandbox, &checked, "one", &[&seen]);
+    let removed = json!([["one", "removed", "changes_in_default_branch", "deleted"]]);
+    assert_eq!(short(&run), removed);
+    let saved = fs::read_to_string(sandbox.dir("home/saved")).unwrap();
+    assert_eq!(saved, "one\n");
+
+    let hooks = "[pre-remove]\nsave = 'echo other >> ../saved'\n";
+    sandbox.project_hooks("home/moira", hooks);
+    let run = remove_as_checked(&sandbox, &checked, "two", &[&seen]);
+    let kept = json!([["two", "kept", "hooks_need_approval", null]]);
+    assert_eq!(short(&run), kept);
+
+    let run = remove(&sandbox, &["two", "--seen-hooks=nonsense"]);
+    assert_eq!(run.code, Some(2));
 }
 
 #[test]
@@ -676,7 +800,7 @@ fn a_project_wt_cannot_list_is_an_error_beside_the_others() {
 
 /// The sandbox of `forge`, whose `main` can be fetched. Each of its three Worktrees
 /// has a commit of its own.
-fn with_prs(github: &Github) -> Sandbox {
+pub fn with_prs(github: &Github) -> Sandbox {
     let sandbox = forge::sandbox(github);
     add_remote(&sandbox);
     for branch in ["login", "rotate-keys", "unpushed"] {
@@ -696,7 +820,7 @@ fn with_prs(github: &Github) -> Sandbox {
 }
 
 /// GitHub has a PR in this state for each branch, with its last commit.
-fn prs(sandbox: &Sandbox, github: &Github, states: [&str; 3]) {
+pub fn prs(sandbox: &Sandbox, github: &Github, states: [&str; 3]) {
     let mut pages = ["login", "rotate-keys", "unpushed"].map(|branch| {
         let head = rev(sandbox, &format!("home/moira.{branch}"), "HEAD");
         json!({"headRefOid": head})
@@ -844,7 +968,7 @@ fn a_worktree_moira_runs_in_is_kept() {
 }
 
 /// A sandbox with a merged Worktree for each branch, whose Tabs are these windows.
-fn with_tabs(tabs: &[(&str, &[&str])]) -> Sandbox {
+pub fn with_tabs(tabs: &[(&str, &[&str])]) -> Sandbox {
     let sandbox = sandbox();
     sandbox.rex_service("active");
     for (branch, windows) in tabs {

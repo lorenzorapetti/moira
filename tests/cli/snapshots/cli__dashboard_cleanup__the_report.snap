@@ -1,0 +1,20 @@
+---
+source: tests/cli/dashboard_cleanup.rs
+expression: text
+---
+ / filter
+ Removed 1, kept 1
+ ✓ login  moira
+   removed with its branch, which was at 1a2b3c4: its changes are in main
+   closed with its Tabs: nvim, claude (idle)
+ – search  moira
+   kept: it has uncommitted changes
+
+
+
+
+
+
+
+
+ esc close  j/k scroll

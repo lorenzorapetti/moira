@@ -1,0 +1,20 @@
+---
+source: tests/cli/dashboard_cleanup.rs
+expression: screen.text()
+---
+ / filter
+ Remove 1 Worktree?
+ This ends what runs in their Tabs: nvim, claude (idle)
+ ○ login  moira
+   remove it with its branch: its changes are in main
+   ends in its Tabs: nvim, claude (idle)
+ – search  moira
+   kept: it has uncommitted changes
+
+
+
+
+
+
+
+ y remove  esc cancel  j/k scroll

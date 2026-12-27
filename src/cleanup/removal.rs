@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::cache;
 use crate::cleanup::rules::{self, BranchOutcome, BranchPlan, Decision, InUse, Reason, ReasonKind};
-use crate::cleanup::{Entry, Outcome, Plan};
+use crate::cleanup::{Checked, Entry, Outcome, Plan, ProjectHooks};
 use crate::error::Error;
 use crate::project;
 use crate::reconcile::{self, Stale};
@@ -67,6 +67,27 @@ impl Plan {
             .unapproved_hooks(Path::new(project), HOOKS_OF_REMOVE)
     }
 
+    /// Puts the hooks nobody approved into the report, for whoever asks about them.
+    pub fn report_hooks(&mut self) {
+        let projects = self.projects_to_change().into_iter();
+        let hooks = projects.filter_map(|project_path| {
+            let (hooks, error) = match self.unapproved_hooks(&project_path) {
+                Ok(hooks) if hooks.is_empty() => return None,
+                Ok(hooks) => (hooks, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            let mut entries = self.report.worktrees.iter();
+            let entry = entries.find(|entry| entry.project_path == project_path)?;
+            Some(ProjectHooks {
+                project: entry.project.clone(),
+                project_path,
+                hooks,
+                error,
+            })
+        });
+        self.report.hooks = hooks.collect();
+    }
+
     /// Keeps the Worktrees of the Projects for which nobody decided about the hooks.
     pub fn keep_without_hooks(&mut self, choices: &BTreeMap<String, HookChoice>) {
         for entry in &mut self.report.worktrees {
@@ -115,12 +136,8 @@ impl Plan {
             .into_iter()
             .find(|found| found.branch.as_ref() == Some(&entry.branch) && found.path == entry.path)
             .ok_or_else(|| Reason::new(ReasonKind::WorktreeMissing, "it isn't there any more"))?;
-        let head_moved = || {
-            let message = "its last commit changed since moira checked it";
-            Reason::new(ReasonKind::HeadMoved, message)
-        };
         if worktree.head != entry.head {
-            return Err(head_moved());
+            return Err(Reason::head_moved());
         }
 
         let state = Store::open()
@@ -145,7 +162,7 @@ impl Plan {
         };
         // Once more, because Rex can take a while and `-D` deletes any commit.
         if project::last_commit(project, &entry.branch).map_err(unknown)? != entry.head {
-            return Err(head_moved());
+            return Err(Reason::head_moved());
         }
         Ok(Ready {
             // The user was told that the branch stays.
@@ -285,6 +302,16 @@ impl Plan {
 }
 
 impl Entry {
+    /// Leaves only what the user was told before.
+    pub(super) fn keep_to(&mut self, checked: &Checked) {
+        if self.head != checked.head {
+            self.keep(Reason::head_moved());
+        } else if checked.keeps_branch && self.outcome == Outcome::WouldRemove {
+            self.branch_plan = Some(BranchPlan::Keep);
+            self.branch_outcome = BranchPlan::Keep.expected();
+        }
+    }
+
     fn keep(&mut self, reason: Reason) {
         self.outcome = Outcome::Kept;
         self.reason = reason;

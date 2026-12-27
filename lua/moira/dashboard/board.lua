@@ -9,7 +9,7 @@ local M = {
   has_columns = true,
   hints = {
     { "⏎", "open" }, { "?", "help" }, { "⇥", "rail" }, { "s", "start" }, { "h/l", "column" },
-    { "j/k", "card" }, { "/", "filter" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
+    { "j/k", "card" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
     { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
   },
 }
@@ -53,6 +53,7 @@ local function card(self, item, width)
     if item.id == self.state.selected then look.selection_bar(frame) end
     local agent = look.agent(self, item)
     if agent then frame:print(2, 1, agent[1], agent[2]) end
+    if self.marked[item.id] then frame:print(2, 2, look.blue, look.MARK) end
     for y = 1, lines do look.pieces(frame, 4, y, width - 2, { { look.plain, title[y] } }) end
     local right = width - look.PR_WIDTH - 1
     look.pieces(frame, 4, height, right - 1, {

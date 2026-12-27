@@ -25,12 +25,24 @@ use crate::refresh::{self, FoundWt, Trigger};
 use crate::rex::OpenTab;
 use crate::state::{self, State, Store};
 use crate::tabs;
-use crate::wt::{ListedWorktree, Wt};
+use crate::wt::{Hook, ListedWorktree, Wt};
 
 pub struct Request<'a> {
     /// Without any, it is about the Cleanup candidates.
     pub branches: &'a [String],
     pub scope: Scope<'a>,
+    /// What an earlier plan said about the only branch.
+    pub checked: Option<Checked>,
+}
+
+/// What a plan said about a Worktree, for removing just that without fetching again.
+pub struct Checked {
+    /// The `checked_at` of its report.
+    pub at: Time,
+    /// The ID of its last commit.
+    pub head: Option<String>,
+    /// The user was told that the branch stays.
+    pub keeps_branch: bool,
 }
 
 /// The Projects to look at.
@@ -54,12 +66,17 @@ pub struct Plan {
 /// What cleanup would do or did.
 #[derive(Serialize)]
 pub struct Report {
+    /// When moira began to fetch what it decided by.
+    pub checked_at: Time,
     pub worktrees: Vec<Entry>,
     /// The Projects moira couldn't look at.
     pub errors: Vec<ProjectError>,
     /// What moira couldn't fetch, in words for the user. A Worktree can be missing because
     /// of it.
     pub warnings: Vec<String>,
+    /// The hooks nobody approved in the Projects with something to remove. Only a dry run
+    /// that would run them has any.
+    pub hooks: Vec<ProjectHooks>,
     /// Whether the user named the branches.
     #[serde(skip)]
     pub names_branches: bool,
@@ -92,6 +109,17 @@ pub struct ProjectError {
     pub error: Error,
 }
 
+/// What a removal would run in a Project although nobody approved it.
+#[derive(Serialize)]
+pub struct ProjectHooks {
+    /// The Project's name.
+    pub project: String,
+    pub project_path: String,
+    pub hooks: Vec<Hook>,
+    /// Why moira can't read them.
+    pub error: Option<Error>,
+}
+
 /// What would happen to a Worktree, or did.
 #[derive(Serialize)]
 pub struct Entry {
@@ -99,6 +127,7 @@ pub struct Entry {
     pub project: String,
     pub project_path: String,
     pub branch: String,
+    pub path: String,
     pub outcome: Outcome,
     pub reason: Reason,
     /// None if the Worktree is still there, or nobody can tell yet or any more.
@@ -116,8 +145,6 @@ pub struct Entry {
     /// None if it is kept.
     #[serde(skip)]
     branch_plan: Option<BranchPlan>,
-    #[serde(skip)]
-    path: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -130,7 +157,8 @@ pub enum Outcome {
     Failed,
 }
 
-/// Fetches everything and decides about each Worktree. It removes nothing.
+/// Decides about each Worktree, and first fetches everything unless it was checked already.
+/// It removes nothing.
 pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let store = Store::open()?;
     let (state, paths) = choose(config, &store, &request.scope)?;
@@ -138,7 +166,14 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let wt = FoundWt::new(Wt::find);
     let found = wt.as_ref().map_err(Clone::clone)?;
 
-    let bases = parallel::map(&paths, |path| Base::fetch(config, found, path));
+    let checked = request.checked.as_ref();
+    let bases = parallel::map(&paths, |path| {
+        if checked.is_some() {
+            Base::read(found, path)
+        } else {
+            Base::fetch(config, found, path)
+        }
+    });
     let mut warnings = Vec::new();
     let mut warn = |warning: String| {
         eprintln!("warning: {warning}");
@@ -149,12 +184,14 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
             warn(format!("{}: {warning}", project::name(config, path)));
         }
     }
-    let began = clock::now();
-    let trigger = Trigger::Typed { at: began };
-    for refreshed in refresh::refresh_projects(config, &store, &wt, &paths, trigger)? {
-        let error = refreshed.error.map(|error| error.message);
-        for message in error.into_iter().chain(refreshed.warnings) {
-            warn(format!("{}: {message}", refreshed.source));
+    let began = checked.map_or_else(clock::now, |checked| checked.at);
+    if checked.is_none() {
+        let trigger = Trigger::Typed { at: began };
+        for refreshed in refresh::refresh_projects(config, &store, &wt, &paths, trigger)? {
+            let error = refreshed.error.map(|error| error.message);
+            for message in error.into_iter().chain(refreshed.warnings) {
+                warn(format!("{}: {message}", refreshed.source));
+            }
         }
     }
     // A link can have changed meanwhile.
@@ -177,9 +214,11 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
 
     let mut known = BTreeMap::new();
     let mut report = Report {
+        checked_at: began,
         worktrees: Vec::new(),
         errors: Vec::new(),
         warnings,
+        hooks: Vec::new(),
         names_branches: !request.branches.is_empty(),
     };
     for (path, looked) in paths.iter().zip(looked) {
@@ -198,6 +237,11 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     // In a Project moira couldn't look at, there can be one.
     if report.errors.is_empty() {
         check_found(request.branches, &report.worktrees)?;
+    }
+    if let Some(checked) = checked {
+        for entry in &mut report.worktrees {
+            entry.keep_to(checked);
+        }
     }
     Ok(Plan {
         report,
@@ -262,6 +306,20 @@ struct Base {
 }
 
 impl Base {
+    /// What is known without fetching.
+    fn read(wt: &Wt, path: &str) -> Self {
+        match wt.default_branch(path) {
+            Ok(branch) => Self {
+                branch: Some(branch),
+                warnings: Vec::new(),
+            },
+            Err(error) => Self {
+                branch: None,
+                warnings: vec![format!("can't find the default branch: {}", error.message)],
+            },
+        }
+    }
+
     fn fetch(config: &Config, wt: &Wt, path: &str) -> Self {
         let mut warnings = Vec::new();
         let branch = match wt.default_branch(path) {

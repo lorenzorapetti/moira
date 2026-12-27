@@ -7,7 +7,7 @@ local M = {
   name = "inbox",
   hints = {
     { "⏎", "open" }, { "?", "help" }, { "⇥", "board" }, { "s", "start" }, { "j/k", "move" },
-    { "[ ]", "group" }, { "/", "filter" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
+    { "[ ]", "group" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
     { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
   },
 }
@@ -42,6 +42,7 @@ end
 local function row(self, item)
   return { height = 2, item = item, draw = function(frame)
     if item.id == self.state.selected then look.selection_bar(frame) end
+    if self.marked[item.id] then frame:print(2, 1, look.blue, look.MARK) end
     local right = frame.width - look.PR_WIDTH - 1
     -- The Agent is part of the title: without one, the title starts at the edge.
     local agent = look.agent(self, item)

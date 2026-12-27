@@ -25,6 +25,9 @@ local function describe_listing(self, account, is_this_cycle)
   end
   if account then add(look.bold, account) end
   if is_this_cycle then add(look.dim, "this cycle") end
+  local marked = 0
+  for _ in pairs(self.marked) do marked = marked + 1 end
+  if marked > 0 then add(look.blue, marked .. " selected") end
   if model.failing or self.load_problem then
     add(look.red, "⚠ " .. (self.load_problem and "moira" or model.failing) .. " fails")
   elseif model.age then

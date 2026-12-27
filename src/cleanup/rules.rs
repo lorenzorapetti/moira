@@ -100,6 +100,11 @@ impl Reason {
         }
     }
 
+    pub fn head_moved() -> Self {
+        let message = "its last commit changed since moira checked it";
+        Self::new(ReasonKind::HeadMoved, message)
+    }
+
     pub fn tabs_unknown(reason: &str) -> Self {
         let message = format!("couldn't check its Tabs: {reason}");
         Self::new(ReasonKind::TabsUnknown, message)

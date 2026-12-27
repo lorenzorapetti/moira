@@ -7,6 +7,7 @@ use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
+use std::str::FromStr;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand};
@@ -14,8 +15,10 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::background;
-use crate::cleanup::{self, BranchOutcome, Entry, HookChoice, Outcome, Plan, Report, Scope};
-use crate::clock;
+use crate::cleanup::{
+    self, BranchOutcome, Checked, Entry, HookChoice, Outcome, Plan, Report, Scope,
+};
+use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
 use crate::error::{Error, Kind};
@@ -31,7 +34,7 @@ use crate::records::{self, SessionRecorded};
 use crate::refresh::{self, Due, Trigger};
 use crate::session_link;
 use crate::start;
-use crate::wt::{Hooks, Wt};
+use crate::wt::{Hook, Hooks, Wt};
 
 /// The version of the contract between the binary and the Rex plugin.
 const PROTOCOL: u32 = 1;
@@ -219,6 +222,22 @@ enum Command {
         /// Skip every worktrunk hook
         #[arg(long)]
         no_hooks: bool,
+
+        /// Remove the only branch as a dry run with this `checked_at` had it, without fetching again, for the dashboard
+        #[arg(long, value_name = "TIME", hide = true, requires_all = ["branches", "project", "yes"])]
+        checked_at: Option<Time>,
+
+        /// The last commit in that dry run. Any other keeps the Worktree
+        #[arg(long, value_name = "COMMIT", hide = true, requires = "checked_at")]
+        head: Option<String>,
+
+        /// Never delete the branch
+        #[arg(long, hide = true, requires = "checked_at")]
+        keep_branch: bool,
+
+        /// Run these unapproved hooks, as a dry run had them in JSON, but no others
+        #[arg(long, value_name = "HOOKS", hide = true, conflicts_with_all = ["approve_hooks", "no_hooks"])]
+        seen_hooks: Option<SeenHooks>,
     },
     /// Work with the Tabs of a Worktree
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
@@ -330,6 +349,18 @@ struct SessionArgs {
     /// The Project, given by name or path, instead of the one moira runs in
     #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
     project: Option<String>,
+}
+
+/// Hooks the user saw and wants to run.
+#[derive(Clone)]
+struct SeenHooks(Vec<Hook>);
+
+impl FromStr for SeenHooks {
+    type Err = serde_json::Error;
+
+    fn from_str(argument: &str) -> Result<Self, Self::Err> {
+        serde_json::from_str(argument).map(Self)
+    }
 }
 
 fn window_id(argument: &str) -> Result<String, String> {
@@ -497,17 +528,31 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             yes,
             approve_hooks,
             no_hooks,
+            checked_at,
+            head,
+            keep_branch,
+            seen_hooks,
         } => {
             let scope = match project {
                 Some(project) => Scope::Project(project),
                 None if *all => Scope::All,
                 None => Scope::Current,
             };
-            let request = cleanup::Request { branches, scope };
+            let checked = checked_at.map(|at| Checked {
+                at,
+                head: head.clone(),
+                keeps_branch: *keep_branch,
+            });
+            let request = cleanup::Request {
+                branches,
+                scope,
+                checked,
+            };
             let mode = CleanupMode {
                 dry_run: *dry_run,
                 yes: *yes,
                 hooks: choose_hooks(*approve_hooks, *no_hooks),
+                seen_hooks: seen_hooks.as_ref().map(|SeenHooks(hooks)| hooks.as_slice()),
                 json: cli.json,
             };
             return cleanup(&config, &request, &mode);
@@ -1100,11 +1145,13 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
 }
 
 /// How far cleanup goes, and whom it asks.
-struct CleanupMode {
+struct CleanupMode<'a> {
     dry_run: bool,
     /// Nobody has to confirm the removal.
     yes: bool,
     hooks: Hooks,
+    /// The user saw these hooks before and wants to run them.
+    seen_hooks: Option<&'a [Hook]>,
     json: bool,
 }
 
@@ -1130,7 +1177,7 @@ fn cleanup(
         print_report(&plan.report, |_| true);
     }
     if !mode.dry_run {
-        let choices = choose_for_projects(&plan, mode.hooks, asks);
+        let choices = choose_for_projects(&plan, mode, asks);
         plan.keep_without_hooks(&choices);
         let left = plan.report.count_to_remove();
         let question = format!(
@@ -1158,6 +1205,9 @@ fn cleanup(
         }
     }
     if mode.json {
+        if mode.dry_run && mode.hooks == Hooks::Approved {
+            plan.report_hooks();
+        }
         print(&json!(plan.report));
     }
     Ok(ExitCode::from(u8::from(plan.report.has_failed())))
@@ -1165,14 +1215,18 @@ fn cleanup(
 
 /// Decides about the hooks of each Project with something to remove. If nobody approved
 /// them and no flag says what to do, the user is asked, if somebody is there.
-fn choose_for_projects(plan: &Plan, hooks: Hooks, asks: bool) -> BTreeMap<String, HookChoice> {
+fn choose_for_projects(
+    plan: &Plan,
+    mode: &CleanupMode,
+    asks: bool,
+) -> BTreeMap<String, HookChoice> {
     let projects = plan.projects_to_change().into_iter();
     projects
         .map(|project| {
-            let choice = if hooks == Hooks::Approved {
-                choose_for_project(plan, &project, asks)
-            } else {
-                HookChoice::Use(hooks)
+            let choice = match (mode.seen_hooks, mode.hooks) {
+                (Some(seen), _) => HookChoice::Run(seen.to_vec()),
+                (None, Hooks::Approved) => choose_for_project(plan, &project, asks),
+                (None, hooks) => HookChoice::Use(hooks),
             };
             (project, choice)
         })

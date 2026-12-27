@@ -6,23 +6,23 @@ expression: screen.text()
  Agent                                 Keys
   ◆   waits for you                     ⏎   go to its Tab, or make it
   ◆   is done                           s   Start the Issue
-  ◆   failed                            o O the PR or Issue in the browser
-  ⠋   works                             j k move, g and G to the ends
- Pull request                           [ ] previous or next group
-     open                              h l previous or next column
-     draft                             /   filter, esc clears it
-     merged                            a   next account
-     closed                            C   only the current cycle, or all
- Checks                                 ⇥   next view
-     passed                            r   fetch everything again
-     failed                            q   close
-     cancelled
-  ◌   running
- Review
+  ◆   failed                            ␣   select for cleanup, or not
+  ⠋   works                             x   select all that is finished
+ Pull request                           c   clean up the selected or finished
+     open                              o O the PR or Issue in the browser
+     draft                             j k move, g and G to the ends
+     merged                            [ ] previous or next group
+     closed                            h l previous or next column
+ Checks                                 /   filter, esc clears it
+     passed                            a   next account
+     failed                            C   only the current cycle, or all
+     cancelled                         ⇥   next view
+  ◌   running                           r   fetch everything again
+ Review                                 q   close
      approved
      changes requested
      conflicts, solve them first
+ Cleanup
+  ✓   selected
 
-
-
- ⏎ open  ? help  ⇥ board  s start  j/k move  [ ] group  / filter  o PR  O issue
+ ⏎ open  ? help  ⇥ board  s start  j/k move  [ ] group  / filter  c clean up  o PR

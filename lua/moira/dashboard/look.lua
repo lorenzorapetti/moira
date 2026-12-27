@@ -18,6 +18,9 @@ local OPEN, DRAFT, MERGED, CLOSED = "", "", "", ""
 local PASSED, FAILED, RUNNING = "", "", "◌"
 local APPROVED, CHANGES, CONFLICT = "", "", ""
 
+-- What a Worktree selected for cleanup has.
+M.MARK = "✓"
+
 -- The width of the three glyphs of a PR. Each has a space after it, as some fonts draw
 -- them wider than a cell.
 M.PR_WIDTH = 6
@@ -121,12 +124,17 @@ local GLYPHS = {
   { M.green, APPROVED, "approved" },
   { M.yellow, CHANGES, "changes requested" },
   { M.red, CONFLICT, "conflicts, solve them first" },
+  { "Cleanup" },
+  { M.blue, M.MARK, "selected" },
 }
 
 local KEYS = {
   { "Keys" },
   { M.bold, "⏎", "go to its Tab, or make it" },
   { M.bold, "s", "Start the Issue" },
+  { M.bold, "␣", "select for cleanup, or not" },
+  { M.bold, "x", "select all that is finished" },
+  { M.bold, "c", "clean up the selected or finished" },
   { M.bold, "o O", "the PR or Issue in the browser" },
   { M.bold, "j k", "move, g and G to the ends" },
   { M.bold, "[ ]", "previous or next group" },

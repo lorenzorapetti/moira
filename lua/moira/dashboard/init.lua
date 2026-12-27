@@ -1,9 +1,11 @@
 -- The dashboard as a block of Rex: the Inbox, the Board and the Rail. Rex runs it in a
 -- process of its own, which `setup` registers with the `bin` as a setting. It changes
--- nothing itself: moira and the action `moira_open` do.
+-- nothing itself: moira and the action `moira_open` do. The screen for cleanup shows
+-- instead of a view.
 local agents = require("moira.dashboard.agents")
 local bars = require("moira.dashboard.bars")
 local binary = require("moira.binary")
+local cleanup = require("moira.dashboard.cleanup")
 local commits = require("moira.dashboard.commits")
 local items = require("moira.dashboard.items")
 local jobs = require("moira.dashboard.jobs")
@@ -97,6 +99,9 @@ local function show(self, listed)
   -- The Issue that was selected can have a Worktree now.
   local worktree = self.model.worktree_of[self.state.selected or ""]
   if worktree then self.state.selected = worktree end
+  for id in pairs(self.marked) do
+    if self.model.by_id[id] == nil then self.marked[id] = nil end
+  end
   look_at_agents(self)
 end
 
@@ -288,6 +293,32 @@ local function clear_filter(self)
   self.field, self.state.query = nil, ""
 end
 
+-- Takes back what is there last: the filter, and then the Worktrees selected for cleanup.
+local function clear(self)
+  if self.state.query == "" then self.marked = {} end
+  clear_filter(self)
+end
+
+local function mark(self)
+  local item = selected(self)
+  if item == nil then return end
+  if item.kind == "issue" then
+    return say(self, item.issue.key .. " has no Worktree to clean up", "problem")
+  end
+  self.marked[item.id] = not self.marked[item.id] or nil
+end
+
+local function mark_finished(self)
+  local _, shown = arrange(self)
+  cleanup.mark_finished(self, shown, say)
+end
+
+local function clean_up(self)
+  say(self, nil)
+  -- What is left is known: nothing has to be fetched.
+  cleanup.open(self, function(block) load(block, true) end)
+end
+
 -- What the keys do once there is something to show.
 local KEYS = {
   j = move(1), down = move(1), k = move(-1), up = move(-1),
@@ -301,7 +332,10 @@ local KEYS = {
   a = next_account,
   C = function(self) self.state.current_cycle = not shows_current_cycle(self) end,
   ["/"] = function(self) filter(self, self.state.query) end,
-  esc = clear_filter,
+  esc = clear,
+  space = mark, [" "] = mark,
+  x = mark_finished,
+  c = clean_up,
 }
 -- And what they always do.
 local ANY_TIME = {
@@ -319,6 +353,7 @@ end
 local function on_key(self, event)
   self.clicked = nil
   if self.message and self.message.how == "problem" then say(self, nil) end
+  if self.cleanup then return cleanup.press(self, event.key) end
   -- What the other keys do wouldn't show behind it.
   if self.explains then
     self.explains = false
@@ -340,6 +375,10 @@ end
 
 local function on_mouse(self, event)
   if self.model == nil or self.explains then return end
+  if self.cleanup then
+    if event.kind == "wheel" then cleanup.scroll(self, event.dy > 0 and 1 or -1) end
+    return
+  end
   if event.kind == "wheel" then return move(event.dy > 0 and 1 or -1)(self) end
   if event.kind ~= "press" then return end
   for _, hit in ipairs(self.hits) do
@@ -365,6 +404,7 @@ local function tick(self)
 end
 
 local function draw_body(self, view, frame, y)
+  if self.cleanup then return cleanup.draw(self, frame) end
   if self.explains then return look.legend(frame) end
   local function note(style, text)
     for i, line in ipairs(look.wrap(text, frame.width - 2)) do
@@ -400,6 +440,8 @@ rex.block_type{
     self.state.query = self.state.query or ""
     self.ticks, self.jobs, self.windows, self.logs = 0, {}, {}, {}
     self.tops, self.hits = {}, {}
+    -- The IDs of the Worktrees selected for cleanup.
+    self.marked = {}
     -- `is_updating` until the first listing is there.
     self.fetches, self.is_updating = 0, true
     self:after(0, begin)
@@ -411,7 +453,7 @@ rex.block_type{
   on = {
     mouse = on_mouse,
     paste = function(self, event)
-      if self.model == nil then return end
+      if self.model == nil or self.cleanup then return end
       if self.field == nil then filter(self, self.state.query) end
       self.field:insert((event.text:gsub("%s+", " ")))
       self.state.query = self.field.text
@@ -420,7 +462,8 @@ rex.block_type{
   draw = function(self, frame)
     self.hits, self.shown_path = {}, nil
     local view = find_view(self)
-    local bottom = bars.describe_bottom(self, view.hints, frame.width)
+    local hints = self.cleanup and cleanup.hints(self) or view.hints
+    local bottom = bars.describe_bottom(self, hints, frame.width)
     local top, rest = frame:cut_top(1)
     local body, last = rest:cut_bottom(math.min(#bottom, math.max(0, rest.height - 1)))
     local account = self.model and find_account(self)
