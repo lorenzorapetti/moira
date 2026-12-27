@@ -129,6 +129,7 @@ fn lists_the_finished_worktrees_and_removes_nothing() {
         })
     );
     assert_eq!(run.json()["errors"], json!([]));
+    assert_eq!(run.json()["warnings"], json!([]));
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
     assert_eq!(sandbox.moira(&["list", "--json"]).stdout, list);
@@ -228,6 +229,25 @@ fn a_named_branch_can_be_unfinished_but_must_be_safe_to_remove() {
     let message = "there is no Worktree for nowhere";
     assert_eq!(error(&run), ("usage".to_owned(), message.to_owned()));
     assert_eq!(run.code, Some(2));
+}
+
+#[test]
+fn a_rebase_in_progress_keeps_the_worktree() {
+    let sandbox = sandbox();
+    work(&sandbox, "merged");
+    merge(&sandbox, "merged");
+    // The rebase stops before its first commit. `wt` still tells the branch.
+    let output = sandbox
+        .command("git")
+        .current_dir(sandbox.dir("home/moira.merged"))
+        .env("GIT_SEQUENCE_EDITOR", "echo break >")
+        .args(["rebase", "--quiet", "--interactive", "main"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let kept = json!([["merged", "kept", "operation_in_progress", null]]);
+    assert_eq!(short(&cleanup(&sandbox, &["merged"])), kept);
 }
 
 #[test]
@@ -373,7 +393,10 @@ fn only_a_stored_link_to_a_finished_issue_counts() {
     orbit.fails(&Orbit::mine(), 401, "unauthorized");
     let run = cleanup(&sandbox, &[]);
     assert_eq!(short(&run), json!([]));
-    assert!(run.stderr.starts_with("warning: lab (Orbit): "), "{run:?}");
+    let warning = run.json()["warnings"][0].clone();
+    let warning = warning.as_str().unwrap();
+    assert!(warning.starts_with("lab (Orbit): "), "{warning}");
+    assert_eq!(run.stderr, format!("warning: {warning}\n"));
 }
 
 #[test]

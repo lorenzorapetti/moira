@@ -92,7 +92,7 @@ pub struct Divergence {
 
 /// Any worktree of a Project, with all that cleanup has to know of it.
 #[derive(Debug)]
-pub struct Checkout {
+pub struct ListedWorktree {
     /// None if it is detached, unless that is only until a rebase ends.
     pub branch: Option<String>,
     pub path: String,
@@ -270,10 +270,8 @@ impl GitState {
             default_branch.and_then(|compared| compared.merge_conflicts),
         ]
         .contains(&Some(true));
-        let has_unmerged_commits = default_branch.is_some_and(|compared| {
-            compared.ahead.is_some_and(|ahead| ahead > 0)
-                && matches!(compared.integration, Present::Missing)
-        });
+        let has_unmerged_commits = default_branch
+            .is_some_and(|compared| has_unmerged_commits(compared.ahead, compared.integration()));
         Self {
             changes: changes.and_then(ItemChanges::sum_up),
             divergence: default_branch.and_then(|compared| {
@@ -288,18 +286,36 @@ impl GitState {
     }
 }
 
-impl Checkout {
+impl ItemDefaultBranch {
+    fn integration(&self) -> Integration {
+        match &self.integration {
+            Present::Missing => Integration::None,
+            Present::Is(ItemIntegration { reason }) => {
+                IntegrationReason::deserialize(reason).map_or(Integration::Unknown, Integration::By)
+            }
+            Present::Null => Integration::Unknown,
+        }
+    }
+}
+
+/// Whether there are commits whose changes aren't in the default branch, not even
+/// squashed. False if wt couldn't tell.
+fn has_unmerged_commits(ahead: Option<u64>, integration: Integration) -> bool {
+    ahead.is_some_and(|ahead| ahead > 0) && integration == Integration::None
+}
+
+impl ListedWorktree {
+    pub fn has_unmerged_commits(&self) -> bool {
+        has_unmerged_commits(self.ahead, self.integration)
+    }
+
     /// None if the item is no worktree. `project` is the path of the main one.
     fn of(project: &str, item: Item) -> Option<Self> {
         let worktree = item.worktree?;
         let compared = item.default_branch;
-        let integration = match compared.as_ref().map(|compared| &compared.integration) {
-            Some(Present::Missing) => Integration::None,
-            Some(Present::Is(ItemIntegration { reason })) => {
-                IntegrationReason::deserialize(reason).map_or(Integration::Unknown, Integration::By)
-            }
-            Some(Present::Null) | None => Integration::Unknown,
-        };
+        let integration = compared
+            .as_ref()
+            .map_or(Integration::Unknown, ItemDefaultBranch::integration);
         Some(Self {
             branch: item.branch,
             head: item.head.and_then(|head| head.sha),
@@ -451,14 +467,14 @@ impl Wt {
     }
 
     /// All worktrees of the Project at this path, for cleanup.
-    pub fn checkouts(&self, project: &str) -> Result<Vec<Checkout>, Error> {
+    pub fn worktrees(&self, project: &str) -> Result<Vec<ListedWorktree>, Error> {
         let mut command = process::in_repo("wt", project.as_ref());
         command.args(["list", "--format=json"]);
         let json = read_within(PATIENT_TIMEOUT, "list", command)?;
         let items = parse_items(&json).map_err(|reason| failed("list", &reason))?;
         let items = items.into_iter();
         Ok(items
-            .filter_map(|item| Checkout::of(project, item))
+            .filter_map(|item| ListedWorktree::of(project, item))
             .collect())
     }
 

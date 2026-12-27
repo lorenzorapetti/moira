@@ -18,13 +18,12 @@ use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::forge::{ForgeOf, PullRequest};
-use crate::mismatch::{self, KnownPr};
 use crate::parallel;
 use crate::project;
 use crate::refresh::{self, FoundWt, Trigger};
 use crate::rex::{self, Unavailable};
 use crate::state::{self, State, Store};
-use crate::wt::{Checkout, Integration, Wt};
+use crate::wt::{ListedWorktree, Wt};
 
 pub struct Request<'a> {
     /// Without any, it is about the Cleanup candidates.
@@ -46,6 +45,9 @@ pub struct Plan {
     pub worktrees: Vec<Planned>,
     /// The Projects moira couldn't look at.
     pub errors: Vec<ProjectError>,
+    /// What moira couldn't fetch, in words for the user. A Worktree can be missing because
+    /// of it.
+    pub warnings: Vec<String>,
     /// Whether a Worktree the user named is kept.
     #[serde(skip)]
     pub keeps_named: bool,
@@ -96,9 +98,14 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let found = wt.as_ref().map_err(Clone::clone)?;
 
     let bases = parallel::map(&paths, |path| Base::fetch(found, path));
+    let mut warnings = Vec::new();
+    let mut warn = |warning: String| {
+        eprintln!("warning: {warning}");
+        warnings.push(warning);
+    };
     for (path, base) in paths.iter().zip(&bases) {
-        for warning in &base.warnings {
-            eprintln!("warning: {}: {warning}", project::name(config, path));
+        if let Some(warning) = &base.warning {
+            warn(format!("{}: {warning}", project::name(config, path)));
         }
     }
     let began = clock::now();
@@ -106,7 +113,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     for refreshed in refresh::refresh_projects(config, &store, &wt, &paths, trigger)? {
         let error = refreshed.error.map(|error| error.message);
         for message in error.into_iter().chain(refreshed.warnings) {
-            eprintln!("warning: {}: {message}", refreshed.source);
+            warn(format!("{}: {message}", refreshed.source));
         }
     }
     // A link can have changed meanwhile.
@@ -116,7 +123,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let projects: Vec<_> = paths.iter().zip(&bases).collect();
     let planned = parallel::map(&projects, |(path, base)| {
         let records = state.projects.get(**path).cloned().unwrap_or_default();
-        let look = Look {
+        let context = ProjectContext {
             config,
             path,
             records: &records,
@@ -124,12 +131,13 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
             began,
             myself: &myself,
         };
-        look.plan(found, request.branches)
+        context.plan(found, request.branches)
     });
 
     let mut plan = Plan {
         worktrees: Vec::new(),
         errors: Vec::new(),
+        warnings,
         keeps_named: false,
     };
     for (path, planned) in paths.iter().zip(planned) {
@@ -198,7 +206,7 @@ fn check_found(branches: &[String], planned: &[Planned]) -> Result<(), Error> {
 /// The default branch of a Project, as new as moira could get it.
 struct Base {
     branch: Option<String>,
-    warnings: Vec<String>,
+    warning: Option<String>,
 }
 
 impl Base {
@@ -209,7 +217,7 @@ impl Base {
                 let message = format!("can't fetch the default branch: {}", error.message);
                 return Self {
                     branch: None,
-                    warnings: vec![message],
+                    warning: Some(message),
                 };
             }
         };
@@ -219,7 +227,7 @@ impl Base {
             .map(|reason| format!("can't fetch {branch}, so it can be out of date: {reason}"));
         Self {
             branch: Some(branch),
-            warnings: warning.into_iter().collect(),
+            warning,
         }
     }
 }
@@ -271,8 +279,8 @@ impl Myself {
     }
 }
 
-/// One Project, looked at after the refresh.
-struct Look<'a> {
+/// What deciding about the Worktrees of one Project needs, after the refresh.
+struct ProjectContext<'a> {
     config: &'a Config,
     path: &'a str,
     records: &'a state::Project,
@@ -282,33 +290,33 @@ struct Look<'a> {
     myself: &'a Myself,
 }
 
-impl Look<'_> {
+impl ProjectContext<'_> {
     /// Decides about the worktrees of these branches, or else about all.
     fn plan(&self, wt: &Wt, branches: &[String]) -> Result<Vec<Planned>, Error> {
-        let mut checkouts = wt.checkouts(self.path)?;
-        checkouts.retain(|checkout| {
+        let mut worktrees = wt.worktrees(self.path)?;
+        worktrees.retain(|worktree| {
             let is_named = |branch| branches.contains(branch);
-            branches.is_empty() || checkout.branch.as_ref().is_some_and(is_named)
+            branches.is_empty() || worktree.branch.as_ref().is_some_and(is_named)
         });
-        checkouts.sort_by(|a, b| (&a.branch, &a.path).cmp(&(&b.branch, &b.path)));
+        worktrees.sort_by(|a, b| (&a.branch, &a.path).cmp(&(&b.branch, &b.path)));
         let prs = self.prs();
-        let issues = self.issues(&checkouts);
-        let planned = checkouts.into_iter().filter_map(|checkout| {
+        let issues = self.issues(&worktrees);
+        let planned = worktrees.into_iter().filter_map(|worktree| {
             // Without a branch it isn't a Worktree.
-            let branch = checkout.branch.clone()?;
+            let branch = worktree.branch.clone()?;
             let tabs = self.records.tabs(&branch);
             let issue = match issues.get(&branch) {
                 None => LinkedIssue::Missing,
                 Some(issue) => *issue,
             };
-            let pr = prs.of(&branch);
             let facts = Facts {
-                here: self.myself.is_in(&checkout.path, tabs),
-                checkout: &checkout,
+                here: self.myself.is_in(&worktree.path, tabs),
+                worktree: &worktree,
                 default_branch: self.base.branch.as_deref(),
-                pr,
+                pr: prs.of(&branch),
                 issue,
             };
+            let mismatch = facts.mismatch().map(|mismatch| mismatch.to_string());
             let decision = rules::decide(&facts, !branches.is_empty())?;
             let (outcome, reason, branch_outcome) = match decision {
                 Decision::Remove { reason, branch } => (Outcome::WouldRemove, reason, branch),
@@ -321,9 +329,9 @@ impl Look<'_> {
                 reason,
                 branch_outcome,
                 tabs: tabs.to_vec(),
-                mismatches: find_mismatch(issue, pr, &checkout).into_iter().collect(),
-                warnings: self.base.warnings.clone(),
-                head: checkout.head,
+                mismatches: mismatch.into_iter().collect(),
+                warnings: self.base.warning.clone().into_iter().collect(),
+                head: worktree.head,
                 branch,
             })
         });
@@ -342,7 +350,7 @@ impl Look<'_> {
     }
 
     /// What the refresh found out about the Issues in the stored links, by branch.
-    fn issues(&self, checkouts: &[Checkout]) -> BTreeMap<String, LinkedIssue> {
+    fn issues(&self, worktrees: &[ListedWorktree]) -> BTreeMap<String, LinkedIssue> {
         let tracker = self.config.tracker(self.path);
         let source = tracker.map(|tracker| (TrackerFile::of(&tracker).load(), tracker.scope));
         let find = |key: &str| {
@@ -353,9 +361,9 @@ impl Look<'_> {
                 .state_category(self.path, &issue.state, issue.native_kind);
             Some(category.kind)
         };
-        let branches = checkouts
+        let branches = worktrees
             .iter()
-            .filter_map(|checkout| checkout.branch.as_ref());
+            .filter_map(|worktree| worktree.branch.as_ref());
         branches
             .filter_map(|branch| {
                 let kind = find(self.records.issue_key(branch)?);
@@ -383,17 +391,4 @@ impl Prs {
             },
         }
     }
-}
-
-fn find_mismatch(issue: LinkedIssue, pr: Pr, checkout: &Checkout) -> Option<String> {
-    let LinkedIssue::Is(kind) = issue else {
-        return None;
-    };
-    let pr = match pr {
-        Pr::Is(pr) => KnownPr::Is(pr.state),
-        Pr::Missing => KnownPr::Missing,
-        Pr::Unknown => KnownPr::Unknown,
-    };
-    let has_unmerged_commits = checkout.integration == Integration::None;
-    Some(mismatch::find(kind, pr, has_unmerged_commits)?.to_string())
 }

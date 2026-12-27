@@ -5,11 +5,12 @@ use serde::Serialize;
 
 use crate::config::StateKind;
 use crate::forge::{PrState, PullRequest};
-use crate::wt::{Checkout, Integration, IntegrationReason, Operation};
+use crate::mismatch::{self, KnownPr, Mismatch};
+use crate::wt::{Integration, IntegrationReason, ListedWorktree, Operation};
 
 /// What is known about a worktree now. Nothing in it may be from an earlier refresh.
 pub struct Facts<'a> {
-    pub checkout: &'a Checkout,
+    pub worktree: &'a ListedWorktree,
     /// None if nobody can tell it.
     pub default_branch: Option<&'a str>,
     pub here: Here,
@@ -118,12 +119,22 @@ enum Finished {
     Unsure(Reason),
 }
 
+/// Whether the PR shows that the work is over.
+enum OverPr<'a> {
+    Yes(&'a PullRequest),
+    No,
+    /// It looks like it, but this couldn't be checked.
+    Unsure(Reason),
+}
+
 /// Decides about a worktree. None if it isn't Finished, so that cleanup doesn't suggest
 /// it. One the user named doesn't have to be.
 pub fn decide(facts: &Facts, is_named: bool) -> Option<Decision> {
     let finished = facts.finished();
-    // To moira, these two aren't Worktrees.
-    let is_other = facts.checkout.is_main || facts.checkout.is_detached;
+    // To moira, these two aren't Worktrees. In the middle of a rebase, one is detached but
+    // still has its branch.
+    let worktree = facts.worktree;
+    let is_other = worktree.is_main || (worktree.is_detached && worktree.branch.is_none());
     if !is_named && (is_other || finished == Finished::No) {
         return None;
     }
@@ -150,17 +161,8 @@ impl<'a> Facts<'a> {
         }
         let Some(evidence) = self.evidence() else {
             return match self.over_pr() {
-                Some((_, None)) => Finished::Unsure(cant_check_commits()),
-                Some((pr, Some(true)))
-                    if pr.state == PrState::Closed && self.issue == LinkedIssue::Unknown =>
-                {
-                    let message = format!(
-                        "PR #{} was closed, but its Issue couldn't be checked",
-                        pr.number
-                    );
-                    Finished::Unsure(Reason::new(ReasonKind::IssueUnknown, message))
-                }
-                _ => Finished::No,
+                OverPr::Unsure(reason) => Finished::Unsure(reason),
+                OverPr::Yes(_) | OverPr::No => Finished::No,
             };
         };
         // There can be an open one.
@@ -173,8 +175,8 @@ impl<'a> Facts<'a> {
 
     /// What shows that the work is over, if there is no open PR.
     fn evidence(&self) -> Option<Reason> {
-        let checkout = self.checkout;
-        if checkout.is_gone {
+        let worktree = self.worktree;
+        if worktree.is_gone {
             return Some(Reason::new(ReasonKind::FolderGone, "its folder is gone"));
         }
         if let Some(pr) = self.merged_pr() {
@@ -186,7 +188,7 @@ impl<'a> Facts<'a> {
             IntegrationReason::TreesMatch
             | IntegrationReason::MergeAddsNothing
             | IntegrationReason::PatchIdMatch,
-        ) = checkout.integration
+        ) = worktree.integration
         {
             let message = format!("its changes are in {}", self.default_name());
             return Some(Reason::new(ReasonKind::Integrated, message));
@@ -208,14 +210,17 @@ impl<'a> Facts<'a> {
 
     /// Why it can't be removed whatever its state is, not even if the user named it.
     fn never_removed(&self) -> Option<Reason> {
-        let checkout = self.checkout;
-        let (kind, message) = if checkout.is_main {
+        let worktree = self.worktree;
+        let (kind, message) = if worktree.is_main {
             (ReasonKind::MainWorktree, "it is the main worktree")
-        } else if checkout.is_detached {
+        } else if worktree.is_detached {
+            if let Operation::Is(name) = &worktree.operation {
+                return Some(in_progress(name));
+            }
             (ReasonKind::Detached, "it is on no branch now")
-        } else if checkout.is_locked {
+        } else if worktree.is_locked {
             (ReasonKind::Locked, "it is locked")
-        } else if checkout.is_duplicate {
+        } else if worktree.is_duplicate {
             let message = "its branch is checked out in two worktrees";
             (ReasonKind::CheckedOutTwice, message)
         } else {
@@ -237,9 +242,9 @@ impl<'a> Facts<'a> {
     /// What happens to the branch if removing the Worktree loses nothing, or else why it
     /// would.
     fn safe_to_remove(&self) -> Result<Option<BranchOutcome>, Reason> {
-        let checkout = self.checkout;
+        let worktree = self.worktree;
         let is_abandoned = self.is_abandoned();
-        if checkout.is_gone {
+        if worktree.is_gone {
             // No files are left to lose, and nothing is known about its commits.
             return Ok(if self.is_merged_head() {
                 Some(BranchOutcome::Deleted)
@@ -247,15 +252,12 @@ impl<'a> Facts<'a> {
                 is_abandoned.then_some(BranchOutcome::Kept)
             });
         }
-        match &checkout.operation {
+        match &worktree.operation {
             Operation::None => {}
             Operation::Unknown => return Err(cant_check_files()),
-            Operation::Is(name) => {
-                let message = format!("a {name} is in progress");
-                return Err(Reason::new(ReasonKind::OperationInProgress, message));
-            }
+            Operation::Is(name) => return Err(in_progress(name)),
         }
-        match checkout.has_changes {
+        match worktree.has_changes {
             Some(false) => {}
             Some(true) => {
                 let message = "it has uncommitted changes";
@@ -266,7 +268,7 @@ impl<'a> Facts<'a> {
         if self.is_merged_head() {
             return Ok(Some(BranchOutcome::Deleted));
         }
-        match checkout.integration {
+        match worktree.integration {
             Integration::By(_) => Ok(Some(BranchOutcome::Deleted)),
             Integration::Unknown => Err(cant_check_commits()),
             Integration::None if is_abandoned => Ok(Some(BranchOutcome::Kept)),
@@ -276,7 +278,7 @@ impl<'a> Facts<'a> {
 
     /// Says which commits would be lost.
     fn uncovered(&self) -> Reason {
-        let commits = match self.checkout.ahead {
+        let commits = match self.worktree.ahead {
             Some(1) => "1 commit".to_owned(),
             Some(ahead) => format!("{ahead} commits"),
             // Such as a branch without a common commit.
@@ -291,42 +293,86 @@ impl<'a> Facts<'a> {
         Reason::new(ReasonKind::UnmergedCommits, message)
     }
 
-    /// Its merged or closed PR, and whether that counts. It can also be from an earlier
-    /// branch of the same name, which shows in a Worktree without commits of its own. None
-    /// if moira can't tell.
-    fn over_pr(&self) -> Option<(&'a PullRequest, Option<bool>)> {
+    /// Whether its PR shows that the work is over.
+    fn over_pr(&self) -> OverPr<'a> {
         let Pr::Is(pr) = self.pr else {
-            return None;
+            return OverPr::No;
         };
-        let checkout = self.checkout;
-        let counts = match (checkout.ahead, checkout.integration) {
-            _ if pr.state == PrState::Open => return None,
-            _ if self.is_head(pr) => Some(true),
+        let counts = self.counts(pr);
+        if counts == Some(false) {
+            return OverPr::No;
+        }
+        match (pr.state, self.default_branch, self.issue) {
+            (PrState::Open, ..) => return OverPr::No,
+            (PrState::Merged, None, _) => {
+                let message = format!(
+                    "PR #{} was merged into {}, but the default branch couldn't be found",
+                    pr.number, pr.base
+                );
+                return OverPr::Unsure(Reason::new(ReasonKind::GitStateUnknown, message));
+            }
+            (PrState::Merged, Some(default), _) if pr.base != default => return OverPr::No,
+            // The work goes on.
+            (PrState::Closed, _, LinkedIssue::Is(kind)) if !kind.is_done_or_cancelled() => {
+                return OverPr::No;
+            }
+            (PrState::Closed, _, LinkedIssue::Unknown) => {
+                let message = format!(
+                    "PR #{} was closed, but its Issue couldn't be checked",
+                    pr.number
+                );
+                return OverPr::Unsure(Reason::new(ReasonKind::IssueUnknown, message));
+            }
+            (PrState::Merged | PrState::Closed, ..) => {}
+        }
+        match counts {
+            Some(_) => OverPr::Yes(pr),
+            None => OverPr::Unsure(cant_check_commits()),
+        }
+    }
+
+    /// Whether this PR is about the commits here. A merged or closed one can also be from
+    /// an earlier branch of the same name, which shows in a Worktree without commits of
+    /// its own. None if moira can't tell.
+    fn counts(&self, pr: &PullRequest) -> Option<bool> {
+        if pr.state == PrState::Open || self.is_head(pr) {
+            return Some(true);
+        }
+        match (self.worktree.ahead, self.worktree.integration) {
             (Some(ahead), _) => Some(ahead > 0),
             (None, Integration::None) => Some(true),
             (None, _) => None,
-        };
-        Some((pr, counts))
+        }
     }
 
-    /// Its PR, if that counts and was merged into the default branch.
+    /// Its PR, if that was merged into the default branch.
     fn merged_pr(&self) -> Option<&'a PullRequest> {
-        let (pr, counts) = self.over_pr()?;
-        let is_merged =
-            pr.state == PrState::Merged && Some(pr.base.as_str()) == self.default_branch;
-        (is_merged && counts == Some(true)).then_some(pr)
+        match self.over_pr() {
+            OverPr::Yes(pr) if pr.state == PrState::Merged => Some(pr),
+            _ => None,
+        }
     }
 
-    /// Its PR, if that counts and was closed without merging, and the Issue doesn't say
-    /// that the work goes on.
+    /// Its PR, if that was closed without merging and the work doesn't go on.
     fn abandoned_pr(&self) -> Option<&'a PullRequest> {
-        let (pr, counts) = self.over_pr()?;
-        let goes_on = match self.issue {
-            LinkedIssue::Is(kind) => !kind.is_done_or_cancelled(),
-            LinkedIssue::Missing => false,
-            LinkedIssue::Unknown => true,
+        match self.over_pr() {
+            OverPr::Yes(pr) if pr.state == PrState::Closed => Some(pr),
+            _ => None,
+        }
+    }
+
+    /// What disagrees about whether the work is over.
+    pub fn mismatch(&self) -> Option<Mismatch> {
+        let LinkedIssue::Is(kind) = self.issue else {
+            return None;
         };
-        (pr.state == PrState::Closed && counts == Some(true) && !goes_on).then_some(pr)
+        let pr = match self.pr {
+            Pr::Is(pr) if self.counts(pr) == Some(false) => KnownPr::Missing,
+            Pr::Is(pr) => KnownPr::Is(pr.state),
+            Pr::Missing => KnownPr::Missing,
+            Pr::Unknown => KnownPr::Unknown,
+        };
+        mismatch::find(kind, pr, self.worktree.has_unmerged_commits())
     }
 
     fn is_abandoned(&self) -> bool {
@@ -340,12 +386,17 @@ impl<'a> Facts<'a> {
 
     /// Whether the Worktree is exactly at the last commit of this PR.
     fn is_head(&self, pr: &PullRequest) -> bool {
-        self.checkout.head.as_deref() == Some(&pr.head_commit)
+        self.worktree.head.as_deref() == Some(&pr.head_commit)
     }
 
     fn default_name(&self) -> &'a str {
         self.default_branch.unwrap_or("the default branch")
     }
+}
+
+fn in_progress(operation: &str) -> Reason {
+    let message = format!("a {operation} is in progress");
+    Reason::new(ReasonKind::OperationInProgress, message)
 }
 
 fn cant_check_files() -> Reason {
@@ -377,8 +428,8 @@ mod tests {
     ];
 
     /// A clean worktree with two commits that aren't in the default branch.
-    fn checkout() -> Checkout {
-        Checkout {
+    fn worktree() -> ListedWorktree {
+        ListedWorktree {
             branch: Some("feature".to_owned()),
             path: "/feature".to_owned(),
             head: Some(HEAD.to_owned()),
@@ -395,27 +446,27 @@ mod tests {
     }
 
     /// A clean worktree whose commits are in the default branch.
-    fn integrated(reason: IntegrationReason) -> Checkout {
+    fn integrated(reason: IntegrationReason) -> ListedWorktree {
         let ahead = match reason {
             SameCommit | Ancestor => 0,
             _ => 2,
         };
-        Checkout {
+        ListedWorktree {
             ahead: Some(ahead),
             integration: Integration::By(reason),
-            ..checkout()
+            ..worktree()
         }
     }
 
     /// As `wt` says it of a worktree whose folder is gone.
-    fn gone() -> Checkout {
-        Checkout {
+    fn gone() -> ListedWorktree {
+        ListedWorktree {
             is_gone: true,
             has_changes: None,
             operation: Operation::Unknown,
             ahead: None,
             integration: Integration::Unknown,
-            ..checkout()
+            ..worktree()
         }
     }
 
@@ -435,9 +486,9 @@ mod tests {
         }
     }
 
-    fn facts<'a>(checkout: &'a Checkout, pr: Pr<'a>, issue: LinkedIssue) -> Facts<'a> {
+    fn facts<'a>(worktree: &'a ListedWorktree, pr: Pr<'a>, issue: LinkedIssue) -> Facts<'a> {
         Facts {
-            checkout,
+            worktree,
             default_branch: Some("main"),
             here: Here::No,
             pr,
@@ -456,12 +507,12 @@ mod tests {
         })
     }
 
-    fn suggested(checkout: &Checkout, pr: Pr, issue: LinkedIssue) -> Short {
-        shorten(decide(&facts(checkout, pr, issue), false))
+    fn suggested(worktree: &ListedWorktree, pr: Pr, issue: LinkedIssue) -> Short {
+        shorten(decide(&facts(worktree, pr, issue), false))
     }
 
-    fn named(checkout: &Checkout, pr: Pr, issue: LinkedIssue) -> Short {
-        shorten(decide(&facts(checkout, pr, issue), true))
+    fn named(worktree: &ListedWorktree, pr: Pr, issue: LinkedIssue) -> Short {
+        shorten(decide(&facts(worktree, pr, issue), true))
     }
 
     fn removed(kind: ReasonKind, branch: BranchOutcome) -> Short {
@@ -507,23 +558,23 @@ mod tests {
     #[test]
     fn unfinished_work_is_not_suggested() {
         for issue in [Missing, Is(Open), Is(Started), LinkedIssue::Unknown] {
-            assert_eq!(suggested(&checkout(), Pr::Missing, issue), None);
+            assert_eq!(suggested(&worktree(), Pr::Missing, issue), None);
         }
-        assert_eq!(suggested(&checkout(), Pr::Unknown, Missing), None);
+        assert_eq!(suggested(&worktree(), Pr::Unknown, Missing), None);
     }
 
     #[test]
     fn a_merged_pr_finishes_the_work_only_in_the_default_branch() {
         let merged = pr(PrState::Merged, HEAD);
         assert_eq!(
-            suggested(&checkout(), Pr::Is(&merged), Is(Open)),
+            suggested(&worktree(), Pr::Is(&merged), Is(Open)),
             removed(ReasonKind::PrMerged, Deleted)
         );
         let stacked = PullRequest {
             base: "other".to_owned(),
             ..merged
         };
-        assert_eq!(suggested(&checkout(), Pr::Is(&stacked), Missing), None);
+        assert_eq!(suggested(&worktree(), Pr::Is(&stacked), Missing), None);
     }
 
     #[test]
@@ -537,7 +588,7 @@ mod tests {
             (Is(Started), None),
             (LinkedIssue::Unknown, kept(ReasonKind::IssueUnknown)),
         ] {
-            let found = suggested(&checkout(), Pr::Is(&closed), issue);
+            let found = suggested(&worktree(), Pr::Is(&closed), issue);
             assert_eq!(found, expected, "{issue:?}");
         }
     }
@@ -546,11 +597,11 @@ mod tests {
     fn a_finished_issue_finishes_the_work() {
         // Nobody said that these commits aren't needed.
         assert_eq!(
-            suggested(&checkout(), Pr::Missing, Is(Done)),
+            suggested(&worktree(), Pr::Missing, Is(Done)),
             kept(ReasonKind::UnmergedCommits)
         );
         assert_eq!(
-            suggested(&checkout(), Pr::Missing, Is(Cancelled)),
+            suggested(&worktree(), Pr::Missing, Is(Cancelled)),
             removed(ReasonKind::IssueCancelled, Kept)
         );
     }
@@ -558,21 +609,21 @@ mod tests {
     #[test]
     fn an_open_pr_prevents_every_suggestion() {
         let open = pr(PrState::Open, HEAD);
-        for checkout in [checkout(), integrated(TreesMatch), gone()] {
+        for worktree in [worktree(), integrated(TreesMatch), gone()] {
             for issue in [Missing, Is(Done), Is(Cancelled)] {
-                assert_eq!(suggested(&checkout, Pr::Is(&open), issue), None);
+                assert_eq!(suggested(&worktree, Pr::Is(&open), issue), None);
             }
         }
     }
 
     #[test]
     fn a_pr_that_could_be_open_keeps_what_looks_finished() {
-        for (checkout, issue) in [
+        for (worktree, issue) in [
             (integrated(TreesMatch), Missing),
             (gone(), Missing),
-            (checkout(), Is(Cancelled)),
+            (worktree(), Is(Cancelled)),
         ] {
-            let found = suggested(&checkout, Pr::Unknown, issue);
+            let found = suggested(&worktree, Pr::Unknown, issue);
             assert_eq!(found, kept(ReasonKind::PrUnknown));
         }
     }
@@ -586,15 +637,15 @@ mod tests {
                 assert_eq!(suggested(&new, Pr::Is(&earlier), Missing), None);
             }
             // With commits of its own it counts.
-            assert!(suggested(&checkout(), Pr::Is(&earlier), Missing).is_some());
+            assert!(suggested(&worktree(), Pr::Is(&earlier), Missing).is_some());
         }
     }
 
     #[test]
     fn commits_added_after_the_merge_keep_the_worktree() {
         let merged = pr(PrState::Merged, "2222");
-        let checkout = checkout();
-        let decision = decide(&facts(&checkout, Pr::Is(&merged), Missing), false);
+        let worktree = worktree();
+        let decision = decide(&facts(&worktree, Pr::Is(&merged), Missing), false);
         let message = "2 commits not in main, and merged PR #7 ends at another commit";
         let reason = Reason::new(ReasonKind::UnmergedCommits, message);
         assert_eq!(decision, Some(Decision::Keep(reason)));
@@ -638,44 +689,96 @@ mod tests {
 
     #[test]
     fn changes_and_operations_keep_even_abandoned_work() {
-        let changed = Checkout {
+        let changed = ListedWorktree {
             has_changes: Some(true),
-            ..checkout()
+            ..worktree()
         };
-        let merging = Checkout {
+        let merging = ListedWorktree {
             operation: Operation::Is("merge".to_owned()),
-            ..checkout()
+            ..worktree()
         };
-        for (checkout, kind) in [
+        for (worktree, kind) in [
             (changed, ReasonKind::UncommittedChanges),
             (merging, ReasonKind::OperationInProgress),
         ] {
             for issue in [Is(Cancelled), Is(Done)] {
-                assert_eq!(suggested(&checkout, Pr::Missing, issue), kept(kind));
+                assert_eq!(suggested(&worktree, Pr::Missing, issue), kept(kind));
             }
             let merged = pr(PrState::Merged, HEAD);
-            assert_eq!(named(&checkout, Pr::Is(&merged), Missing), kept(kind));
+            assert_eq!(named(&worktree, Pr::Is(&merged), Missing), kept(kind));
         }
     }
 
     #[test]
+    fn a_rebase_keeps_the_worktree_although_it_is_detached() {
+        let rebasing = ListedWorktree {
+            is_detached: true,
+            operation: Operation::Is("rebase".to_owned()),
+            ..worktree()
+        };
+        let expected = kept(ReasonKind::OperationInProgress);
+        assert_eq!(suggested(&rebasing, Pr::Missing, Is(Done)), expected);
+        assert_eq!(named(&rebasing, Pr::Missing, Missing), expected);
+        assert_eq!(suggested(&rebasing, Pr::Missing, Missing), None);
+    }
+
+    #[test]
+    fn a_merged_pr_without_a_known_default_branch_keeps_the_worktree() {
+        let worktree = worktree();
+        let merged = pr(PrState::Merged, HEAD);
+        let facts = Facts {
+            default_branch: None,
+            ..facts(&worktree, Pr::Is(&merged), Missing)
+        };
+        let found = shorten(decide(&facts, false));
+        assert_eq!(found, kept(ReasonKind::GitStateUnknown));
+    }
+
+    #[test]
+    fn a_pr_that_cannot_finish_the_work_is_not_suggested_when_commits_are_unknown() {
+        let unknown = ListedWorktree {
+            ahead: None,
+            integration: Integration::Unknown,
+            ..worktree()
+        };
+        let stacked = PullRequest {
+            base: "other".to_owned(),
+            ..pr(PrState::Merged, "2222")
+        };
+        assert_eq!(suggested(&unknown, Pr::Is(&stacked), Missing), None);
+        let closed = pr(PrState::Closed, "2222");
+        assert_eq!(suggested(&unknown, Pr::Is(&closed), Is(Started)), None);
+    }
+
+    #[test]
+    fn a_pr_of_an_earlier_branch_is_no_mismatch() {
+        let earlier = pr(PrState::Merged, "2222");
+        let new = integrated(SameCommit);
+        let found = facts(&new, Pr::Is(&earlier), Is(Started)).mismatch();
+        assert_eq!(found, None);
+        let worktree = worktree();
+        let found = facts(&worktree, Pr::Is(&earlier), Is(Started)).mismatch();
+        assert_eq!(found, Some(Mismatch::MergedButIssueOpen));
+    }
+
+    #[test]
     fn what_could_not_be_checked_keeps_the_worktree() {
-        let unknown_changes = Checkout {
+        let unknown_changes = ListedWorktree {
             has_changes: None,
             ..integrated(TreesMatch)
         };
-        let unknown_operation = Checkout {
+        let unknown_operation = ListedWorktree {
             operation: Operation::Unknown,
             ..integrated(TreesMatch)
         };
-        let unknown_commits = Checkout {
+        let unknown_commits = ListedWorktree {
             ahead: None,
             integration: Integration::Unknown,
-            ..checkout()
+            ..worktree()
         };
-        for checkout in [&unknown_changes, &unknown_operation, &unknown_commits] {
+        for worktree in [&unknown_changes, &unknown_operation, &unknown_commits] {
             for issue in [Is(Done), Is(Cancelled)] {
-                let found = suggested(checkout, Pr::Missing, issue);
+                let found = suggested(worktree, Pr::Missing, issue);
                 assert_eq!(found, kept(ReasonKind::GitStateUnknown));
             }
         }
@@ -699,7 +802,7 @@ mod tests {
                 removed(ReasonKind::SafeToRemove, Deleted)
             );
             assert_eq!(
-                named(&checkout(), pr, Is(Started)),
+                named(&worktree(), pr, Is(Started)),
                 kept(ReasonKind::UnmergedCommits)
             );
         }
@@ -708,40 +811,41 @@ mod tests {
     #[test]
     fn some_worktrees_are_never_removed() {
         let done = || integrated(TreesMatch);
-        let main = Checkout {
+        let main = ListedWorktree {
             is_main: true,
             ..done()
         };
-        let detached = Checkout {
+        let detached = ListedWorktree {
+            branch: None,
             is_detached: true,
             ..done()
         };
-        let locked = Checkout {
+        let locked = ListedWorktree {
             is_locked: true,
             ..done()
         };
-        let locked_and_gone = Checkout {
+        let locked_and_gone = ListedWorktree {
             is_locked: true,
             ..gone()
         };
-        let twice = Checkout {
+        let twice = ListedWorktree {
             is_duplicate: true,
             ..done()
         };
-        for (checkout, kind) in [
+        for (worktree, kind) in [
             (main, ReasonKind::MainWorktree),
             (detached, ReasonKind::Detached),
         ] {
-            assert_eq!(suggested(&checkout, Pr::Missing, Missing), None);
-            assert_eq!(named(&checkout, Pr::Missing, Missing), kept(kind));
+            assert_eq!(suggested(&worktree, Pr::Missing, Missing), None);
+            assert_eq!(named(&worktree, Pr::Missing, Missing), kept(kind));
         }
-        for (checkout, kind) in [
+        for (worktree, kind) in [
             (locked, ReasonKind::Locked),
             (locked_and_gone, ReasonKind::Locked),
             (twice, ReasonKind::CheckedOutTwice),
         ] {
-            assert_eq!(suggested(&checkout, Pr::Missing, Missing), kept(kind));
-            assert_eq!(named(&checkout, Pr::Missing, Missing), kept(kind));
+            assert_eq!(suggested(&worktree, Pr::Missing, Missing), kept(kind));
+            assert_eq!(named(&worktree, Pr::Missing, Missing), kept(kind));
         }
         for (here, kind) in [
             (Here::Yes, ReasonKind::MoiraRunsHere),

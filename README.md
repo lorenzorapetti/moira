@@ -502,7 +502,7 @@ moira  search  kept: it has uncommitted changes
 
 To ask about Worktrees that aren't finished, name their branches: `moira cleanup --dry-run login search`. They have to be safe to remove all the same, and it exits 1 if one would be kept.
 
-With `--json`, each entry of `worktrees` has an `outcome` (`would_remove` or `kept`), a `reason` with a `kind` and a `message`, and a `branch_outcome`: `deleted`, `kept`, or null if the Worktree is kept or only `wt` can tell. `errors` has the Projects moira couldn't look at.
+With `--json`, each entry of `worktrees` has an `outcome` (`would_remove` or `kept`), a `reason` with a `kind` and a `message`, and a `branch_outcome`: `deleted`, `kept`, or null if the Worktree is kept or only `wt` can tell. `errors` has the Projects moira couldn't look at, and `warnings` what it couldn't fetch, so a finished Worktree can be missing.
 
 ## Development
 
