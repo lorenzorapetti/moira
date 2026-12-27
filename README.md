@@ -162,7 +162,7 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the Agents in their Tabs are doing. It has three views, and `tab` goes to the next:
 
-- **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the selected row: why it is there, what the Agent says, the Issue, the PR, the Worktree and its last five commits.
+- **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the row you are on: why it is there, what the Agent says, the Issue, the PR, the Worktree and its last five commits.
 - **Board:** a column for each step, from an Issue to a merged PR.
 - **Rail:** one line for each Worktree that has a Tab open or needs you, for a split of 40 columns. A cyan bar marks the Worktree whose Tab you are in.
 
@@ -191,7 +191,7 @@ In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.das
 | Ready to start | Your Issues without a Worktree |
 | Finished | The PR is merged or closed. Or moira knows of none, and the Issue is done or cancelled |
 
-The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the selected one.
+The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the one you are in.
 
 An Issue of several Projects with the same `scope` is there once. If one of them has a Worktree for it, only that Worktree is there. Issues that are done or cancelled are left out.
 
@@ -219,7 +219,7 @@ The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 
 | Key | What it does |
 | --- | --- |
-| `j` `k` or `↓` `↑` | Move the selection, on the Board within its column |
+| `j` `k` or `↓` `↑` | Move to another row, on the Board within its column |
 | `h` `l` or `←` `→` | On the Board: go to the previous or the next column |
 | `[` `]` | Go to the previous or the next group |
 | `g` `G` or `home` `end` | Go to the first or the last row |
@@ -228,7 +228,7 @@ The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `/` | Filter by title, Project, branch, Issue key, PR number, or why it is there. `⏎` keeps the filter, and `esc` clears it |
 | `space` | Select the Worktree for cleanup, or take that back |
-| `x` | Select every [finished](#cleanup) Worktree, also those that the filter or the account hides. It has to look first, which takes a moment |
+| `x` | Select every [finished](#cleanup) Worktree, also those that the filter or the account hides. It goes by the last refresh and the last `git fetch`, so `c` without a selection can find more. It leaves out what it can't tell about |
 | `c` | [Clean up](#cleaning-up-in-the-dashboard) the selected Worktrees, or without any all that are finished |
 | `esc` | Clear the filter, or without one take back what is selected for cleanup |
 | `a` | Show one Tracker account, then the next, and then all again |

@@ -9,8 +9,8 @@ local M = {
   has_columns = true,
   hints = {
     { "⏎", "open" }, { "?", "help" }, { "⇥", "rail" }, { "s", "start" }, { "h/l", "column" },
-    { "j/k", "card" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
-    { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
+    { "j/k", "card" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" },
+    { "a", "account" }, { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
   },
 }
 

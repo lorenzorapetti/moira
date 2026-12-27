@@ -7,8 +7,8 @@ local M = {
   name = "inbox",
   hints = {
     { "⏎", "open" }, { "?", "help" }, { "⇥", "board" }, { "s", "start" }, { "j/k", "move" },
-    { "[ ]", "group" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" },
-    { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
+    { "[ ]", "group" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" },
+    { "a", "account" }, { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
   },
 }
 

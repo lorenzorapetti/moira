@@ -14,9 +14,9 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::background;
+use crate::background::{self, TimeLimit};
 use crate::cleanup::{
-    self, BranchOutcome, Checked, Entry, HookChoice, Outcome, Plan, Report, Scope,
+    self, Basis, BranchOutcome, Checked, Entry, HookChoice, Outcome, Plan, Report, Scope,
 };
 use crate::clock::{self, Time};
 use crate::config::Config;
@@ -226,6 +226,10 @@ enum Command {
         /// Skip every worktrunk hook
         #[arg(long)]
         no_hooks: bool,
+
+        /// Decide by what the last refresh found out instead of fetching, for the dashboard
+        #[arg(long, hide = true, requires = "dry_run")]
+        cached: bool,
 
         /// Leave out a branch without a Worktree instead of failing, for the dashboard
         #[arg(long, hide = true, requires = "branches")]
@@ -473,12 +477,12 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         program,
     } = command
     {
-        let time = if *no_timeout {
-            background::Time::Unlimited
+        let limit = if *no_timeout {
+            TimeLimit::None
         } else {
-            background::Time::Limited
+            TimeLimit::Normal
         };
-        run_in_background(program, time, answer.as_deref(), cli.json)?;
+        run_in_background(program, limit, answer.as_deref(), cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
     let config = Config::load()?;
@@ -546,6 +550,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             yes,
             approve_hooks,
             no_hooks,
+            cached,
             skip_missing,
             checked_at,
             head,
@@ -557,22 +562,30 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
                 None if *all => Scope::All,
                 None => Scope::Current,
             };
-            let checked = checked_at.map(|at| Checked {
-                at,
-                head: head.clone(),
-                keeps_branch: *keep_branch,
-            });
+            let basis = match checked_at {
+                Some(at) => Basis::Checked(Checked {
+                    at: *at,
+                    head: head.clone(),
+                    keeps_branch: *keep_branch,
+                }),
+                None if *cached => Basis::Cached,
+                None => Basis::Fetched,
+            };
             let request = cleanup::Request {
                 branches,
                 scope,
                 skips_missing: *skip_missing,
-                checked,
+                basis,
+            };
+            let hooks = match (seen_hooks, choose_hooks(*approve_hooks, *no_hooks)) {
+                (Some(SeenHooks(seen)), _) => Some(HookChoice::Run(seen.clone())),
+                (None, Hooks::Approved) => None,
+                (None, hooks) => Some(HookChoice::Use(hooks)),
             };
             let mode = CleanupMode {
                 dry_run: *dry_run,
                 yes: *yes,
-                hooks: choose_hooks(*approve_hooks, *no_hooks),
-                seen_hooks: seen_hooks.as_ref().map(|SeenHooks(hooks)| hooks.as_slice()),
+                hooks,
                 json: cli.json,
             };
             return cleanup(&config, &request, &mode);
@@ -703,7 +716,7 @@ fn print(line: &dyn Display) {
 
 fn run_in_background(
     program: &[OsString],
-    time: background::Time,
+    limit: TimeLimit,
     answer: Option<&Path>,
     json: bool,
 ) -> Result<(), Error> {
@@ -712,9 +725,9 @@ fn run_in_background(
         Error::new(Kind::BackgroundFailed, message)
     };
     if let Some(file) = answer {
-        return background::run(program, time, file).map_err(failed);
+        return background::run(program, limit, file).map_err(failed);
     }
-    let answer = background::start(program, time).map_err(failed)?;
+    let answer = background::start(program, limit).map_err(failed)?;
     if json {
         print(&json!({ "answer": answer }));
     } else {
@@ -1170,13 +1183,12 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
 }
 
 /// How far cleanup goes, and whom it asks.
-struct CleanupMode<'a> {
+struct CleanupMode {
     dry_run: bool,
     /// Nobody has to confirm the removal.
     yes: bool,
-    hooks: Hooks,
-    /// The user saw these hooks before and wants to run them.
-    seen_hooks: Option<&'a [Hook]>,
+    /// What the flags say about the hooks. Without any, the user is asked.
+    hooks: Option<HookChoice>,
     json: bool,
 }
 
@@ -1230,7 +1242,7 @@ fn cleanup(
         }
     }
     if mode.json {
-        if mode.dry_run && mode.hooks == Hooks::Approved {
+        if mode.dry_run && mode.hooks.is_none() {
             plan.report_hooks();
         }
         print(&json!(plan.report));
@@ -1248,34 +1260,28 @@ fn choose_for_projects(
     let projects = plan.projects_to_change().into_iter();
     projects
         .map(|project| {
-            let choice = match (mode.seen_hooks, mode.hooks) {
-                (Some(seen), _) => HookChoice::Run(seen.to_vec()),
-                (None, Hooks::Approved) => choose_for_project(plan, &project, asks),
-                (None, hooks) => HookChoice::Use(hooks),
-            };
+            let said = mode.hooks.clone();
+            let choice = said.unwrap_or_else(|| choose_for_project(plan, &project, asks));
             (project, choice)
         })
         .collect()
 }
 
 fn choose_for_project(plan: &Plan, project: &str, asks: bool) -> HookChoice {
-    let mut entries = plan.report.worktrees.iter();
-    let entry = entries.find(|entry| entry.project_path == project);
-    let name = entry.map_or(project, |entry| &entry.project);
-    let hooks = match plan.unapproved_hooks(project) {
-        Ok(hooks) if hooks.is_empty() => return HookChoice::Use(Hooks::Approved),
-        Ok(hooks) => hooks,
-        Err(error) => {
-            // The plan is already on the screen, without this.
-            if asks {
-                eprintln!(
-                    "warning: {name}: can't read the hooks, so its Worktrees are kept: {}",
-                    error.message
-                );
-            }
-            return HookChoice::keep_unreadable(&error);
-        }
+    let Some(asked) = plan.hooks_to_ask_about(project) else {
+        return HookChoice::Use(Hooks::Approved);
     };
+    let (name, hooks) = (asked.project, asked.hooks);
+    if let Some(error) = asked.error {
+        // The plan is already on the screen, without this.
+        if asks {
+            eprintln!(
+                "warning: {name}: can't read the hooks, so its Worktrees are kept: {}",
+                error.message
+            );
+        }
+        return HookChoice::keep_unreadable(&error);
+    }
     if !asks {
         return HookChoice::keep_unapproved();
     }

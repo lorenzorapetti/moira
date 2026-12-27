@@ -33,8 +33,17 @@ pub struct Request<'a> {
     pub scope: Scope<'a>,
     /// Only warns about a branch without a Worktree.
     pub skips_missing: bool,
-    /// What an earlier plan said about the only branch.
-    pub checked: Option<Checked>,
+    pub basis: Basis,
+}
+
+/// What a plan decides by.
+pub enum Basis {
+    /// All of it is fetched first.
+    Fetched,
+    /// What the last refresh found out, however old.
+    Cached,
+    /// What an earlier plan fetched, which said this about the only branch.
+    Checked(Checked),
 }
 
 /// What a plan said about a Worktree, for removing just that without fetching again.
@@ -159,8 +168,7 @@ pub enum Outcome {
     Failed,
 }
 
-/// Decides about each Worktree, and first fetches everything unless it was checked already.
-/// It removes nothing.
+/// Decides about each Worktree. It removes nothing.
 pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let store = Store::open()?;
     let (state, paths) = choose(config, &store, &request.scope)?;
@@ -168,12 +176,12 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let wt = FoundWt::new(Wt::find);
     let found = wt.as_ref().map_err(Clone::clone)?;
 
-    let checked = request.checked.as_ref();
+    let fetches = matches!(request.basis, Basis::Fetched);
     let bases = parallel::map(&paths, |path| {
-        if checked.is_some() {
-            Base::read(found, path)
-        } else {
+        if fetches {
             Base::fetch(config, found, path)
+        } else {
+            Base::read(found, path)
         }
     });
     let mut warnings = Vec::new();
@@ -186,8 +194,13 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
             warn(format!("{}: {warning}", project::name(config, path)));
         }
     }
-    let began = checked.map_or_else(clock::now, |checked| checked.at);
-    if checked.is_none() {
+    let began = match &request.basis {
+        Basis::Fetched => clock::now(),
+        // Nothing in the cache is from before that.
+        Basis::Cached => 0,
+        Basis::Checked(checked) => checked.at,
+    };
+    if fetches {
         let trigger = Trigger::Typed { at: began };
         for refreshed in refresh::refresh_projects(config, &store, &wt, &paths, trigger)? {
             let error = refreshed.error.map(|error| error.message);
@@ -250,7 +263,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
             report.warnings.push(warning);
         }
     }
-    if let Some(checked) = checked {
+    if let Basis::Checked(checked) = &request.basis {
         for entry in &mut report.worktrees {
             entry.keep_to(checked);
         }
@@ -325,28 +338,20 @@ impl Base {
     }
 
     fn fetch(config: &Config, wt: &Wt, path: &str) -> Self {
-        let mut warnings = Vec::new();
-        let branch = match wt.default_branch(path) {
-            Ok(branch) => {
-                if let Err(reason) = project::fetch_branch(path, &branch) {
-                    warnings.push(format!(
-                        "can't fetch {branch}, so it can be out of date: {reason}"
-                    ));
-                }
-                Some(branch)
-            }
-            Err(error) => {
-                let message = error.message;
-                warnings.push(format!("can't fetch the default branch: {message}"));
-                None
-            }
-        };
+        let mut base = Self::read(wt, path);
+        if let Some(branch) = &base.branch
+            && let Err(reason) = project::fetch_branch(path, branch)
+        {
+            base.warnings.push(format!(
+                "can't fetch {branch}, so it can be out of date: {reason}"
+            ));
+        }
         if let Some(host) = forge::unknown_host(config, path) {
-            warnings.push(format!(
+            base.warnings.push(format!(
                 "can't look for open PRs, because moira knows no Forge at {host}"
             ));
         }
-        Self { branch, warnings }
+        base
     }
 }
 

@@ -5,8 +5,8 @@ use std::fs;
 use serde_json::json;
 
 use crate::cleanup::{
-    commit_file, merge, project_hooks, prs, remove_with_git, rev, sandbox, user_hook, with_prs,
-    with_tabs, work,
+    commit_file, fetch, merge, project_hooks, prs, remove_with_git, rev, sandbox, user_hook,
+    with_prs, with_tabs, work,
 };
 use crate::dashboard::{Block, color, no_sessions};
 use crate::http::{Github, Orbit};
@@ -109,6 +109,7 @@ fn only_the_selected_worktrees_are_removed() {
 #[test]
 fn x_selects_what_is_finished() {
     let sandbox = merged(&["one", "two"]);
+    fetch(&sandbox);
     sandbox.worktree("home/moira", "new");
     let mut block = Block::inbox(&sandbox);
     block.size(110, 24);
@@ -129,6 +130,81 @@ fn x_selects_what_is_finished() {
     // The filter goes first.
     assert!(block.key("esc").has("2 selected"));
     assert!(!block.key("esc").has("selected"));
+}
+
+/// Otherwise its answer could select what is being removed.
+#[test]
+fn c_waits_until_x_has_its_answer() {
+    let sandbox = merged(&["one", "two"]);
+    fetch(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(110, 24);
+    block.select("one");
+    block.key(" ");
+    block.key("x");
+    let screen = block.key("c");
+    assert!(
+        screen.has("Looking for finished Worktrees…") && screen.has("1 selected"),
+        "{}",
+        screen.text()
+    );
+    let screen = block.until_it_has("2 Worktrees are finished: c cleans them up");
+    assert!(screen.has("2 selected"));
+    block.key("c");
+    block.until_it_has("Remove 2 Worktrees?");
+}
+
+#[test]
+fn esc_takes_back_x_before_its_answer() {
+    let sandbox = merged(&["one"]);
+    fetch(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(110, 24);
+    block.key("x");
+    assert!(!block.key("esc").has("Looking for finished Worktrees…"));
+    // Long enough for the answer, which nobody waits for any more.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let screen = block.wait(1.0);
+    assert!(!screen.has("selected"), "{}", screen.text());
+    assert!(!screen.has("finished: c cleans"), "{}", screen.text());
+}
+
+/// Only opening cleanup does.
+#[test]
+fn x_fetches_nothing() {
+    let github = Github::start();
+    let sandbox = with_prs(&github);
+    prs(&sandbox, &github, ["MERGED", "CLOSED", "OPEN"]);
+    refresh(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(110, 24);
+    // A git fetch would say that it can't.
+    fs::remove_dir_all(sandbox.dir("home/remote")).unwrap();
+    github.server.take_requests();
+    block.key("x");
+    let screen = block.until_it_has("2 Worktrees are finished: c cleans them up");
+    assert!(screen.has("2 selected") && !screen.has("⚠ moira:"));
+    assert!(github.server.take_requests().is_empty());
+}
+
+/// Selecting it would skip the question whether it is finished.
+#[test]
+fn x_leaves_out_what_only_looks_finished() {
+    let github = Github::start();
+    let sandbox = with_prs(&github);
+    merge(&sandbox, "login");
+    fetch(&sandbox);
+    github.answers("PullRequests", &json!({}));
+    let mut block = Block::inbox(&sandbox);
+    block.size(110, 24);
+    block.key("x");
+    let screen = block.until_it_has("No Worktree is finished");
+    assert!(
+        screen.has("⚠ login: ") && screen.has("its PR couldn't be checked"),
+        "{}",
+        screen.text()
+    );
+    assert!(!screen.has("selected"));
 }
 
 #[test]

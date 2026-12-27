@@ -15,6 +15,7 @@ use crate::tabs;
 use crate::wt::{self, BranchFate, DeleteBranch, HOOKS_OF_REMOVE, Hook, Hooks, Remove, Removed};
 
 /// What to do with the worktrunk hooks of a Project.
+#[derive(Clone)]
 pub enum HookChoice {
     /// Run them all, or skip them all, or only run approved ones.
     Use(Hooks),
@@ -62,29 +63,35 @@ impl Plan {
     }
 
     /// The hooks of the Project at this path that a removal would run and nobody approved.
-    pub fn unapproved_hooks(&self, project: &str) -> Result<Vec<Hook>, Error> {
+    fn unapproved_hooks(&self, project: &str) -> Result<Vec<Hook>, Error> {
         self.wt
             .unapproved_hooks(Path::new(project), HOOKS_OF_REMOVE)
     }
 
+    /// What somebody has to decide about before a removal in the Project at this path. None
+    /// if every hook is approved.
+    pub fn hooks_to_ask_about(&self, project: &str) -> Option<ProjectHooks> {
+        let (hooks, error) = match self.unapproved_hooks(project) {
+            Ok(hooks) if hooks.is_empty() => return None,
+            Ok(hooks) => (hooks, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        let mut entries = self.report.worktrees.iter();
+        let entry = entries.find(|entry| entry.project_path == project);
+        Some(ProjectHooks {
+            project: entry.map_or(project, |entry| &entry.project).to_owned(),
+            project_path: project.to_owned(),
+            hooks,
+            error,
+        })
+    }
+
     /// Puts the hooks nobody approved into the report, for whoever asks about them.
     pub fn report_hooks(&mut self) {
-        let projects = self.projects_to_change().into_iter();
-        let hooks = projects.filter_map(|project_path| {
-            let (hooks, error) = match self.unapproved_hooks(&project_path) {
-                Ok(hooks) if hooks.is_empty() => return None,
-                Ok(hooks) => (hooks, None),
-                Err(error) => (Vec::new(), Some(error)),
-            };
-            let mut entries = self.report.worktrees.iter();
-            let entry = entries.find(|entry| entry.project_path == project_path)?;
-            Some(ProjectHooks {
-                project: entry.project.clone(),
-                project_path,
-                hooks,
-                error,
-            })
-        });
+        let projects = self.projects_to_change();
+        let hooks = projects
+            .iter()
+            .filter_map(|project| self.hooks_to_ask_about(project));
         self.report.hooks = hooks.collect();
     }
 

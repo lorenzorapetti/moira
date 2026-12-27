@@ -138,7 +138,8 @@ end
 function load(self, is_fetched)
   -- Something can have changed since that one began.
   if self.is_loading then
-    self.loads_again = { is_fetched = is_fetched or self.loads_again and self.loads_again.is_fetched }
+    local before = self.loads_again
+    self.loads_again = { is_fetched = is_fetched or before and before.is_fetched }
     return
   end
   self.is_loading = true
@@ -313,7 +314,13 @@ end
 
 -- Takes back what is there last: the filter, and then the Worktrees selected for cleanup.
 local function clear(self)
-  if self.state.query == "" then self.marked = {} end
+  if self.state.query == "" then
+    self.marked = {}
+    if self.marking then
+      self.marking = nil
+      say(self, nil)
+    end
+  end
   clear_filter(self)
 end
 
@@ -329,6 +336,8 @@ end
 local function mark_finished(self) cleanup.mark_finished(self, say) end
 
 local function clean_up(self)
+  -- What it finds belongs to the selection. This says again that it is still looking.
+  if self.marking then return mark_finished(self) end
   say(self, nil)
   -- What is left is known: nothing has to be fetched.
   cleanup.open(self, function(block)

@@ -53,6 +53,11 @@ pub fn merge(sandbox: &Sandbox, branch: &str) {
     commit_file(sandbox, "home/remote", branch);
 }
 
+/// Gets what `merge` did on the remote.
+pub fn fetch(sandbox: &Sandbox) {
+    git(sandbox, "home/moira", &["fetch", "--quiet", "local"]);
+}
+
 pub fn rev(sandbox: &Sandbox, folder: &str, name: &str) -> String {
     let output = sandbox
         .command("git")

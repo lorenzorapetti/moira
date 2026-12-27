@@ -53,7 +53,7 @@ local function check(self, commands, done)
   end
 end
 
--- The arguments for the selected Worktrees, for each of their Projects.
+-- The arguments for the marked Worktrees, for each of their Projects.
 local function name_marked(self)
   local commands, by_project = {}, {}
   for _, item in ipairs(self.model.items) do
@@ -69,22 +69,32 @@ local function name_marked(self)
   return commands
 end
 
--- Selects all that are finished, which only a check can tell.
+-- Why moira can't tell whether a Worktree is finished that looks like it.
+local IS_UNSURE = { pr_unknown = true, issue_unknown = true }
+
+-- Marks all that are finished, by what the last refresh found out: only opening the screen
+-- fetches. Until `self.marking` is over or taken back, the screen can't open.
 function M.mark_finished(self, say)
-  if self.is_marking then return end
-  self.is_marking = true
   say(self, "Looking for finished Worktrees…", "busy")
-  check(self, { { "--all" } }, function(block, reports, problems)
-    block.is_marking = false
+  if self.marking then return end
+  local marking = {}
+  self.marking = marking
+  check(self, { { "--all", "--cached" } }, function(block, reports, problems)
+    -- The user took it back, and maybe began again.
+    if block.marking ~= marking then return end
+    block.marking = nil
     local number = 0
     for _, entry in ipairs(reports[1].worktrees) do
+      if IS_UNSURE[entry.reason.kind] then
+        -- A marked one doesn't have to be finished, so nobody would ask again.
+        problems[#problems + 1] = { look.yellow, entry.branch .. ": " .. entry.reason.message }
       -- The listing can be older or newer.
-      if block.model.by_id[entry.path] then
+      elseif block.model.by_id[entry.path] then
         block.marked[entry.path] = true
         number = number + 1
       end
     end
-    local said = { number == 0 and "No Worktree is finished"
+    local said = { number == 0 and "No Worktree is finished as of the last refresh"
       or worktrees(number) .. plural(number, " is", " are") .. " finished: c cleans "
         .. plural(number, "it", "them") .. " up" }
     for _, problem in ipairs(problems) do said[#said + 1] = "⚠ " .. problem[2] end
@@ -106,7 +116,7 @@ local function ask(screen)
   end
 end
 
--- Opens the screen for the selected Worktrees, or else for all that are finished. `reload`
+-- Opens the screen for the marked Worktrees, or else for all that are finished. `reload`
 -- is called once some were removed.
 function M.open(self, reload)
   local commands = name_marked(self)
