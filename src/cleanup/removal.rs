@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::cache;
 use crate::cleanup::rules::{self, BranchOutcome, BranchPlan, Decision, InUse, Reason, ReasonKind};
-use crate::cleanup::{Entry, Outcome, Plan, list_programs};
+use crate::cleanup::{Entry, Outcome, Plan};
 use crate::error::Error;
 use crate::project;
 use crate::reconcile::{self, Stale};
@@ -132,7 +132,7 @@ impl Plan {
         entry.tabs.clone_from(&records.tabs);
         let open = tabs::read(&records.tabs).map_err(|reason| Reason::tabs_unknown(&reason))?;
         let seen: Vec<&OpenTab> = open.iter().flatten().collect();
-        entry.programs = list_programs(&entry.path, &seen);
+        entry.programs = tabs::list_programs(&entry.path, &seen);
         let in_use: InUse = self.myself.find_use(&entry.path, Ok(&seen));
 
         // It was finished, so what counts is whether something would be lost.
@@ -255,7 +255,7 @@ impl Plan {
         if !found.tabs.is_empty() || !found.warnings.is_empty() {
             let mut tabs = found.tabs;
             tabs.retain(|tab| closed.tabs.contains(&tab.id));
-            entry.programs = list_programs(&entry.path, &tabs.iter().collect::<Vec<_>>());
+            entry.programs = tabs::list_programs(&entry.path, &tabs.iter().collect::<Vec<_>>());
         }
         let mut warnings = found.warnings;
         warnings.extend(closed.warnings);
@@ -266,11 +266,11 @@ impl Plan {
             branch: entry.branch.clone(),
             // Closing takes long enough for someone to make the Worktree again.
             issue: ready.records.issue.filter(|_| {
-                let is_gone = |all: Vec<_>| !wt::has_worktree(&all, &entry.branch);
+                let is_gone = |all: Vec<_>| !wt::has_worktree(ready.project, &all, &entry.branch);
                 is_deleted && self.wt.worktrees(ready.project).is_ok_and(is_gone)
             }),
             // Without Rex, nobody knows whether they are closed. `moira list` forgets them.
-            tabs: if found.is_rex_stopped {
+            tabs: if found.is_rex_stopped || closed.is_rex_stopped {
                 Vec::new()
             } else {
                 recorded

@@ -192,7 +192,7 @@ enum Command {
     /// Remove the Worktrees that are finished, with their branches and Tabs, if nothing gets lost
     #[command(after_help = EXIT_CODES)]
     Cleanup {
-        /// Look at the Worktrees of these branches, finished or not, instead of the finished ones
+        /// Remove the Worktrees of these branches, finished or not, instead of the finished ones
         #[arg(value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
         branches: Vec<String>,
 
@@ -200,7 +200,7 @@ enum Command {
         #[arg(long, value_name = "PROJECT", conflicts_with = "all", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
 
-        /// Look at every Project
+        /// Remove those of every Project
         #[arg(long)]
         all: bool,
 
@@ -1242,6 +1242,13 @@ fn print_entry(entry: &Entry) {
 }
 
 fn describe_entry(entry: &Entry) -> String {
+    // With its last commit, the user can make a branch again.
+    let at = |before: &str| {
+        let head = entry.head.as_deref();
+        head.map_or_else(String::new, |head| {
+            format!(", {before} {}", head.get(..7).unwrap_or(head))
+        })
+    };
     let outcome = match (entry.outcome, entry.branch_outcome) {
         (Outcome::Kept, _) => "kept".to_owned(),
         (Outcome::Failed, _) => "not removed".to_owned(),
@@ -1254,18 +1261,15 @@ fn describe_entry(entry: &Entry) -> String {
         (Outcome::WouldRemove, None) => {
             "would be removed, with its branch if that is merged".to_owned()
         }
-        (Outcome::Removed, Some(BranchOutcome::Deleted)) => match &entry.head {
-            // With this, the user can make it again.
-            Some(head) => {
-                let head = head.get(..7).unwrap_or(head);
-                format!("removed with its branch, which was at {head}")
-            }
-            None => "removed with its branch".to_owned(),
-        },
-        (Outcome::Removed, Some(BranchOutcome::Kept)) => {
-            "removed, but its branch is kept".to_owned()
+        (Outcome::Removed, Some(BranchOutcome::Deleted)) => {
+            format!("removed with its branch{}", at("which was at"))
         }
-        (Outcome::Removed, None) => "removed, but maybe not its branch".to_owned(),
+        (Outcome::Removed, Some(BranchOutcome::Kept)) => {
+            format!("removed, but its branch is kept{}", at("at"))
+        }
+        (Outcome::Removed, None) => {
+            format!("removed, but maybe not its branch{}", at("which was at"))
+        }
     };
     let Entry {
         project,

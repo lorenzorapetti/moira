@@ -116,6 +116,26 @@ fn a_branch_in_the_main_worktree_has_no_worktree_again() {
 }
 
 #[test]
+fn in_a_bare_repo_the_default_branch_can_have_a_worktree_again() {
+    let sandbox = Sandbox::new();
+    sandbox.repo("home/source");
+    let clone = ["clone", "--quiet", "--bare", "source", "bare"];
+    sandbox.run_in("home", "git", &clone);
+    let add = ["worktree", "add", "--quiet", "../main", "main"];
+    sandbox.run_in("home/bare", "git", &add);
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    let record = ["tab", "record", "main", "--window", "window:1"];
+    assert_eq!(sandbox.moira_in("home/main", &record).code, Some(0));
+    let state = sandbox.state_of("home/bare");
+
+    let run = sandbox.moira_in("home/main", &["forget", "main", "--json"]);
+
+    assert_eq!(run.json()["has_worktree"], true, "{run:?}");
+    assert_eq!(sandbox.state_of("home/bare"), state);
+}
+
+#[test]
 fn close_tab_closes_the_tabs_of_the_removed_worktree() {
     // Where the shell in the Tab is by then.
     for (folder, closes) in [
@@ -158,6 +178,14 @@ fn records_go_even_if_the_tabs_cannot_be_closed() {
     remove_worktree(&sandbox);
     // It is closed with the server.
     sandbox.rex_service("inactive");
+    let run = forget(&sandbox, &["--close-tab"]);
+    assert_eq!(forgotten(&run), json!([["window:1"], null, [], []]));
+
+    // It stops just before the Tab is closed.
+    let sandbox = with_records();
+    remove_worktree(&sandbox);
+    sandbox.rex_panes(&["window:1"], &[("window:1", json!([]))]);
+    sandbox.reply(&close_windows(&["window:1"]), "exit 4");
     let run = forget(&sandbox, &["--close-tab"]);
     assert_eq!(forgotten(&run), json!([["window:1"], null, [], []]));
 }

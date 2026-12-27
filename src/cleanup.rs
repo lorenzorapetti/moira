@@ -334,16 +334,6 @@ impl Myself {
     }
 }
 
-/// The programs that would end with the Worktree at this path.
-fn list_programs(path: &str, tabs: &[&OpenTab]) -> Vec<String> {
-    let closing = tabs
-        .iter()
-        .filter(|tab| tabs::why_it_stays(tab, Some(Path::new(path))).is_none());
-    closing
-        .flat_map(|tab| tabs::describe_programs(tab))
-        .collect()
-}
-
 /// What only the refresh finds out about a Project, so that it isn't asked for again before
 /// each removal.
 struct Known {
@@ -435,7 +425,7 @@ impl ProjectContext<'_> {
             Decision::Keep(reason) => (Outcome::Kept, reason, None),
         };
         let programs = match (outcome, &open) {
-            (Outcome::WouldRemove, Ok(open)) => list_programs(&worktree.path, open),
+            (Outcome::WouldRemove, Ok(open)) => tabs::list_programs(&worktree.path, open),
             _ => Vec::new(),
         };
         Some(Entry {

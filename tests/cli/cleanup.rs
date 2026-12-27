@@ -731,6 +731,14 @@ moira  login  kept: 2 commits not in main, and merged PR #51 ends at another com
 moira  rotate-keys  would be removed, but its branch is kept: PR #51 was closed without merging
 "
     );
+
+    let head = rev(&sandbox, "home/moira.rotate-keys", "HEAD");
+    let run = sandbox.moira_in("home/moira", &["cleanup", "--yes", "rotate-keys"]);
+    let removed = format!(
+        "moira  rotate-keys  removed, but its branch is kept, at {}: PR #51 was closed without merging\n",
+        &head[..7]
+    );
+    assert_eq!(run.stdout, removed);
 }
 
 #[test]
@@ -1073,6 +1081,23 @@ fn without_rex_the_records_stay_until_it_runs_again() {
 
     let removed = json!([["a", "removed", "changes_in_default_branch", "deleted"]]);
     assert_eq!(short(&run), removed);
+    assert_eq!(run.stderr, "");
+    assert_eq!(sandbox.state_of("home/moira"), state);
+}
+
+#[test]
+fn a_rex_that_stops_before_the_tabs_are_closed_leaves_their_records() {
+    let sandbox = with_tabs(&[("a", &["window:1"])]);
+    let state = sandbox.state_of("home/moira");
+    let panes = json!([{"block_id": "block:1", "program": "nvim"}]);
+    sandbox.rex_panes(&["window:1"], &[("window:1", panes)]);
+    sandbox.reply(&close_windows(&["window:1"]), "exit 4");
+
+    let run = remove(&sandbox, &[]);
+
+    let removed = json!([["a", "removed", "changes_in_default_branch", "deleted"]]);
+    assert_eq!(short(&run), removed);
+    assert_eq!(run.json()["worktrees"][0]["programs"], json!([]));
     assert_eq!(run.stderr, "");
     assert_eq!(sandbox.state_of("home/moira"), state);
 }

@@ -33,8 +33,17 @@ pub fn describe_active_agent<'a>(tabs: impl IntoIterator<Item = &'a OpenTab>) ->
     })
 }
 
+/// The programs in these Tabs that would end with the Worktree at this path, in words for
+/// the user.
+pub fn list_programs(path: &str, tabs: &[&OpenTab]) -> Vec<String> {
+    let closing = tabs
+        .iter()
+        .filter(|tab| why_it_stays(tab, Some(Path::new(path))).is_none());
+    closing.flat_map(|tab| describe_programs(tab)).collect()
+}
+
 /// The programs in this Tab, in words for the user. Shells don't count.
-pub fn describe_programs(tab: &OpenTab) -> Vec<String> {
+fn describe_programs(tab: &OpenTab) -> Vec<String> {
     let mut programs = Vec::new();
     for pane in &tab.panes {
         let agents = pane.agents.iter();
@@ -54,7 +63,7 @@ fn name(agent: &Agent) -> &str {
 
 /// Why this Tab has to stay open when the Worktree is removed: it also has a pane outside
 /// the Worktree's folder. Once that folder is gone, `path` can be None.
-pub fn why_it_stays(tab: &OpenTab, path: Option<&Path>) -> Option<String> {
+fn why_it_stays(tab: &OpenTab, path: Option<&Path>) -> Option<String> {
     let pane = tab.panes.iter().find(|pane| is_outside(pane, path))?;
     let place = match &pane.folder {
         Some(folder) => format!("in {}", folder.display()),
@@ -116,10 +125,11 @@ pub struct Closed {
     pub tabs: Vec<String>,
     /// What went wrong, in words for the user.
     pub warnings: Vec<String>,
+    /// Then nobody knows whether they are closed.
+    pub is_rex_stopped: bool,
 }
 
-/// Closes these Tabs. One that is closed already is fine, and so is a Rex that isn't
-/// running any more.
+/// Closes these Tabs. One that is closed already is fine.
 pub fn close(tabs: &[OpenTab]) -> Closed {
     if tabs.is_empty() {
         return Closed::default();
@@ -127,11 +137,16 @@ pub fn close(tabs: &[OpenTab]) -> Closed {
     let ids: Vec<&str> = tabs.iter().map(|tab| tab.id.as_str()).collect();
     let failed = match rex::close(&ids) {
         Ok(failed) => failed,
-        Err(Unavailable::NotRunning) => Vec::new(),
+        Err(Unavailable::NotRunning) => {
+            return Closed {
+                is_rex_stopped: true,
+                ..Closed::default()
+            };
+        }
         Err(Unavailable::CantTell(reason)) => {
             return Closed {
-                tabs: Vec::new(),
                 warnings: vec![cant_close(&ids.join(", "), &reason)],
+                ..Closed::default()
             };
         }
     };
@@ -146,6 +161,7 @@ pub fn close(tabs: &[OpenTab]) -> Closed {
             .iter()
             .map(|tab| cant_close(&tab.id, &tab.reason))
             .collect(),
+        is_rex_stopped: false,
     }
 }
 

@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use signal_hook::iterator::Signals;
@@ -109,7 +110,7 @@ pub fn find(ids: &[&str]) -> Result<Vec<Option<String>>, Unavailable> {
     lookup.results.into_iter().map(session).collect()
 }
 
-/// An open tab with what runs in it.
+/// What runs in an open tab. moira only asks about those it recorded, so it is a Tab.
 #[derive(Clone, Deserialize)]
 pub struct OpenTab {
     #[serde(rename = "window_id")]
@@ -148,10 +149,8 @@ pub fn open_tabs(windows: &[String]) -> Result<Vec<OpenTab>, Unavailable> {
         #[serde(default)]
         tabs: Vec<OpenTab>,
     }
-    let args = json!({ "windows": windows }).to_string();
-    let stdout = call(&["do", "--json", "--args", &args, "--eval", PANES_SCRIPT])?;
-    let answer: Answer = serde_json::from_slice(&stdout)
-        .map_err(|error| Unavailable::CantTell(format!("can't read its tabs: {error}")))?;
+    let args = json!({ "windows": windows });
+    let answer: Answer = run_script(PANES_SCRIPT, &args, REX_TIMEOUT)?;
     Ok(answer.tabs)
 }
 
@@ -171,11 +170,8 @@ pub fn close(windows: &[&str]) -> Result<Vec<NotClosed>, Unavailable> {
         #[serde(default)]
         failed: Vec<NotClosed>,
     }
-    let args = json!({ "windows": windows }).to_string();
-    let args = ["do", "--json", "--args", &args, "--eval", CLOSE_SCRIPT];
-    let stdout = run(&args, Some(CLOSE_TIMEOUT))?;
-    let answer: Answer = serde_json::from_slice(&stdout)
-        .map_err(|error| Unavailable::CantTell(format!("can't read its answer: {error}")))?;
+    let args = json!({ "windows": windows });
+    let answer: Answer = run_script(CLOSE_SCRIPT, &args, CLOSE_TIMEOUT)?;
     Ok(answer.failed)
 }
 
@@ -207,12 +203,8 @@ pub fn windows(only: Option<&Created>) -> Result<Vec<Window>, Unavailable> {
         #[serde(default)]
         tabs: Vec<Window>,
     }
-    let args = only
-        .map_or_else(|| json!({}), |created| json!(created))
-        .to_string();
-    let stdout = call(&["do", "--json", "--args", &args, "--eval", TABS_SCRIPT])?;
-    let answer: Answer = serde_json::from_slice(&stdout)
-        .map_err(|error| Unavailable::CantTell(format!("can't read its tabs: {error}")))?;
+    let args = only.map_or_else(|| json!({}), |created| json!(created));
+    let answer: Answer = run_script(TABS_SCRIPT, &args, REX_TIMEOUT)?;
     Ok(answer.tabs)
 }
 
@@ -465,6 +457,19 @@ fn send_signals(mut signals: Signals, sender: Sender<Result<Message, Over>>) {
             }
         }
     });
+}
+
+/// Runs one of moira's scripts in Rex and reads its answer.
+fn run_script<T: DeserializeOwned>(
+    script: &str,
+    args: &Value,
+    timeout: Duration,
+) -> Result<T, Unavailable> {
+    let args = args.to_string();
+    let args = ["do", "--json", "--args", &args, "--eval", script];
+    let stdout = run(&args, Some(timeout))?;
+    serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its answer: {error}")))
 }
 
 /// Runs a `rex` command that answers at once.

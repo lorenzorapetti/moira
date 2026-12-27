@@ -190,11 +190,11 @@ Remove the Worktrees that are finished, with their branches and Tabs, if nothing
 Usage: moira cleanup [OPTIONS] [BRANCH]...
 
 Arguments:
-  [BRANCH]...  Look at the Worktrees of these branches, finished or not, instead of the finished ones
+  [BRANCH]...  Remove the Worktrees of these branches, finished or not, instead of the finished ones
 
 Options:
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
-      --all                Look at every Project
+      --all                Remove those of every Project
       --dry-run            Only show what would be removed or kept, and why
       --yes                Remove without asking. This doesn't approve hooks
       --approve-hooks      Run the projects' worktrunk hooks, even those nobody approved

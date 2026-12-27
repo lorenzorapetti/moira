@@ -51,10 +51,12 @@ impl Listing {
     }
 }
 
-/// Whether one of these is the Worktree of this branch. The main worktree is none.
-pub fn has_worktree(worktrees: &[ListedWorktree], branch: &str) -> bool {
+/// Whether one of these worktrees of a Project is the Worktree of this branch. The one at
+/// the Project's own path is none.
+pub fn has_worktree(project: &str, worktrees: &[ListedWorktree], branch: &str) -> bool {
     let mut worktrees = worktrees.iter();
-    worktrees.any(|worktree| !worktree.is_main && worktree.branch.as_deref() == Some(branch))
+    // Not `is_main`: in a bare repo that is a linked worktree.
+    worktrees.any(|worktree| worktree.path != project && worktree.branch.as_deref() == Some(branch))
 }
 
 #[derive(Debug, Deserialize, Serialize)]

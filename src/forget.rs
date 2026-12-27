@@ -64,7 +64,7 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
     };
     // Not `list`, which gives up too soon for a hook that nobody runs again.
     let worktrees = Wt::find()?.worktrees(&project)?;
-    if wt::has_worktree(&worktrees, branch) {
+    if wt::has_worktree(&project, &worktrees, branch) {
         forgotten.has_worktree = true;
         return Ok(forgotten);
     }
