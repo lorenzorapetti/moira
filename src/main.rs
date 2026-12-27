@@ -1,5 +1,6 @@
 mod background;
 mod cache;
+mod cleanup;
 mod cli;
 mod clock;
 mod config;

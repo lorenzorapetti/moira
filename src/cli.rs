@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::background;
+use crate::cleanup::{self, BranchOutcome, Outcome, Plan, Planned, Scope};
 use crate::clock;
 use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
@@ -186,6 +187,25 @@ enum Command {
     /// Clear the stored Issue Link of a Worktree
     #[command(after_help = EXIT_CODES)]
     Unlink(TargetArgs),
+    /// Show which Worktrees are finished, which of them would be removed or kept, and why
+    #[command(after_help = EXIT_CODES)]
+    Cleanup {
+        /// Look at the Worktrees of these branches, finished or not, instead of the finished ones
+        #[arg(value_name = "BRANCH", value_parser = NonEmptyStringValueParser::new())]
+        branches: Vec<String>,
+
+        /// The Project, given by name or path, instead of the one moira runs in
+        #[arg(long, value_name = "PROJECT", conflicts_with = "all", value_parser = NonEmptyStringValueParser::new())]
+        project: Option<String>,
+
+        /// Look at every Project
+        #[arg(long)]
+        all: bool,
+
+        /// Remove nothing. moira can't do more yet, so it is required
+        #[arg(long, required = true)]
+        dry_run: bool,
+    },
     /// Work with the Tabs of a Worktree
     #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
     Tab {
@@ -439,6 +459,19 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Unlink(target) => {
             print_linked(&links::unlink(&config, &target.target())?, cli.json);
             Ok(())
+        }
+        Command::Cleanup {
+            branches,
+            project,
+            all,
+            dry_run: _,
+        } => {
+            let scope = match project {
+                Some(project) => Scope::Project(project),
+                None if *all => Scope::All,
+                None => Scope::Current,
+            };
+            return cleanup(&config, &cleanup::Request { branches, scope }, cli.json);
         }
         Command::Tab {
             command:
@@ -956,6 +989,50 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
         warn(&open::hand_off(&opened.destination())?.unwrap_or_default());
     }
     Ok(())
+}
+
+/// Exits 1 if moira couldn't look at a Project, or a Worktree the user named is kept.
+fn cleanup(config: &Config, request: &cleanup::Request, json: bool) -> Result<ExitCode, Error> {
+    let plan = cleanup::plan(config, request)?;
+    let code = ExitCode::from(u8::from(plan.keeps_named || !plan.errors.is_empty()));
+    if json {
+        print(&json!(plan));
+        return Ok(code);
+    }
+    let Plan {
+        worktrees, errors, ..
+    } = plan;
+    if worktrees.is_empty() && errors.is_empty() {
+        print(&"No Worktree is finished");
+    }
+    for planned in &worktrees {
+        print(&describe_planned(planned));
+        for mismatch in &planned.mismatches {
+            print(&format_args!("  ⚠ {mismatch}"));
+        }
+    }
+    for failed in &errors {
+        eprintln!("error: {}: {}", failed.project, failed.error.message);
+    }
+    Ok(code)
+}
+
+fn describe_planned(planned: &Planned) -> String {
+    let outcome = match (planned.outcome, planned.branch_outcome) {
+        (Outcome::Kept, _) => "kept",
+        (Outcome::WouldRemove, Some(BranchOutcome::Deleted)) => "would be removed with its branch",
+        (Outcome::WouldRemove, Some(BranchOutcome::Kept)) => {
+            "would be removed, but its branch is kept"
+        }
+        (Outcome::WouldRemove, None) => "would be removed, with its branch if that is merged",
+    };
+    let Planned {
+        project,
+        branch,
+        reason,
+        ..
+    } = planned;
+    format!("{project}  {branch}  {outcome}: {}", reason.message)
 }
 
 fn record_tab(

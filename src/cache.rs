@@ -330,6 +330,12 @@ impl TrackerSource {
         dated.map(|dated| &dated.issue)
     }
 
+    /// The same, but only if the Tracker had it at this time or later.
+    pub fn fresh_issue(&self, scope: &[Text], key: &str, since: Time) -> Option<&Issue> {
+        let dated = self.issues.get(&issue_id(scope, key))?;
+        dated.issue.as_ref().ok().filter(|_| dated.at >= since)
+    }
+
     /// Adds what a refresh got for a Project. Whatever is newer than its
     /// beginning stays, such as the result of a Start in the meantime. So does an
     /// Issue it couldn't read.

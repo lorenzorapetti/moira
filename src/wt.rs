@@ -23,6 +23,9 @@ const NEWEST_TESTED: Version = Version::new(0, 85, 1);
 const LIST_SCHEMA: u64 = 2;
 /// How long a call that only reads may take. After it, `moira list` uses the cache.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+/// The same for a call that has no cache to fall back on. `wt` compares every branch
+/// anew after a fetch.
+const PATIENT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What `wt list` says about one Project.
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -87,6 +90,60 @@ pub struct Divergence {
     pub behind: u64,
 }
 
+/// Any worktree of a Project, with all that cleanup has to know of it.
+#[derive(Debug)]
+pub struct Checkout {
+    /// None if it is detached, unless that is only until a rebase ends.
+    pub branch: Option<String>,
+    pub path: String,
+    /// The ID of its last commit.
+    pub head: Option<String>,
+    /// The main worktree, or in a bare repo the one of the default branch.
+    pub is_main: bool,
+    pub is_detached: bool,
+    pub is_locked: bool,
+    /// Another worktree has the same branch.
+    pub is_duplicate: bool,
+    /// Its folder is gone, so `wt` knows nothing of what follows.
+    pub is_gone: bool,
+    /// Whether anything isn't committed. None if wt couldn't tell.
+    pub has_changes: Option<bool>,
+    pub operation: Operation,
+    /// How many of its commits aren't in the default branch, squashed ones included.
+    /// None if wt couldn't tell, or the two have no common commit.
+    pub ahead: Option<u64>,
+    pub integration: Integration,
+}
+
+/// What git is in the middle of, such as a merge.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Operation {
+    None,
+    Is(String),
+    Unknown,
+}
+
+/// Whether the changes of a branch are in the default branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integration {
+    None,
+    By(IntegrationReason),
+    /// `wt` couldn't tell, or gave a reason moira doesn't know.
+    Unknown,
+}
+
+/// How `wt` knows that the changes are there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationReason {
+    SameCommit,
+    Ancestor,
+    NoAddedChanges,
+    TreesMatch,
+    MergeAddsNothing,
+    PatchIdMatch,
+}
+
 /// A detached worktree, which moira doesn't manage.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Unmanaged {
@@ -97,6 +154,7 @@ pub struct Unmanaged {
 #[derive(Deserialize)]
 struct Item {
     branch: Option<String>,
+    head: Option<ItemHead>,
     /// Only a branch that isn't here but on a remote has it.
     remote: Option<IgnoredAny>,
     /// Missing for a branch without one, which wt lists if its config says so.
@@ -105,9 +163,24 @@ struct Item {
 }
 
 #[derive(Deserialize)]
+struct ItemHead {
+    sha: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ItemWorktree {
     path: String,
+    #[serde(default)]
+    main: bool,
     detached: bool,
+    /// It is there for a locked one only, and the next one for a gone folder.
+    #[serde(default, rename = "locked", deserialize_with = "is_present")]
+    is_locked: bool,
+    prunable: Option<IgnoredAny>,
+    #[serde(default)]
+    duplicate_branch: bool,
+    #[serde(default, deserialize_with = "present")]
+    operation: Present<String>,
     changes: Option<ItemChanges>,
 }
 
@@ -135,10 +208,31 @@ struct ItemDefaultBranch {
     ahead: Option<u64>,
     behind: Option<u64>,
     merge_conflicts: Option<bool>,
-    /// Its changes are in the default branch, or wt couldn't tell. If they aren't there,
-    /// wt leaves out the whole field.
-    #[serde(rename = "integration", default, deserialize_with = "is_present")]
-    can_be_integrated: bool,
+    /// If its changes aren't in the default branch, wt leaves out the whole field.
+    #[serde(default, deserialize_with = "present")]
+    integration: Present<ItemIntegration>,
+}
+
+#[derive(Deserialize)]
+struct ItemIntegration {
+    reason: Value,
+}
+
+/// A field that says something by being left out.
+#[derive(Default)]
+enum Present<T> {
+    #[default]
+    Missing,
+    /// wt couldn't tell.
+    Null,
+    Is(T),
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    field: D,
+) -> Result<Present<T>, D::Error> {
+    let value = Option::deserialize(field)?;
+    Ok(value.map_or(Present::Null, Present::Is))
 }
 
 /// True for whatever a field has, also null. Its default is for when it is missing.
@@ -177,7 +271,8 @@ impl GitState {
         ]
         .contains(&Some(true));
         let has_unmerged_commits = default_branch.is_some_and(|compared| {
-            compared.ahead.is_some_and(|ahead| ahead > 0) && !compared.can_be_integrated
+            compared.ahead.is_some_and(|ahead| ahead > 0)
+                && matches!(compared.integration, Present::Missing)
         });
         Self {
             changes: changes.and_then(ItemChanges::sum_up),
@@ -190,6 +285,41 @@ impl GitState {
             has_conflicts,
             has_unmerged_commits,
         }
+    }
+}
+
+impl Checkout {
+    /// None if the item is no worktree. `project` is the path of the main one.
+    fn of(project: &str, item: Item) -> Option<Self> {
+        let worktree = item.worktree?;
+        let compared = item.default_branch;
+        let integration = match compared.as_ref().map(|compared| &compared.integration) {
+            Some(Present::Missing) => Integration::None,
+            Some(Present::Is(ItemIntegration { reason })) => {
+                IntegrationReason::deserialize(reason).map_or(Integration::Unknown, Integration::By)
+            }
+            Some(Present::Null) | None => Integration::Unknown,
+        };
+        Some(Self {
+            branch: item.branch,
+            head: item.head.and_then(|head| head.sha),
+            is_main: worktree.main || worktree.path == project,
+            is_detached: worktree.detached,
+            is_locked: worktree.is_locked,
+            is_duplicate: worktree.duplicate_branch,
+            is_gone: worktree.prunable.is_some(),
+            has_changes: worktree
+                .changes
+                .and_then(|changes| Some(changes.sum_up()?.is_any)),
+            operation: match worktree.operation {
+                Present::Missing => Operation::None,
+                Present::Null => Operation::Unknown,
+                Present::Is(name) => Operation::Is(name),
+            },
+            ahead: compared.and_then(|compared| compared.ahead),
+            integration,
+            path: worktree.path,
+        })
     }
 }
 
@@ -320,6 +450,32 @@ impl Wt {
         parse_list(project, &json).map_err(|reason| failed("list", &reason))
     }
 
+    /// All worktrees of the Project at this path, for cleanup.
+    pub fn checkouts(&self, project: &str) -> Result<Vec<Checkout>, Error> {
+        let mut command = process::in_repo("wt", project.as_ref());
+        command.args(["list", "--format=json"]);
+        let json = read_within(PATIENT_TIMEOUT, "list", command)?;
+        let items = parse_items(&json).map_err(|reason| failed("list", &reason))?;
+        let items = items.into_iter();
+        Ok(items
+            .filter_map(|item| Checkout::of(project, item))
+            .collect())
+    }
+
+    /// The name of the default branch of the Project at this path. `wt` can ask the
+    /// remote for it.
+    pub fn default_branch(&self, project: &str) -> Result<String, Error> {
+        const NAME: &str = "config state default-branch";
+        let mut command = process::in_repo("wt", project.as_ref());
+        command.args(NAME.split(' '));
+        let stdout = read_within(PATIENT_TIMEOUT, NAME, command)?;
+        let branch = String::from_utf8_lossy(&stdout).trim().to_owned();
+        if branch.is_empty() {
+            return Err(failed(NAME, "there is none"));
+        }
+        Ok(branch)
+    }
+
     /// The local branches of the Project at this path, with a worktree or not.
     pub fn branches(&self, project: &str) -> Result<Vec<String>, Error> {
         let mut command = process::in_repo("wt", project.as_ref());
@@ -394,9 +550,13 @@ impl Wt {
 
 /// Runs a `wt` command that only reads, and returns its stdout.
 fn read(name: &str, command: Command) -> Result<Vec<u8>, Error> {
-    let output = output_within(READ_TIMEOUT, command)
+    read_within(READ_TIMEOUT, name, command)
+}
+
+fn read_within(timeout: Duration, name: &str, command: Command) -> Result<Vec<u8>, Error> {
+    let output = output_within(timeout, command)
         .map_err(|error| failed(name, &error.to_string()))?
-        .ok_or_else(|| failed(name, &format!("it took over {} s", READ_TIMEOUT.as_secs())))?;
+        .ok_or_else(|| failed(name, &format!("it took over {} s", timeout.as_secs())))?;
     if !output.status.success() {
         return Err(failed(name, String::from_utf8_lossy(&output.stderr).trim()));
     }

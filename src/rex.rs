@@ -104,6 +104,22 @@ pub fn find(ids: &[&str]) -> Result<Vec<Option<String>>, Unavailable> {
     lookup.results.into_iter().map(session).collect()
 }
 
+/// The ID of the window with this pane.
+pub fn window_of(pane: &str) -> Result<String, Unavailable> {
+    #[derive(Deserialize)]
+    struct Answer {
+        block: Block,
+    }
+    #[derive(Deserialize)]
+    struct Block {
+        window_id: String,
+    }
+    let stdout = call(&["block", "inspect", pane, "--json"])?;
+    let answer: Answer = serde_json::from_slice(&stdout)
+        .map_err(|error| Unavailable::CantTell(format!("can't read its answer: {error}")))?;
+    Ok(answer.block.window_id)
+}
+
 /// Runs an action of the user's Rex config and returns its result as JSON. It
 /// has no time limit, because the action can wait for an answer in the palette.
 pub fn run_action(name: &str, args: &Value) -> Result<Vec<u8>, Unavailable> {

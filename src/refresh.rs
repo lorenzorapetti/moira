@@ -62,13 +62,16 @@ struct Wanted<'a> {
     keys: Vec<String>,
 }
 
+/// `wt`, looked for only once something needs it.
+pub type FoundWt = LazyLock<Result<Wt, Error>>;
+
 /// What the refreshes of all sources share.
 struct Context<'a> {
     config: &'a Config,
     trigger: Trigger<'a>,
     store: &'a Store,
     /// Found only once a source is due.
-    wt: LazyLock<Result<Wt, Error>>,
+    wt: &'a FoundWt,
     /// The Projects whose `wt` failure was reported already.
     warned: Mutex<BTreeSet<String>>,
 }
@@ -77,7 +80,7 @@ impl Context<'_> {
     /// Lists the Worktrees of the Project at this path, and warns once if `wt`
     /// failed.
     fn worktrees(&self, path: &str) -> Worktrees {
-        let read = worktrees::read(&self.wt, path);
+        let read = worktrees::read(self.wt, path);
         if let Some(error) = &read.failure {
             let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
             if warned.insert(path.to_owned()) {
@@ -103,13 +106,25 @@ pub fn refresh(
         Trigger::Automatic { .. } => project::load_quietly(config, &store)?,
     };
     let projects = project::select(config, &state, project)?;
+    let wt = FoundWt::new(Wt::find);
+    refresh_projects(config, &store, &wt, &projects, trigger)
+}
+
+/// The same for the Projects at these paths.
+pub fn refresh_projects(
+    config: &Config,
+    store: &Store,
+    wt: &FoundWt,
+    projects: &[&str],
+    trigger: Trigger,
+) -> Result<Vec<Refreshed>, Error> {
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    for (path, tracker) in tracker::of_projects(config, &projects) {
+    for (path, tracker) in tracker::of_projects(config, projects) {
         let projects = sources.entry(tracker.name).or_default();
         projects.push((path, tracker));
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
-    for (path, forge) in forge::of_projects(config, &projects) {
+    for (path, forge) in forge::of_projects(config, projects) {
         forges.entry(forge.host).or_default().push((path, forge));
     }
     if sources.is_empty() && forges.is_empty() {
@@ -118,8 +133,8 @@ pub fn refresh(
     let context = &Context {
         config,
         trigger,
-        store: &store,
-        wt: LazyLock::new(Wt::find),
+        store,
+        wt,
         warned: Mutex::default(),
     };
     thread::scope(|scope| {

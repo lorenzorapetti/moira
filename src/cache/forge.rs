@@ -114,6 +114,15 @@ impl ForgeSource {
 }
 
 impl FetchedPrs {
+    /// The PR of each branch the Forge answered about since this time.
+    pub fn fresh(&self, since: Time) -> BTreeMap<String, Option<PullRequest>> {
+        let lookups = self.lookups.iter();
+        let fresh = lookups.filter(|(_, lookup)| lookup.at.is_some_and(|at| at >= since));
+        fresh
+            .map(|(branch, lookup)| (branch.clone(), lookup.pr.clone()))
+            .collect()
+    }
+
     /// None if no refresh asked for this branch yet.
     pub fn lookup(&self, branch: &str) -> Option<&Lookup> {
         self.lookups.get(branch)

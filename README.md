@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) inside Rex or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
+It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) inside Rex or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, remembers which Issue a Worktree is for, and says which Worktrees are [finished](#cleanup).
 
 ## Requirements
 
@@ -476,6 +476,33 @@ moira finds the repository from the remote `origin`. If that is your fork, or ha
 [project."/path/to/repo"]
 forge = "github.com/owner/name"
 ```
+
+## Cleanup
+
+`moira cleanup --dry-run` shows which Worktrees of the Project you are in are finished, which of them would be removed, and why it would keep the others. It can't remove anything yet.
+
+```
+moira  login  would be removed with its branch: PR #47 was merged into main
+moira  spike  would be removed, but its branch is kept: PR #50 was closed without merging
+moira  search  kept: it has uncommitted changes
+```
+
+`--project` chooses another Project and `--all` looks at every one; outside a Project you need one of them. It first fetches the default branch, the PRs and the Issues. If the default branch can't be fetched, it warns and goes on with what is there.
+
+**A Worktree is finished** if it has no open PR and one of these is true:
+
+- Its changes are in the default branch, also squashed or rebased. A new branch without commits of its own doesn't count.
+- Its PR was merged into the default branch, or was closed without merging. A closed one doesn't count while the Issue in the stored [link](#issue-links) is open or started.
+- The Issue in its stored link is done or cancelled. A guess never counts.
+- Its folder is gone.
+
+**It would only be removed if nothing gets lost.** It is kept if it has uncommitted changes, a merge or rebase in progress, or commits that aren't in the default branch, and if moira can't check one of these, its PR or its Issue. If the PR was closed or the Issue cancelled, such commits don't keep the Worktree, but the branch stays. Files that git ignores don't count, and would be deleted.
+
+**Never removed:** the main worktree, a detached or locked one, one whose branch is checked out twice, and any that moira runs in, by its folder or by its Tab.
+
+To ask about Worktrees that aren't finished, name their branches: `moira cleanup --dry-run login search`. They have to be safe to remove all the same, and it exits 1 if one would be kept.
+
+With `--json`, each entry of `worktrees` has an `outcome` (`would_remove` or `kept`), a `reason` with a `kind` and a `message`, and a `branch_outcome`: `deleted`, `kept`, or null if the Worktree is kept or only `wt` can tell. `errors` has the Projects moira couldn't look at.
 
 ## Development
 

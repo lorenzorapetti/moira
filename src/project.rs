@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{self, Path};
+use std::time::Duration;
 
 use crate::config::Config;
 use crate::error::{Error, Kind};
 use crate::parallel;
 use crate::process;
 use crate::state::{State, Store};
+
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What to say when there is no Project.
 pub const NONE_YET: &str = "No Projects yet. Name a git repo in the config or run moira inside it.";
@@ -389,6 +392,51 @@ fn branch_at(folder: &Path) -> Result<Option<String>, String> {
 pub fn origin(project: &str) -> Option<String> {
     let url = git(Path::new(project), &["remote", "get-url", "origin"]).ok()?;
     Some(url.trim_end().to_owned())
+}
+
+/// Fetches a branch of the Project at this path from where it is made, which is the
+/// remote it tracks or else `origin`. Only its remote-tracking branch changes, whatever
+/// the user's settings say. Without a remote there is nothing to do.
+pub fn fetch_branch(project: &str, branch: &str) -> Result<(), String> {
+    let folder = Path::new(project);
+    let format = "--format=%(upstream:remotename) %(upstream:remoteref) %(upstream)";
+    let local = format!("refs/heads/{branch}");
+    let tracked = git(folder, &["for-each-ref", format, &local])?;
+    let tracked: Vec<&str> = tracked
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split(' ')
+        .collect();
+    let (remote, refspec) = match tracked[..] {
+        [remote, there, here] if here.starts_with("refs/remotes/") => {
+            (remote, format!("+{there}:{here}"))
+        }
+        _ => {
+            if !git(folder, &["remote"])?
+                .lines()
+                .any(|name| name == "origin")
+            {
+                return Ok(());
+            }
+            ("origin", format!("+{local}:refs/remotes/origin/{branch}"))
+        }
+    };
+    let mut command = process::in_repo("git", folder);
+    command
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["fetch", "--quiet", "--no-prune", "--no-tags"])
+        .args(["--no-recurse-submodules", "--no-write-fetch-head"])
+        // Without it, git also updates what the settings map the branch to.
+        .args(["--refmap=", remote, &refspec]);
+    let output = process::output_within(FETCH_TIMEOUT, command)
+        .map_err(|error| format!("can't run `git`: {error}"))?
+        .ok_or_else(|| format!("it took over {} s", FETCH_TIMEOUT.as_secs()))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(())
 }
 
 /// The remote a branch is pushed to, as far as git's settings tell.

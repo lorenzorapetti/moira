@@ -2,6 +2,7 @@
 
 mod automatic;
 mod background;
+mod cleanup;
 mod config;
 mod contract;
 mod daemon;
