@@ -35,9 +35,13 @@ local function describe_listing(self, account, is_this_cycle)
   return parts
 end
 
--- `account` is the chosen one, if any.
+-- `account` is the chosen one, if any. The spinner turns until what shows is up to date.
 function M.draw_top(self, frame, account, is_this_cycle)
   local parts, width = describe_listing(self, account, is_this_cycle), 1
+  if self.is_updating then
+    table.insert(parts, 1, look.spinner(self))
+    table.insert(parts, 2, { look.dim, " " })
+  end
   for _, part in ipairs(parts) do width = width + rex.text.width(part[2]) end
   local left, right = frame:cut_right(math.min(width, math.max(0, frame.width - 12)))
   look.pieces(right, 1, 1, right.width, parts)

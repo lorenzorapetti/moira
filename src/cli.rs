@@ -77,6 +77,14 @@ enum Command {
         /// List only this Project, given by name or path
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
+
+        /// Answer from the cache alone, without asking `wt` or fetching what is old
+        #[arg(long, hide = true)]
+        cached: bool,
+
+        /// Only say in `refresh_due` whether something is old, instead of fetching it
+        #[arg(long, hide = true)]
+        no_refresh: bool,
     },
     /// Fetch my Issues, and the Issues and PRs of the Worktrees now, and wait for them
     #[command(after_help = EXIT_CODES)]
@@ -85,7 +93,7 @@ enum Command {
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
         project: Option<String>,
 
-        /// Fetch only what is old, from sources that are free and can take it. This is how `moira list` starts it
+        /// Fetch only what is old, from sources that are free and can take it. This is how `moira list` and the dashboard start it
         #[arg(long, hide = true)]
         if_old: bool,
     },
@@ -373,7 +381,16 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     }
     let config = Config::load()?;
     match command {
-        Command::List { project } => list(&config, project.as_deref(), cli.json),
+        Command::List {
+            project,
+            cached: true,
+            ..
+        } => list_cached(&config, project.as_deref(), cli.json),
+        Command::List {
+            project,
+            no_refresh,
+            ..
+        } => list(&config, project.as_deref(), !no_refresh, cli.json),
         Command::Open {
             target,
             as_branch,
@@ -537,15 +554,17 @@ fn check_config(file: &Path, json: bool) -> Result<(), Error> {
     Ok(())
 }
 
-/// Says what is known, and then has another process fetch what is old.
-fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error> {
+fn list_cached(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error> {
+    let listed = list::list_cached(config, project)?;
+    say_listed(&listed, json);
+    Ok(())
+}
+
+/// Says what is known, and then has another process fetch what is old if it `refreshes`.
+fn list(config: &Config, project: Option<&str>, refreshes: bool, json: bool) -> Result<(), Error> {
     let listed = list::list(config, project)?;
-    if json {
-        print(&json!(listed));
-    } else {
-        print_listed(&listed);
-    }
-    if listed.sources.iter().any(|source| source.is_due) {
+    say_listed(&listed, json);
+    if refreshes && listed.refresh_due {
         let listed = listed.projects.first().filter(|_| project.is_some());
         let path = listed.map(|project| project.path.as_str());
         if let Err(error) = refresh::detached::start(path) {
@@ -553,6 +572,14 @@ fn list(config: &Config, project: Option<&str>, json: bool) -> Result<(), Error>
         }
     }
     Ok(())
+}
+
+fn say_listed(listed: &Listed, json: bool) {
+    if json {
+        print(&json!(listed));
+    } else {
+        print_listed(listed);
+    }
 }
 
 fn print_listed(listed: &Listed) {

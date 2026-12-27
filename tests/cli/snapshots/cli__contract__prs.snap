@@ -137,6 +137,7 @@ $ moira list --json
       ]
     }
   ],
+  "refresh_due": false,
   "sources": [
     {
       "age": "[seconds]",

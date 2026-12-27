@@ -13,6 +13,7 @@ fn listed(projects: &[Value]) -> Value {
     json!({
         "projects": projects,
         "sources": [],
+        "refresh_due": false,
         "folders": [],
         "dashboard": {"current_cycle": false, "accounts": []},
     })

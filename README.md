@@ -245,7 +245,9 @@ A click selects, and a second one on the same row opens it.
 
 ### How up to date it is
 
-It looks at the Agents every 2 s, and at everything else every 30 s. What was fetched over 60 s ago is then fetched again, as under [Automatic refreshes](#automatic-refreshes). The top right says how long ago the oldest of it was fetched.
+It opens with what moira knew last time, and brings that up to date in the background. A spinner at the top right turns until it is.
+
+It looks at the Agents every 2 s, and at everything else every 30 s. What was fetched over 60 s ago is then fetched again, as under [Automatic refreshes](#automatic-refreshes), and shows as soon as it is there. The spinner turns while it fetches, also after `r`. Next to it is how long ago the oldest of it was fetched.
 
 If something fails, the top right names it in red and the last lines say why. What was known before stays.
 

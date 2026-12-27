@@ -92,28 +92,61 @@ local function look_at_agents(self)
   judge_all(self)
 end
 
-local function load(self)
+local function show(self, listed)
+  self.model = items.read(listed)
+  -- The Issue that was selected can have a Worktree now.
+  local worktree = self.model.worktree_of[self.state.selected or ""]
+  if worktree then self.state.selected = worktree end
+  look_at_agents(self)
+end
+
+local load
+
+-- Fetches from the network with this command, and then calls `done(self, err)`, which has
+-- to load what came.
+local function fetch(self, command, done)
+  self.fetches, self.is_updating = self.fetches + 1, true
+  jobs.moira(self, command, function(block, _, err)
+    block.fetches = block.fetches - 1
+    done(block, err)
+  end)
+end
+
+-- Reads what there is now, and has fetched what is old. After a fetch, `is_fetched` keeps
+-- a source that is still old, such as one another process asks, from being tried again at
+-- once.
+function load(self, is_fetched)
   -- Something can have changed since that one began.
   if self.is_loading then
     self.loads_again = true
     return
   end
   self.is_loading = true
-  jobs.moira(self, { "list" }, function(block, listed, err)
+  jobs.moira(self, { "list", "--no-refresh" }, function(block, listed, err)
     block.is_loading = false
     block.load_problem = err and err.message
-    if listed then
-      block.model = items.read(listed)
-      -- The Issue that was selected can have a Worktree now.
-      local worktree = block.model.worktree_of[block.state.selected or ""]
-      if worktree then block.state.selected = worktree end
-      look_at_agents(block)
-    end
+    if listed then show(block, listed) end
     if block.loads_again then
       block.loads_again = false
-      load(block)
+      return load(block, is_fetched)
+    end
+    block.is_updating = block.fetches > 0
+    if listed and listed.refresh_due and not is_fetched and block.fetches == 0 then
+      -- What failed at a source comes with the next listing.
+      fetch(block, { "refresh", "--if-old" }, function(again) load(again, true) end)
     end
   end)
+end
+
+-- Shows what was known last time at once, and brings it up to date in the background.
+local function begin(self)
+  local listed = jobs.ask{ "list", "--cached" }
+  if listed then
+    show(self, listed)
+    -- Only the listing to come knows that there is nothing.
+    if #self.model.items == 0 then self.model = nil end
+  end
+  load(self)
 end
 
 local function open(self)
@@ -189,7 +222,7 @@ local function refresh(self)
   say(self, "Fetching everything again…", "busy")
   local own = self.message
   -- What failed at a source comes with the next listing.
-  jobs.moira(self, { "refresh" }, function(block, _, err)
+  fetch(self, { "refresh" }, function(block, err)
     if err then
       say(block, err.message, "problem")
     elseif block.message == own then
@@ -367,10 +400,12 @@ rex.block_type{
     self.state.query = self.state.query or ""
     self.ticks, self.jobs, self.windows, self.logs = 0, {}, {}, {}
     self.tops, self.hits = {}, {}
-    self:after(0, load)
+    -- `is_updating` until the first listing is there.
+    self.fetches, self.is_updating = 0, true
+    self:after(0, begin)
     self:every(TICK, tick)
     self:every(AGENTS, look_at_agents)
-    self:every(LIST, load)
+    self:every(LIST, function(block) load(block) end)
   end,
   key = on_key,
   on = {

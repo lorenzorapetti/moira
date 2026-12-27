@@ -2,6 +2,7 @@
 //! (`tests/plugin/block.lua`), which takes keys and returns what the block draws. It calls
 //! the real `moira`.
 
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::symlink;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
@@ -44,6 +45,11 @@ impl Screen {
 
     fn has(&self, text: &str) -> bool {
         self.lines().iter().any(|line| line.contains(text))
+    }
+
+    /// Whether the spinner at the top turns.
+    fn is_updating(&self) -> bool {
+        self.lines()[0].contains(SPINNER)
     }
 
     /// The row and the column where this text starts, from 0.
@@ -117,10 +123,10 @@ fn no_sessions() -> Value {
 }
 
 impl Block {
-    /// Opens it with these options, and waits until it has read what there is.
+    /// Opens it with these options, and waits until what it shows is up to date.
     fn open(sandbox: &Sandbox, options: &Value, replies: &Value) -> Self {
         let mut block = Self::start(sandbox, options, replies);
-        block.until(|screen| !screen.has("Reading…"));
+        block.until(|screen| !screen.is_updating());
         block
     }
 
@@ -1113,6 +1119,72 @@ fn r_fetches_everything_again() {
     assert!(screen.has("Write the guide"));
     assert!(screen.has(" ⚠ lab: "));
     assert_eq!(color(screen.style("⚠ lab: ")), "red");
+}
+
+#[test]
+fn what_was_known_shows_at_once_and_is_updated_in_the_background() {
+    let orbit = Orbit::start();
+    let mut sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "login");
+    refresh(&sandbox);
+    let go = sandbox.path("go");
+    sandbox.stub_wt_list(&format!("until [ -e '{go}' ]; do sleep 0.01; done; exit 1"));
+
+    let mut block = Block::start(&sandbox, &json!({}), &no_sessions());
+    let screen = block.wait(0.0);
+    assert!(
+        screen.has("login") && screen.has("Write the guide"),
+        "{}",
+        screen.text()
+    );
+    assert!(screen.is_updating());
+    assert!(screen.lines()[0].ends_with("just now"));
+    // The keys work already.
+    assert!(block.key("tab").has("To start"));
+
+    fs::write(sandbox.dir("go"), "").unwrap();
+    let screen = block.until(|screen| !screen.is_updating());
+    // `wt` fails, which only the listing in the background knows.
+    assert!(screen.has("⚠ moira: "), "{}", screen.text());
+}
+
+#[test]
+fn what_is_old_is_fetched_and_shows_once_it_came() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    refresh(&sandbox);
+    sandbox.refresh_every("60s");
+    sandbox.time_passes(Duration::from_secs(60));
+    let mut issue = Orbit::issue_9("Todo", &[USER_ID]);
+    issue["title"] = json!("Write the manual");
+    let reply = json!({"items": [issue], "next_cursor": null});
+    orbit.server.reply(&Orbit::mine(), 200, &reply.to_string());
+
+    let mut block = Block::start(&sandbox, &json!({}), &no_sessions());
+    let screen = block.wait(0.0);
+    assert!(screen.has("Write the guide") && screen.is_updating());
+    // Without waiting for the next look at everything.
+    let screen = block.until(|screen| !screen.is_updating());
+    assert!(screen.has("Write the manual"), "{}", screen.text());
+    assert!(screen.lines()[0].ends_with("just now"));
+}
+
+/// Another process asks the source, so this one can't, and doesn't try again and again.
+#[test]
+fn a_source_that_stays_old_does_not_keep_it_busy() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    refresh(&sandbox);
+    sandbox.refresh_every("60s");
+    sandbox.time_passes(Duration::from_secs(60));
+    let lock = File::open(&sandbox.source_files(".refresh.lock")[0]).unwrap();
+    lock.lock().unwrap();
+    orbit.server.take_requests();
+
+    let mut block = Block::inbox(&sandbox);
+    assert!(block.screen().lines()[0].ends_with("1m ago"));
+    assert!(!block.wait(1.0).is_updating());
+    assert!(orbit.server.take_requests().is_empty());
 }
 
 /// What another key said meanwhile stays.

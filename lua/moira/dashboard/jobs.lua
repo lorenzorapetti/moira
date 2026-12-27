@@ -39,6 +39,14 @@ function M.moira(self, args, done)
   end)
 end
 
+-- Runs a command of moira while the block waits, for one that answers at once. Returns
+-- its answer, or nil if it has none.
+function M.ask(args)
+  local run = rex.exec(binary.argv(args), { cwd = "/", timeout = 2 })
+  if run == nil then return nil end
+  return (binary.read(run, args[1]))
+end
+
 -- Takes the answers that are there by now, and gives up on those that are lost.
 function M.poll(self)
   local waiting, ended = {}, {}

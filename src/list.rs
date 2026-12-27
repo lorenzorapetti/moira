@@ -28,8 +28,10 @@ pub struct Listed {
     pub projects: Vec<Row>,
     /// The network sources of these Projects.
     pub sources: Vec<SourceRow>,
+    /// Whether an automatic refresh should fetch from any of them now.
+    pub refresh_due: bool,
     /// Folders the user goes to that could become Projects, the most used first.
-    /// None if only one Project was asked for.
+    /// Empty if only one Project was asked for, or only what is in the cache.
     pub folders: Vec<Folder>,
     pub dashboard: Dashboard,
 }
@@ -201,7 +203,7 @@ pub struct Row {
     pub path: String,
     /// Its path is gone.
     pub missing: bool,
-    /// The listing is from the cache, because `wt` failed.
+    /// The listing is from the cache, because `wt` failed or wasn't asked.
     pub old: bool,
     /// Why `wt` failed.
     pub error: Option<Error>,
@@ -313,7 +315,7 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     });
     let wt = Wt::find();
     let (known, folders) = parallel::both(
-        || read(config, &state, &paths, &wt, due),
+        || read(config, &state, &paths, Some(&wt), due),
         || match project {
             Some(_) => Vec::new(),
             None => new_folders(config, &state),
@@ -327,7 +329,26 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
     if let Err(error) = reconcile::forget(&store, &stale) {
         eprintln!("warning: can't drop old records: {}", error.message);
     }
-    Ok(Listed {
+    Ok(listed(config, projects, sources, folders))
+}
+
+/// Lists the same from the cache alone, without `wt` or the folders, for whoever can't
+/// wait for them. It changes nothing.
+pub fn list_cached(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
+    let store = Store::open()?;
+    let state = project::load_quietly(config, &store)?;
+    let paths = project::select(config, &state, project)?;
+    let known = read(config, &state, &paths, None, None);
+    Ok(listed(config, known.projects, known.sources, Vec::new()))
+}
+
+fn listed(
+    config: &Config,
+    projects: Vec<Row>,
+    sources: Vec<SourceRow>,
+    folders: Vec<Folder>,
+) -> Listed {
+    Listed {
         dashboard: Dashboard {
             current_cycle: config.dashboard.current_cycle,
             accounts: config.order_accounts(
@@ -336,20 +357,21 @@ pub fn list(config: &Config, project: Option<&str>) -> Result<Listed, Error> {
                     .filter_map(|project| project.account.as_deref()),
             ),
         },
+        refresh_due: sources.iter().any(|source| source.is_due),
         projects,
         sources,
         folders,
-    })
+    }
 }
 
 /// Reads what is known about the Projects at these paths, which are in the state. That
-/// must be from before the call, or a new Worktree looks gone. `due` is None if there are
-/// no automatic refreshes.
+/// must be from before the call, or a new Worktree looks gone. Without `wt`, the Worktrees
+/// are those last seen. `due` is None if there are no automatic refreshes.
 fn read(
     config: &Config,
     state: &State,
     paths: &[&str],
-    wt: &Result<Wt, Error>,
+    wt: Option<&Result<Wt, Error>>,
     due: Option<Due>,
 ) -> Known {
     let trackers = tracker::of_projects(config, paths);
@@ -463,7 +485,7 @@ fn source_row<'a>(
 /// A broken `wt` is each Project's error, so that the cache still helps.
 fn row(
     config: &Config,
-    wt: &Result<Wt, Error>,
+    wt: Option<&Result<Wt, Error>>,
     sources: &TrackerSources,
     forges: &Forges,
     path: &str,
@@ -474,9 +496,12 @@ fn row(
         missing,
         old,
         failure,
-    } = worktrees::read(wt, path);
+    } = wt.map_or_else(
+        || worktrees::read_cached(path),
+        |wt| worktrees::read(wt, path),
+    );
     let stale = match wt {
-        Ok(wt) if !missing && failure.is_none() => {
+        Some(Ok(wt)) if !missing && failure.is_none() => {
             reconcile::find_stale(wt, path, records, &listing)
         }
         _ => Vec::new(),

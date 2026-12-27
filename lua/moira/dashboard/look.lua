@@ -47,13 +47,16 @@ function M.pieces(frame, x, y, right, pieces)
   return x
 end
 
+-- What turns while something goes on.
+function M.spinner(self) return { M.cyan, SPINNER[self.ticks % #SPINNER + 1] } end
+
 -- The Agent of an item as { style, glyph }, or nil if none has anything to say.
 function M.agent(self, item)
   local state = item.agent and item.agent.state
   if state == "blocked" then return { M.yellow, AGENT } end
   if state == "error" then return { M.red, AGENT } end
   if state == "done" then return { M.green, AGENT } end
-  if state == "working" then return { M.cyan, SPINNER[self.ticks % #SPINNER + 1] } end
+  if state == "working" then return M.spinner(self) end
   return nil
 end
 
