@@ -1,7 +1,15 @@
--- The panes of Rex, and the terminals in them.
+-- The sessions and panes of Rex, and the terminals in them.
 local M = {}
 
 M.CREATOR = "com.superlogical.terminal"
+
+-- Whether the answer of `session.list` has this session.
+function M.has_session(list, session_id)
+  for _, session in ipairs(list and list.sessions or {}) do
+    if session.session_id == session_id then return true end
+  end
+  return false
+end
 
 -- Every pane in a window of `session.view`, in all its layers.
 function M.panes(window)

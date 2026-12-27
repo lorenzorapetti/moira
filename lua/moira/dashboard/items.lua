@@ -2,9 +2,11 @@
 local M = {}
 
 -- What the Issue with this key is known by, where it has no URL yet: Projects of one
--- account share it.
+-- account share it. A number such as `#42` is another Issue in each repository, so there
+-- it only counts in its own Project.
 local function identify_by_key(project, issue)
-  return (project.account or project.path) .. "\n" .. issue.key
+  local is_number = issue.key:find("#", 1, true) == 1
+  return (not is_number and project.account or project.path) .. "\n" .. issue.key
 end
 
 local function identify(project, issue) return issue.url or identify_by_key(project, issue) end
@@ -15,8 +17,7 @@ local function read_worktree(project, worktree)
     id = worktree.path,
     kind = "worktree",
     title = issue and issue.title or pr and pr.title or worktree.branch,
-    project = project.name,
-    project_path = project.path,
+    projects = { { name = project.name, path = project.path } },
     account = project.account,
     branch = worktree.branch,
     path = worktree.path,
@@ -73,17 +74,13 @@ function M.read(listed)
       local id = identify(project, issue)
       local known = model.by_id[id]
       if known then
-        known.projects[#known.projects + 1] = project.name
-        known.project_paths[#known.project_paths + 1] = project.path
-        known.project = #known.projects .. " Projects"
+        known.projects[#known.projects + 1] = { name = project.name, path = project.path }
       elseif not (model.worktree_of[id] or model.worktree_of[identify_by_key(project, issue)]) then
         add{
           id = id,
           kind = "issue",
           title = issue.title,
-          project = project.name,
-          projects = { project.name },
-          project_paths = { project.path },
+          projects = { { name = project.name, path = project.path } },
           account = project.account,
           issue = issue,
           recorded = {},
@@ -98,13 +95,27 @@ function M.read(listed)
   return model
 end
 
+-- One field, `name` or `path`, of each Project of the item. Only an Issue without a
+-- Worktree can have several.
+function M.list_projects(item, field)
+  local values = {}
+  for i, project in ipairs(item.projects) do values[i] = project[field] end
+  return values
+end
+
+-- The Project of the item in a few words.
+function M.describe_project(item)
+  if #item.projects > 1 then return #item.projects .. " Projects" end
+  return item.projects[1].name
+end
+
 -- Whether every word of the query is somewhere in what is known about the item.
 local function matches(item, query)
   local pr = item.pr
   local known = {
-    item.title, item.project, item.branch or "", item.issue and item.issue.key or "",
+    item.title, item.branch or "", item.issue and item.issue.key or "",
     pr and "#" .. string.format("%d", pr.number) or "", item.reason,
-    table.concat(item.projects or {}, " "),
+    table.concat(M.list_projects(item, "name"), " "),
   }
   local text = table.concat(known, " "):lower()
   for word in query:lower():gmatch("%S+") do

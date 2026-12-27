@@ -1,4 +1,5 @@
 -- Everything by what needs the user first, and in a wide block all about the selected item.
+local items = require("moira.dashboard.items")
 local list = require("moira.dashboard.list")
 local look = require("moira.dashboard.look")
 
@@ -48,7 +49,9 @@ local function row(self, item)
     if agent then table.insert(title, 1, { agent[1], agent[2] .. " " }) end
     look.pieces(frame, 3, 1, right - 1, title)
     local key = item.issue and item.issue.key .. " · " or ""
-    look.pieces(frame, 3, 2, right - 1, { { look.dim, key .. item.project } })
+    look.pieces(frame, 3, 2, right - 1, {
+      { look.dim, key .. items.describe_project(item) },
+    })
     look.pr(frame, right + 1, 1, item.pr)
   end }
 end
@@ -123,7 +126,7 @@ end
 
 local function write_worktree(self, w, item)
   w.section("Worktree")
-  w.fact("project", item.project)
+  w.fact("project", items.describe_project(item))
   w.fact("branch", item.branch)
   w.fact("tabs", item.open == 0 and "none open" or item.open .. " open")
   local log = self.logs[item.path]
@@ -152,7 +155,9 @@ local function draw_details(self, frame, item)
     if item.agent.message then w.text(look.plain, item.agent.message) end
   end
   write_issue(w, item.issue)
-  if item.kind == "issue" then return w.fact("in", table.concat(item.projects, ", ")) end
+  if item.kind == "issue" then
+    return w.fact("in", table.concat(items.list_projects(item, "name"), ", "))
+  end
   write_pr(w, item)
   write_worktree(self, w, item)
 end

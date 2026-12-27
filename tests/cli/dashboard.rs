@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::forge::{self, forge_config, none, page, pr_with, reply, set_origin};
+use crate::github;
 use crate::http::{Github, Orbit, USER_ID};
 use crate::sandbox::{Sandbox, refresh, sandbox, share_the_scope};
 
@@ -828,6 +829,13 @@ fn an_issue_that_projects_share_is_there_once() {
     let screen = block.size(90, 24);
     assert_eq!(screen.text().matches("Write the guide").count(), 1);
     assert!(screen.has("MOIRA-9 · 2 Projects"));
+    // The filter looks for the names of the Projects, not for that text.
+    block.key("/");
+    assert!(block.keys("projects").has("Nothing matches"));
+    block.key("esc");
+    block.key("/");
+    assert!(block.keys("other").has("Write the guide"));
+    block.key("esc");
 
     let projects = ["home/moira", "home/other"].map(|folder| sandbox.path(folder));
     let args = json!({
@@ -847,6 +855,34 @@ fn an_issue_that_projects_share_is_there_once() {
     assert_eq!(run.code, Some(0), "{run:?}");
     let screen = block.until_it_has("MOIRA-9 · other");
     assert_eq!(screen.text().matches("MOIRA-9").count(), 1);
+}
+
+/// Both have a #42, and it isn't the same one.
+#[test]
+fn a_worktree_hides_no_issue_of_another_repository() {
+    let github = Github::start();
+    let sandbox = github::sandbox(&github);
+    github::add_project_without_scope(&sandbox, "other");
+    let origin = "git@127.0.0.1:acme/other.git";
+    sandbox.run_in("home/other", "git", &["remote", "add", "origin", origin]);
+    sandbox.worktree("home/moira", "42-login");
+    let refresh = |project: &str| {
+        let run = sandbox.moira(&["refresh", "--project", project]);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    };
+    refresh("moira");
+    let mut others = Github::fixture("mine");
+    let issue = &mut others["data"]["repository"]["issues"]["nodes"][0];
+    issue["title"] = json!("Another one");
+    issue["url"] = json!("https://github.com/acme/other/issues/42");
+    github.answers("Issues", &others);
+    refresh("other");
+
+    let mut block = Block::inbox(&sandbox);
+    let screen = block.size(90, 40);
+
+    assert!(screen.has("Fix the login"), "{}", screen.text());
+    assert!(screen.has("Another one"), "{}", screen.text());
 }
 
 #[test]

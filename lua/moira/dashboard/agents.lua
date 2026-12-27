@@ -43,11 +43,7 @@ local function find_agent(session_id, block_id)
 end
 
 local function is_open(session_id)
-  local list = rex.call("session.list", {})
-  for _, session in ipairs(list and list.sessions or {}) do
-    if session.session_id == session_id then return true end
-  end
-  return false
+  return terminal.has_session(rex.call("session.list", {}), session_id)
 end
 
 -- Reads the windows that are recorded as Tabs, by ID: the most urgent `agent` of each, and

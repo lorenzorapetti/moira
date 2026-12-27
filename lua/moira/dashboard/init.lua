@@ -122,10 +122,11 @@ local function open(self)
   local args, name
   if item.kind == "issue" then
     name = item.issue.key
+    local paths = items.list_projects(item, "path")
     args = {
       target = item.issue.key,
-      project = item.project_paths[1],
-      projects = item.project_paths,
+      project = paths[1],
+      projects = paths,
       ask_branch = true,
     }
   else
@@ -135,7 +136,7 @@ local function open(self)
       say(self, "the Worktree " .. name .. " isn't there any more", "problem")
       return load(self)
     end
-    args = { target = item.branch, as_branch = true, project = item.project_path }
+    args = { target = item.branch, as_branch = true, project = item.projects[1].path }
   end
   self.is_opening = true
   say(self, "Opening " .. name .. "…", "busy")
@@ -167,7 +168,7 @@ local function start(self)
     return say(self, text, "problem")
   end
   local command = { "start" }
-  for _, path in ipairs(item.project_paths or { item.project_path }) do
+  for _, path in ipairs(items.list_projects(item, "path")) do
     command[#command + 1] = "--project=" .. path
   end
   command[#command + 1] = "--"

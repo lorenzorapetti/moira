@@ -16,10 +16,11 @@ function M.group(items)
   local groups, by_project = {}, {}
   for _, item in ipairs(items) do
     if item.kind == "worktree" and (item.open > 0 or item.group == "you") then
-      local group = by_project[item.project_path]
+      local project = item.projects[1]
+      local group = by_project[project.path]
       if group == nil then
-        group = { title = item.project, items = {} }
-        by_project[item.project_path] = group
+        group = { title = project.name, items = {} }
+        by_project[project.path] = group
         groups[#groups + 1] = group
       end
       group.items[#group.items + 1] = item

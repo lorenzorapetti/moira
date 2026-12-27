@@ -2,21 +2,18 @@
 local binary = require("moira.binary")
 local palette = require("moira.palette")
 local tabs = require("moira.tabs")
+local terminal = require("moira.terminal")
 
 local M = {}
 
 local function list_living()
   local list, err = rex.call("session.list")
   if err then binary.fail("can't list Rex's sessions: " .. err) end
-  return list.sessions or {}
+  return list
 end
 
 local function is_living(session_id)
-  if session_id == nil then return false end
-  for _, session in ipairs(list_living()) do
-    if session.session_id == session_id then return true end
-  end
-  return false
+  return session_id ~= nil and terminal.has_session(list_living(), session_id)
 end
 
 -- Records a session for a Project, given as { name, path }, that has none: the only one
@@ -28,7 +25,8 @@ function M.settle(project, windows)
   -- The user can still choose.
   if err then rex.log("warn", "moira: can't compare the sessions: " .. err.message) end
   if linked and linked.session_id then return linked.session_id end
-  local choice = palette.session(project, list_living(), linked and linked.likely or {})
+  local living = list_living().sessions or {}
+  local choice = palette.session(project, living, linked and linked.likely or {})
   if choice == nil then return nil end
   local session_id = choice
   if choice == "new" then

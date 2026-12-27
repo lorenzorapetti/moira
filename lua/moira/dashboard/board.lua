@@ -1,4 +1,5 @@
 -- Columns for how far the work is, from an Issue to a merged PR.
+local items = require("moira.dashboard.items")
 local list = require("moira.dashboard.list")
 local look = require("moira.dashboard.look")
 
@@ -55,7 +56,7 @@ local function card(self, item, width)
     for y = 1, lines do look.pieces(frame, 4, y, width - 2, { { look.plain, title[y] } }) end
     local right = width - look.PR_WIDTH - 1
     look.pieces(frame, 4, height, right - 1, {
-      { look.dim, item.issue and item.issue.key or item.project },
+      { look.dim, item.issue and item.issue.key or items.describe_project(item) },
     })
     look.pr(frame, right + 1, height, item.pr)
   end }
