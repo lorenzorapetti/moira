@@ -1,4 +1,6 @@
 -- What each item needs next, and how far its work is.
+local look = require("moira.dashboard.look")
+
 local M = {}
 
 local QUESTIONS = {
@@ -23,51 +25,56 @@ local function find_end(item)
 end
 
 -- The group of the Inbox, the reason in words, and the style of that.
-local function find_group(item, over)
+local function find_group(item, end_reason)
   local pr, agent = item.pr, item.agent
   if item.kind == "issue" then
     if item.issue.kind == "started" then
-      return "ready", "started, but it has no Worktree here", "yellow"
+      return "ready", "started, but it has no Worktree here", look.yellow
     end
-    return "ready", "nobody started it yet", "blue"
+    return "ready", "nobody started it yet", look.blue
   end
   local state = agent and agent.state
   if state == "blocked" then
-    return "you", QUESTIONS[agent.kind] or "an agent waits for you", "yellow"
+    return "you", QUESTIONS[agent.kind] or "an agent waits for you", look.yellow
   end
-  if state == "error" then return "you", "an agent failed", "red" end
-  if state == "done" then return "you", "an agent is done", "green" end
+  if state == "error" then return "you", "an agent failed", look.red end
+  if state == "done" then return "you", "an agent is done", look.green end
   local checks = pr and pr.checks and pr.checks.state
   if pr and pr.state == "open" then
-    if pr.mergeability == "conflict" then return "you", "the PR has conflicts", "red" end
-    if checks == "failed" then return "you", "checks of the PR failed", "red" end
+    if pr.mergeability == "conflict" then return "you", "the PR has conflicts", look.red end
+    if checks == "failed" then return "you", "checks of the PR failed", look.red end
     if pr.reviews == "changes_requested" then
-      return "you", "the review asks for changes", "yellow"
+      return "you", "the review asks for changes", look.yellow
     end
     if pr.reviews == "approved" and not pr.draft and checks ~= "pending" then
-      return "you", "the PR is approved: merge it", "green"
+      if checks == "cancelled" then
+        return "you", "the PR is approved, but its checks were cancelled", look.yellow
+      end
+      return "you", "the PR is approved: merge it", look.green
     end
   end
-  if state == "working" then return "agent", "an agent works on it", "cyan" end
-  if over then
+  if state == "working" then return "agent", "an agent works on it", look.cyan end
+  if end_reason then
     local next_step = has_unknown_pr(item) and pr == nil
         and ", but moira doesn't know yet if it has a PR"
       or ": clean it up"
-    return "finished", over .. next_step, "dim"
+    return "finished", end_reason .. next_step, look.dim
   end
   if pr == nil then
-    if has_unknown_pr(item) then return "progress", "moira doesn't know yet if it has a PR", "dim" end
-    return "progress", "it has no PR yet", "dim"
+    if has_unknown_pr(item) then
+      return "progress", "moira doesn't know yet if it has a PR", look.dim
+    end
+    return "progress", "it has no PR yet", look.dim
   end
-  if pr.draft then return "progress", "the PR is a draft", "dim" end
-  if checks == "pending" then return "others", "the checks run", "cyan" end
-  return "others", "the PR waits for a review", "dim"
+  if pr.draft then return "progress", "the PR is a draft", look.dim end
+  if checks == "pending" then return "others", "the checks run", look.cyan end
+  return "others", "the PR waits for a review", look.dim
 end
 
-local function find_stage(item, over)
+local function find_stage(item, end_reason)
   local pr = item.pr
   if item.kind == "issue" then return "issue" end
-  if over then return "finished" end
+  if end_reason then return "finished" end
   if pr == nil or pr.draft then return "build" end
   return pr.reviews == "approved" and "merge" or "review"
 end
@@ -75,9 +82,9 @@ end
 -- Sets the `group` of the Inbox and the `stage` of the Board, and the `reason` for the
 -- group with its style.
 function M.judge(item)
-  local over = item.kind == "worktree" and find_end(item) or nil
-  item.group, item.reason, item.reason_style = find_group(item, over)
-  item.stage = find_stage(item, over)
+  local end_reason = item.kind == "worktree" and find_end(item) or nil
+  item.group, item.reason, item.reason_style = find_group(item, end_reason)
+  item.stage = find_stage(item, end_reason)
 end
 
 return M

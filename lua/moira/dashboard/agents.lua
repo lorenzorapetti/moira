@@ -1,9 +1,9 @@
--- Which Tabs are open, and what the agents in them say.
+-- Which Tabs are open, and what the Agents in them say.
 local terminal = require("moira.terminal")
 
 local M = {}
 
--- The states of an agent, by how much each needs the user.
+-- The states of an Agent, by how much each needs the user.
 local URGENCY = { idle = 1, working = 2, done = 3, error = 4, blocked = 5 }
 
 function M.is_more_urgent(agent, other)
@@ -23,7 +23,7 @@ local function is_there(record, processes)
   return false
 end
 
--- The most urgent agent of a terminal, or nil.
+-- The most urgent Agent of a terminal, or nil.
 local function find_agent(session_id, block_id)
   local status = terminal.call(session_id, block_id, "program_status")
   local agent, processes
@@ -64,13 +64,11 @@ function M.read(self, recorded)
       if recorded[window.window_id] then
         local known = {}
         windows[window.window_id] = known
-        for _, layer in ipairs(window.layers or {}) do
-          for _, block in ipairs(layer.blocks or {}) do
-            if block.block_id == self.id then known.here = true end
-            local agent = block.creator_name == terminal.CREATOR
-              and find_agent(session.session_id, block.block_id)
-            if agent and M.is_more_urgent(agent, known.agent) then known.agent = agent end
-          end
+        for _, block in ipairs(terminal.panes(window)) do
+          if block.block_id == self.id then known.here = true end
+          local agent = block.creator_name == terminal.CREATOR
+            and find_agent(session.session_id, block.block_id)
+          if agent and M.is_more_urgent(agent, known.agent) then known.agent = agent end
         end
       end
     end

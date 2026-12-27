@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cache::TrackerFile;
-use crate::clock::{self, Time};
+use crate::clock;
 use crate::config::{Config, StateKind, TrackerKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::http::{Budget, Limit};
@@ -45,9 +45,6 @@ pub struct Issue {
 pub struct Extra {
     #[serde(default)]
     pub priority: Option<Priority>,
-    /// When it last changed, as the Tracker says.
-    #[serde(default)]
-    pub updated_at: Option<Time>,
     /// The names of its labels in the Tracker's order, of which moira may know only the
     /// first few.
     #[serde(default)]

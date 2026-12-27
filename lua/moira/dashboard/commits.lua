@@ -15,7 +15,8 @@ function M.read(self)
   local known = self.logs[path]
   if known and known.model == self.model then return end
   local run, reason = rex.exec({
-    "git", "--no-optional-locks", "-C", path, "log", "-" .. COMMITS, "--format=%cr%x09%s",
+    "git", "--no-optional-locks", "-C", path, "log", "-" .. COMMITS, "--no-show-signature",
+    "--format=%cr%x09%s",
   }, { timeout = 3 })
   local log = { model = self.model, commits = {} }
   self.logs[path] = log

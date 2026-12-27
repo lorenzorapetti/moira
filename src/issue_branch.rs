@@ -240,7 +240,7 @@ pub fn suggest(config: &Config, projects: &[String], key: &str) -> Result<Sugges
     Ok(suggestion)
 }
 
-/// A Worktree for this Issue in any of these Projects, by a stored link or a guess.
+/// A Worktree for this Issue in any of these Projects: the one that `moira open` goes to there.
 fn find_in_any(
     config: &Config,
     state: &State,
@@ -254,15 +254,17 @@ fn find_in_any(
             return Ok(None);
         };
         let listing = wt.list(path)?;
-        let is_for_issue = |branch: &&str| {
-            let link = links::of(config, path, records, branch);
-            link.is_some_and(|link| link.key == key)
+        let asked = Asked {
+            project: path,
+            records,
+            key,
+            named: None,
         };
-        let branch = listing.branches().find(is_for_issue);
+        let branch = find_worktree(config, &asked, &listing)?;
         Ok(branch.map(|branch| InProject {
             project: project::name(config, path).to_owned(),
             project_path: path.clone(),
-            branch: branch.to_owned(),
+            branch,
         }))
     });
     let found: Vec<_> = found.into_iter().collect::<Result<_, Error>>()?;

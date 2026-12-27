@@ -161,7 +161,7 @@ local function open(ctx, args)
     session_id, window_id = opened.tab.session_id, opened.tab.window_id
   else
     local project = { name = opened.project, path = opened.project_path }
-    session_id = opened.session_id or sessions.settle(project, { choice = args.session })
+    session_id = opened.session_id or sessions.settle(project)
     -- The Worktree stays.
     if session_id == nil then return nil end
     local arranged = layout{
@@ -241,8 +241,6 @@ function M.setup(opts)
       ask_branch = "boolean?",
       -- With `ask_branch`, the Projects that share the Issue. If several do, ask which.
       projects = "array?",
-      -- The Project's session if it has none: a full ID, or `new`.
-      session = "string?",
       no_start = "boolean?",
       no_hooks = "boolean?",
     },

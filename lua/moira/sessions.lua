@@ -19,26 +19,22 @@ local function is_living(session_id)
   return false
 end
 
--- Records a session for a Project, given as { name, path }, that has none.
--- `options.choice` is its ID or `new`. Without it, moira takes the only session with
--- all its panes in the Project, or else the palette asks. A new one gets
--- `options.windows`, if any. Returns the Project's session, or nil if the user
+-- Records a session for a Project, given as { name, path }, that has none: the only one
+-- with all its panes in the Project, or else what the user chooses in the palette. A new
+-- one gets these windows, if any. Returns the Project's session, or nil if the user
 -- cancelled.
-function M.settle(project, options)
-  local choice = options.choice
-  if choice == nil then
-    local linked, err = binary.try{ "session", "link", "--project=" .. project.path }
-    -- The user can still choose.
-    if err then rex.log("warn", "moira: can't compare the sessions: " .. err.message) end
-    if linked and linked.session_id then return linked.session_id end
-    choice = palette.session(project, list_living(), linked and linked.likely or {})
-  end
+function M.settle(project, windows)
+  local linked, err = binary.try{ "session", "link", "--project=" .. project.path }
+  -- The user can still choose.
+  if err then rex.log("warn", "moira: can't compare the sessions: " .. err.message) end
+  if linked and linked.session_id then return linked.session_id end
+  local choice = palette.session(project, list_living(), linked and linked.likely or {})
   if choice == nil then return nil end
   local session_id = choice
   if choice == "new" then
     local created, err = rex.call("session.create", {
       label = project.name,
-      initial_windows = options.windows,
+      initial_windows = windows,
     })
     if err then binary.fail("can't make a session: " .. err) end
     session_id = created.session_id
@@ -63,7 +59,7 @@ function M.show(ctx, project)
     if project.missing then binary.fail("the Project at " .. project.path .. " is missing") end
     session_id = M.settle(project, {
       -- Not a Tab: those belong to Worktrees. Without it, there is nothing to see.
-      windows = { { layout = tabs.shell(project.path) } },
+      { layout = tabs.shell(project.path) },
     })
     if session_id == nil then return nil end
   end

@@ -65,7 +65,6 @@ $ moira list --json
           "priority": "high",
           "state": "Todo",
           "title": "Write the guide",
-          "updated_at": 1767323045000,
           "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000109?workspace=01a00000-0000-7000-8000-000000000001"
         },
         {
@@ -80,7 +79,6 @@ $ moira list --json
           "priority": null,
           "state": "In Progress",
           "title": "Domain model",
-          "updated_at": 1767323045000,
           "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
         }
       ],
@@ -126,7 +124,6 @@ $ moira list --json
             "shared": false,
             "state": "In Progress",
             "title": "Domain model",
-            "updated_at": 1767323045000,
             "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
           },
           "mismatch": null,

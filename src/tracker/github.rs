@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::clock;
 use crate::config::{BaseUrl, StateKind, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::forge::Repository;
@@ -33,7 +32,7 @@ macro_rules! issue_fields {
         concat!(
             "
 fragment IssueFields on Issue {
-  number title url state stateReason updatedAt
+  number title url state stateReason
   labels(first: 10) { nodes { name } } assigned: assignees(first: 10) { nodes { login } } ",
             $status,
             "
@@ -51,8 +50,11 @@ macro_rules! planning_statuses {
 }
 
 /// Both versions of a query that reads what moira shows of an Issue. What is in
-/// the last brackets is only in the one with planning statuses.
+/// the brackets, if any, is only in the one with planning statuses.
 macro_rules! versions {
+    ($name:literal, $is_change:literal, $text:literal) => {
+        versions!($name, $is_change, $text [""] "")
+    };
     ($name:literal, $is_change:literal, $start:literal [$($statuses:tt)+] $end:literal) => {
         Versions {
             with_statuses: Query {
@@ -81,16 +83,18 @@ const VIEWER: Query = Query {
 };
 
 const ISSUE: Versions = versions!(
-    "Issue", false,
+    "Issue",
+    false,
     "query Issue($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) { ...IssueFields }
   }
-}" [""] ""
+}"
 );
 
 const ISSUES: Versions = versions!(
-    "Issues", false,
+    "Issues",
+    false,
     "query Issues($owner: String!, $name: String!, $filter: IssueFilters!, $after: String) {
   repository(owner: $owner, name: $name) {
     issues(
@@ -101,7 +105,7 @@ const ISSUES: Versions = versions!(
       pageInfo { hasNextPage endCursor }
     }
   }
-}" [""] ""
+}"
 );
 
 /// All a Start needs to know, so that nothing has to be remembered between runs.
@@ -118,19 +122,21 @@ const ISSUE_TO_START: Versions = versions!(
 );
 
 const SET_STATUS: Versions = versions!(
-    "SetStatus", true,
+    "SetStatus",
+    true,
     "mutation SetStatus($issue: ID!, $status: ID!) {
   setIssueStatus(input: { issueId: $issue, statusId: $status }) { issue { ...IssueFields } }
-}" [""] ""
+}"
 );
 
 const ASSIGN: Versions = versions!(
-    "Assign", true,
+    "Assign",
+    true,
     "mutation Assign($issue: ID!, $me: ID!) {
   addAssigneesToAssignable(input: { assignableId: $issue, assigneeIds: [$me] }) {
     assignable { assignees(first: 100) { nodes { id } } ...IssueFields }
   }
-}" [""] ""
+}"
 );
 
 /// Of an Issue without a planning status, which is before all of those.
@@ -238,8 +244,6 @@ struct GithubIssue {
     #[serde(flatten)]
     closing: Closing,
     status: Option<PlanningStatus>,
-    #[serde(default, rename = "updatedAt")]
-    updated_at: Option<String>,
     /// The first few.
     #[serde(default)]
     labels: Option<Nodes<Label>>,
@@ -527,7 +531,6 @@ impl GithubIssue {
         let extra = Extra {
             // An Issue has none.
             priority: None,
-            updated_at: self.updated_at.as_deref().and_then(clock::parse),
             labels: labels.map(|label| label.name).collect(),
             assignees: assignees.map(|user| user.login).collect(),
         };

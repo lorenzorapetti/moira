@@ -552,13 +552,7 @@ pub fn share_the_scope(sandbox: &Sandbox) {
 /// This part of `moira list` without what `facts.rs` tests: what else the Trackers say
 /// about an Issue.
 pub fn without_facts(mut listed: Value) -> Value {
-    const FACTS: [&str; 5] = [
-        "is_in_current_cycle",
-        "priority",
-        "updated_at",
-        "labels",
-        "assignees",
-    ];
+    const FACTS: [&str; 4] = ["is_in_current_cycle", "priority", "labels", "assignees"];
     match &mut listed {
         Value::Object(fields) => {
             fields.retain(|name, _| !FACTS.contains(&name.as_str()));

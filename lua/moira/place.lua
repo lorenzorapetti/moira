@@ -46,10 +46,8 @@ local function is_split(layer) return is_tiled(layer) and #layer.blocks > 1 end
 
 local function find_window(view, block_id)
   for _, window in ipairs(view.windows or {}) do
-    for _, layer in ipairs(window.layers or {}) do
-      for _, block in ipairs(layer.blocks or {}) do
-        if block.block_id == block_id then return window end
-      end
+    for _, block in ipairs(terminal.panes(window)) do
+      if block.block_id == block_id then return window end
     end
   end
 end

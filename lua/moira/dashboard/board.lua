@@ -63,24 +63,11 @@ end
 
 -- The first column to show of `count`, so that the selected one is among them.
 local function find_first(self, groups, count)
-  local selected = 1
-  for g, group in ipairs(groups) do
-    for _, item in ipairs(group.items) do
-      if item.id == self.state.selected then selected = g end
-    end
-  end
+  local selected = list.find_place(self, groups) or 1
   local first = math.min(self.first_column or 1, #groups - count + 1)
   first = math.min(math.max(first, selected - count + 1), selected)
   self.first_column = first
   return first
-end
-
-local function draw_title(frame, group, before, after)
-  look.pieces(frame, 1, 1, frame.width, {
-    { group.style, before and " ‹ " or " ● " }, { look.bold, group.title },
-    { look.dim, "  " .. #group.items .. (after and " ›" or "") },
-  })
-  frame:apply(look.title_line)
 end
 
 -- `y` is where the frame is in the block.
@@ -94,7 +81,7 @@ function M.draw(self, frame, y, groups)
     local width = math.floor(rest.width / (last - g + 1))
     column, rest = rest:cut_left(width)
     local title, cards = column:cut_top(1)
-    draw_title(title, group, g == first and g > 1, g == last and g < #groups)
+    list.draw_title(title, group, g == first and g > 1, g == last and g < #groups)
     local rows = {}
     for i, item in ipairs(group.items) do rows[i] = card(self, item, width) end
     list.draw(self, cards, x, y + 1, rows, M.name .. g)

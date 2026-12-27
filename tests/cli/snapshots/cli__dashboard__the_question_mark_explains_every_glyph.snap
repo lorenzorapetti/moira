@@ -16,12 +16,12 @@ expression: screen.text()
  Checks                                 ⇥   next view
      passed                            r   fetch everything again
      failed                            q   close
+     cancelled
   ◌   running
  Review
      approved
      changes requested
      conflicts, solve them first
-
 
 
 

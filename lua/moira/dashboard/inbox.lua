@@ -42,7 +42,7 @@ local function row(self, item)
   return { height = 2, item = item, draw = function(frame)
     if item.id == self.state.selected then look.selection_bar(frame) end
     local right = frame.width - look.PR_WIDTH - 1
-    -- The agent is part of the title: without one, the title starts at the edge.
+    -- The Agent is part of the title: without one, the title starts at the edge.
     local agent = look.agent(self, item)
     local title = { { look.plain, item.title } }
     if agent then table.insert(title, 1, { agent[1], agent[2] .. " " }) end
@@ -96,7 +96,9 @@ local function write_issue(w, issue)
   w.section("Issue")
   if issue == nil then return w.text(look.dim, "none") end
   w.fact("key", issue.key .. (issue.guess and " (a guess)" or ""))
-  w.fact("state", issue.state or "never fetched")
+  -- One that its Tracker doesn't have is no problem of that Source, so only this says it.
+  if issue.error then w.text(look.red, issue.error.message) end
+  w.fact("state", issue.state or issue.error == nil and "never fetched" or nil)
   w.fact("priority", issue.priority)
   w.fact("labels", table.concat(issue.labels or {}, ", "))
   w.fact("assignee", table.concat(issue.assignees or {}, ", "))
@@ -138,7 +140,7 @@ end
 local function draw_details(self, frame, item)
   local w = writer(frame)
   w.text(look.bold, item.title)
-  w.text(look[item.reason_style], "→ " .. item.reason)
+  w.text(item.reason_style, "→ " .. item.reason)
   if item.mismatch then w.text(look.yellow, "⚠ " .. item.mismatch) end
   local agent = look.agent(self, item)
   if agent then

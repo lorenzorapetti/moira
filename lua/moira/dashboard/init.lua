@@ -186,9 +186,14 @@ end
 
 local function refresh(self)
   say(self, "Fetching everything again…", "busy")
+  local own = self.message
   -- What failed at a source comes with the next listing.
   jobs.moira(self, { "refresh" }, function(block, _, err)
-    say(block, err and err.message, "problem")
+    if err then
+      say(block, err.message, "problem")
+    elseif block.message == own then
+      say(block, nil)
+    end
     load(block)
   end)
 end
@@ -280,9 +285,10 @@ end
 local function on_key(self, event)
   self.clicked = nil
   if self.message and self.message.how == "problem" then say(self, nil) end
+  -- What the other keys do wouldn't show behind it.
   if self.explains then
     self.explains = false
-    if event.key == "?" or event.key == "esc" then return end
+    return
   end
   if self.field then
     if event.key == "esc" then return clear_filter(self) end

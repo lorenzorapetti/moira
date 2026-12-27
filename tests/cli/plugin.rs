@@ -505,21 +505,6 @@ fn a_new_session_is_named_after_the_project_and_holds_the_tab() {
 }
 
 #[test]
-fn the_session_argument_answers_instead_of_the_user() {
-    let mut scenario = Scenario::new().run_by_the_cli();
-    scenario.args["session"] = "session:b".into();
-    let outcome = scenario.run();
-    assert_eq!(outcome.error, None);
-    assert_eq!(outcome.result["session_id"], "session:b");
-
-    // Not when the Project has a living one, which nothing asks about.
-    scenario.args["session"] = "session:a".into();
-    scenario.args["target"] = "other".into();
-    let outcome = scenario.run();
-    assert_eq!(outcome.result["session_id"], "session:b");
-}
-
-#[test]
 fn when_another_open_records_its_session_first_the_one_just_made_is_closed() {
     let mut scenario = Scenario::new();
     scenario.replies["session.list"] = sessions();

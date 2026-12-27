@@ -143,9 +143,6 @@ struct Task {
     /// Such as `high`, or `none`.
     #[serde(default)]
     priority: Option<String>,
-    /// As in RFC 3339.
-    #[serde(default)]
-    updated_at: Option<String>,
     /// Another one after each change.
     version: u64,
 }
@@ -349,7 +346,6 @@ impl Orbit {
                 // `none`, or one a newer Orbit added.
                 _ => None,
             },
-            updated_at: task.updated_at.as_deref().and_then(clock::parse),
             labels: self.names::<Label>(&labels, &task.label_ids),
             assignees: self.names::<Member>(&members, &task.assignee_ids),
         }

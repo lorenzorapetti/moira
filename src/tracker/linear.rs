@@ -4,7 +4,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::clock;
 use crate::config::{BaseUrl, StateKind, Text, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::graphql::{Nodes, Page, pages};
@@ -26,7 +25,7 @@ macro_rules! with_issue_fields {
 fragment IssueFields on Issue {
   identifier title url state { id name type position }
   cycle { id } cycleTeam: team { activeCycle { id } }
-  priority updatedAt labels(first: 5) { nodes { name } } assignedTo: assignee { name }
+  priority labels(first: 5) { nodes { name } } assignedTo: assignee { name }
 }"
         )
     };
@@ -236,8 +235,6 @@ struct LinearIssue {
     /// From 1 for urgent to 4 for low. 0 without one.
     #[serde(default)]
     priority: f64,
-    #[serde(default, rename = "updatedAt")]
-    updated_at: Option<String>,
     #[serde(default)]
     labels: Option<Nodes<Named>>,
     /// By another name than where moira also asks who that is.
@@ -471,7 +468,6 @@ impl LinearIssue {
                 // None, or one a newer Linear added.
                 _ => None,
             },
-            updated_at: self.updated_at.as_deref().and_then(clock::parse),
             labels: labels.map(|label| label.name).collect(),
             assignees: self.assignee.into_iter().map(|user| user.name).collect(),
         };

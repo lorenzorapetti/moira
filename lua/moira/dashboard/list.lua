@@ -4,7 +4,8 @@ local look = require("moira.dashboard.look")
 
 local M = {}
 
-local function find_place(self, groups)
+-- The group and the place in it of what is selected, or nil.
+function M.find_place(self, groups)
   for g, group in ipairs(groups) do
     for i, item in ipairs(group.items) do
       if item.id == self.state.selected then return g, i end
@@ -31,7 +32,7 @@ end
 
 -- Moves the selection by this many items, over all groups or only `within` its own.
 function M.move(self, groups, by, within)
-  local g, i = find_place(self, groups)
+  local g, i = M.find_place(self, groups)
   if g == nil then return end
   local list = groups[g].items
   if not within then
@@ -47,7 +48,7 @@ end
 -- Selects the first item of the next group that has any, or of the previous one if `by`
 -- is -1. `keeps_row` selects the one as far down as the selected one instead.
 function M.jump(self, groups, by, keeps_row)
-  local g, row = find_place(self, groups)
+  local g, row = M.find_place(self, groups)
   if g == nil then return end
   repeat g = g + by until groups[g] == nil or #groups[g].items > 0
   if groups[g] == nil then return end
@@ -55,14 +56,19 @@ function M.jump(self, groups, by, keeps_row)
   self.state.selected = items[keeps_row and math.min(row, #items) or 1].id
 end
 
+-- Draws the title of a group. The arrows say that there are groups `before` or `after` it
+-- which don't show.
+function M.draw_title(frame, group, before, after)
+  look.pieces(frame, 1, 1, frame.width, {
+    { group.style, before and " ‹ " or " ● " }, { look.bold, group.title },
+    { look.dim, "  " .. #group.items .. (after and " ›" or "") },
+  })
+  frame:apply(look.title_line)
+end
+
 -- The line above the items of a group.
 function M.heading(group)
-  return { height = 1, draw = function(frame)
-    look.pieces(frame, 1, 1, frame.width, {
-      { group.style, " ● " }, { look.bold, group.title }, { look.dim, "  " .. #group.items },
-    })
-    frame:apply(look.title_line)
-  end }
+  return { height = 1, draw = function(frame) M.draw_title(frame, group) end }
 end
 
 -- Which row comes first, so that the selected one shows, with its heading if that is right

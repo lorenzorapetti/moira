@@ -316,6 +316,19 @@ fn checks(state: &str) -> Value {
     json!({"contexts": {"nodes": [check], "pageInfo": page}})
 }
 
+/// The checks of a PR with one that was cancelled.
+fn cancelled_checks() -> Value {
+    let mut checks = checks("SUCCESS");
+    checks["contexts"]["nodes"][0] = json!({
+        "__typename": "CheckRun",
+        "name": "tests",
+        "status": "COMPLETED",
+        "conclusion": "CANCELLED",
+        "startedAt": "2026-12-22T13:14:24Z",
+    });
+    checks
+}
+
 /// The call that has the plugin open something.
 fn open_call(args: &Value) -> String {
     format!("rex --autostart=false do moira_open --json --block=block:dashboard --args={args}")
@@ -398,6 +411,25 @@ fn a_mismatch_is_in_the_details() {
     assert!(screen.has("⚠ The PR was merged, but the Issue isn't done"));
 }
 
+#[test]
+fn an_issue_that_its_tracker_does_not_have_is_said() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = sandbox(&orbit);
+    sandbox.worktree("home/moira", "research");
+    let run = sandbox.moira_in("home/moira.research", &["link", "MOIRA-3"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    orbit.fails(&Orbit::issue("MOIRA-3"), 404, "not_found");
+    refresh(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(160, 30);
+    block.select("research");
+    let screen = block.screen();
+    assert!(screen.has("key       MOIRA-3"), "{}", screen.text());
+    assert!(!screen.has("never fetched"), "{}", screen.text());
+    assert_eq!(color(screen.style("Orbit has no Issue MOIRA-3")), "red");
+}
+
 /// Nobody should clean up a Worktree whose PR may still be open.
 #[test]
 fn a_done_issue_says_if_the_pr_is_unknown() {
@@ -456,6 +488,12 @@ fn a_pr_has_a_glyph_for_itself_its_checks_and_its_review() {
             json!({"statusCheckRollup": null, "reviewDecision": "CHANGES_REQUESTED"}),
             [open, nothing, (CHANGES, "yellow")],
             "→ the review asks for changes",
+        ),
+        // Somebody has to run them again.
+        (
+            json!({"statusCheckRollup": cancelled_checks(), "reviewDecision": "APPROVED"}),
+            [open, (FAILED, "dim"), (APPROVED, "green")],
+            "→ the PR is approved, but its checks were cancelled",
         ),
         // These have to be solved before anything else.
         (
@@ -1010,6 +1048,10 @@ fn the_question_mark_explains_every_glyph() {
         assert!(screen.has(&glyph.to_string()), "{glyph:?}");
     }
     assert!(!block.key("?").has("Pull request"));
+    // Another key only closes it too.
+    block.key("?");
+    let screen = block.key("tab");
+    assert!(!screen.has("Pull request") && screen.has("⇥ board"));
     // It fits in the Rail too.
     block.size(40, 40);
     let screen = block.key("?");
@@ -1035,6 +1077,54 @@ fn r_fetches_everything_again() {
     assert!(screen.has("Write the guide"));
     assert!(screen.has(" ⚠ lab: "));
     assert_eq!(color(screen.style("⚠ lab: ")), "red");
+}
+
+/// What another key said meanwhile stays.
+#[test]
+fn a_refresh_that_ends_takes_only_its_own_message_away() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    refresh(&sandbox);
+    sandbox.worktree("home/moira", "spare");
+    let mut block = Block::inbox(&sandbox);
+    block.size(90, 24);
+    block.select("spare");
+    orbit.server.take_requests();
+    block.key("r");
+    let problem = "no Issue is linked to spare";
+    assert!(block.key("s").has(problem));
+    // Long enough for the refresh to end.
+    for _ in 0..40 {
+        block.wait(0.25);
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!orbit.server.take_requests().is_empty());
+    assert!(block.screen().has(problem));
+}
+
+/// Nothing may wait for it for good.
+#[test]
+fn an_answer_that_never_comes_is_given_up() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    refresh(&sandbox);
+    let call = open_call(&issue_9_args(&sandbox));
+    let started = sandbox.path("started");
+    // It runs for longer than the test waits, and the time of the block passes at once.
+    sandbox.reply(&call, &format!("touch '{started}'; sleep 5"));
+    let mut block = Block::inbox(&sandbox);
+    block.select("Write the guide");
+    assert!(block.key("enter").has("Opening MOIRA-9…"));
+    assert!(block.wait(600.0).has("Opening MOIRA-9…"));
+    assert!(
+        block
+            .wait(70.0)
+            .has("a program in the background left no answer")
+    );
+    // It can open again.
+    sandbox.reply(&call, "echo null");
+    block.key("enter");
+    block.until_it_has("Cancelled");
 }
 
 #[test]

@@ -120,6 +120,27 @@ fn a_worktree_in_any_of_the_projects_goes_before_a_new_one() {
     assert_eq!(suggestion["branch"], Value::Null);
 }
 
+/// As `moira open` does.
+#[test]
+fn a_linked_worktree_goes_before_a_guessed_one() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox_to_start(&orbit);
+    sandbox.worktree("home/moira", "moira-9-guide");
+    sandbox.worktree("home/moira", "writing");
+    sandbox.moira_in("home/moira.writing", &["link", "MOIRA-9"]);
+
+    let suggestion = suggest(&sandbox, &["moira"]).json();
+    assert_eq!(suggestion["worktree"]["branch"], "writing");
+
+    sandbox.worktree("home/moira", "guide");
+    sandbox.moira_in("home/moira.guide", &["link", "MOIRA-9"]);
+    let (_, message) = error(&suggest(&sandbox, &["moira"]));
+    assert!(
+        message.starts_with("several Worktrees are for MOIRA-9"),
+        "{message}"
+    );
+}
+
 fn open(sandbox: &Sandbox, branch: &str) -> Run {
     let args = ["open", "MOIRA-9", "--branch", branch, "--no-tab", "--json"];
     sandbox.moira_in("home/moira", &args)

@@ -23,7 +23,6 @@
             "position": 2000
           },
           "priority": 2,
-          "updatedAt": "2026-01-02T03:04:05.000Z",
           "labels": {
             "nodes": [
               {
@@ -49,7 +48,6 @@
             "position": 2.5
           },
           "priority": 0,
-          "updatedAt": "2026-01-02T03:04:05.000Z",
           "labels": {
             "nodes": []
           },

@@ -160,9 +160,9 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the agents in their Tabs are doing. It has three views, and `tab` goes to the next:
+The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the Agents in their Tabs are doing. It has three views, and `tab` goes to the next:
 
-- **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the selected row: why it is there, what the agent says, the Issue, the PR, the Worktree and its last five commits.
+- **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the selected row: why it is there, what the Agent says, the Issue, the PR, the Worktree and its last five commits.
 - **Board:** a column for each step, from an Issue to a merged PR.
 - **Rail:** one line for each Worktree that has a Tab open or needs you, for a split of 40 columns. A cyan bar marks the Worktree whose Tab you are in.
 
@@ -184,8 +184,8 @@ In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.das
 
 | Group | What is in it |
 | --- | --- |
-| Needs you | An agent waits for you, failed or is done. Or the PR has conflicts, failed checks or a review that asks for changes, or is approved and can be merged |
-| An agent is on it | An agent works, and nothing needs you |
+| Needs you | An Agent waits for you, failed or is done. Or the PR has conflicts, failed checks or a review that asks for changes, or is approved and nothing runs any more: merge it, or run cancelled checks again |
+| An agent is on it | An Agent works, and nothing needs you |
 | In progress | There is no PR yet, or it is a draft |
 | Waiting for others | The checks run, or the PR waits for a review |
 | Ready to start | Your Issues without a Worktree |
@@ -206,14 +206,14 @@ They are icons of the [Nerd Fonts](https://www.nerdfonts.com), and `?` shows the
 | | red `◆` | It failed |
 | | cyan spinner | It works |
 | PR | green, grey, magenta or red icon of git | Open, a draft, merged, or closed without merging |
-| Checks | green check mark, red cross, yellow `◌` | Passed, failed, or running |
+| Checks | green check mark, red cross, grey cross, yellow `◌` | Passed, failed, cancelled, or running |
 | Review | green thumb | Approved |
 | | yellow pencil | It asks for changes |
 | | red warning triangle | Conflicts, which have to be solved first |
 
 The PR, its checks and its review each have their own place at the right. The Rail only has room for the one that matters most.
 
-The agent of a Worktree is the most urgent one in its Tabs. moira knows of every program that reports its [status](https://www.superlogical.com/rex/docs) to Rex, and forgets one that has exited. One that does nothing has no glyph.
+The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every program that reports its [status](https://www.superlogical.com/rex/docs) to Rex, and forgets one that has exited. One that does nothing has no glyph.
 
 ### Keys
 
@@ -231,7 +231,7 @@ The agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `C` | Leave out Issues that aren't in the current cycle, or show all again |
 | `tab` / `shift-tab` | Go to the next / the previous view |
 | `r` | Fetch everything now, with tokens read again |
-| `?` | Explain the glyphs and the keys |
+| `?` | Explain the glyphs and the keys, until the next key |
 | `q` | Close the dashboard |
 
 A click selects, and a second one on the same row opens it.
@@ -245,7 +245,7 @@ A click selects, and a second one on the same row opens it.
 
 ### How up to date it is
 
-It looks at the agents every 2 s, and at everything else every 30 s. What was fetched over 60 s ago is then fetched again, as under [Automatic refreshes](#automatic-refreshes). The top right says how long ago the oldest of it was fetched.
+It looks at the Agents every 2 s, and at everything else every 30 s. What was fetched over 60 s ago is then fetched again, as under [Automatic refreshes](#automatic-refreshes). The top right says how long ago the oldest of it was fetched.
 
 If something fails, the top right names it in red and the last lines say why. What was known before stays.
 

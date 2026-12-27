@@ -1,4 +1,4 @@
--- How the dashboard looks: its styles, and the glyphs that say how an agent and a PR are.
+-- How the dashboard looks: its styles, and the glyphs that say how an Agent and a PR are.
 local M = {}
 
 local style = rex.tui.style
@@ -47,7 +47,7 @@ function M.pieces(frame, x, y, right, pieces)
   return x
 end
 
--- The agent of an item as { style, glyph }, or nil if none has anything to say.
+-- The Agent of an item as { style, glyph }, or nil if none has anything to say.
 function M.agent(self, item)
   local state = item.agent and item.agent.state
   if state == "blocked" then return { M.yellow, AGENT } end
@@ -59,6 +59,7 @@ end
 
 local CHECKS = {
   failed = { M.red, FAILED },
+  cancelled = { M.dim, FAILED },
   pending = { M.yellow, RUNNING },
   passed = { M.green, PASSED },
 }
@@ -111,6 +112,7 @@ local GLYPHS = {
   { "Checks" },
   { M.green, PASSED, "passed" },
   { M.red, FAILED, "failed" },
+  { M.dim, FAILED, "cancelled" },
   { M.yellow, RUNNING, "running" },
   { "Review" },
   { M.green, APPROVED, "approved" },

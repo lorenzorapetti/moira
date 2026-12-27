@@ -9,10 +9,6 @@ use crate::http::{Github, Linear, Orbit, USER_ID};
 use crate::sandbox::{Sandbox, refresh, sandbox};
 use crate::{github, linear};
 
-const TIME: &str = "2020-01-02T03:04:05.678Z";
-/// The same in milliseconds since 1970.
-const MILLISECONDS: u64 = 1_577_934_245_678;
-
 /// The first Project of `moira list` after a refresh.
 fn refreshed(sandbox: &Sandbox) -> Value {
     assert_eq!(refresh(sandbox).code, Some(0));
@@ -27,24 +23,15 @@ fn row(sandbox: &Sandbox) -> Value {
 fn facts(sandbox: &Sandbox) -> Value {
     let row = refreshed(sandbox);
     let issue = &row["issues"][0];
-    json!([
-        issue["priority"],
-        issue["updated_at"],
-        issue["labels"],
-        issue["assignees"],
-    ])
+    json!([issue["priority"], issue["labels"], issue["assignees"]])
 }
 
 #[test]
 fn facts_of_linear() {
     let linear = Linear::start();
-    let mut mine = Linear::fixture("mine");
-    mine["data"]["issues"]["nodes"][0]["updatedAt"] = json!(TIME);
-    let operation = Linear::operation("Issues");
-    linear.server.reply(&operation, 200, &mine.to_string());
     assert_eq!(
         facts(&linear::sandbox(&linear)),
-        json!(["high", MILLISECONDS, ["bug", "api"], ["Ada Lovelace"]])
+        json!(["high", ["bug", "api"], ["Ada Lovelace"]])
     );
 }
 
@@ -52,12 +39,9 @@ fn facts_of_linear() {
 #[test]
 fn facts_of_orbit() {
     let orbit = Orbit::start();
-    let mut mine: Value = serde_json::from_str(&crate::http::fixture("mine_1")).unwrap();
-    mine["items"][0]["updated_at"] = json!(TIME);
-    orbit.server.reply(&Orbit::mine(), 200, &mine.to_string());
     assert_eq!(
         facts(&sandbox(&orbit)),
-        json!(["high", MILLISECONDS, ["bug", "api"], ["Ada Lovelace"]])
+        json!(["high", ["bug", "api"], ["Ada Lovelace"]])
     );
 }
 
@@ -65,12 +49,9 @@ fn facts_of_orbit() {
 #[test]
 fn facts_of_github() {
     let github = Github::start();
-    let mut mine = Github::fixture("mine");
-    mine["data"]["repository"]["issues"]["nodes"][0]["updatedAt"] = json!(TIME);
-    github.answers("Issues", &mine);
     assert_eq!(
         facts(&github::sandbox(&github)),
-        json!([null, MILLISECONDS, ["bug", "api"], ["octocat", "hubot"]])
+        json!([null, ["bug", "api"], ["octocat", "hubot"]])
     );
 }
 

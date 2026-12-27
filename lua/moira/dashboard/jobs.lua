@@ -5,6 +5,10 @@ local binary = require("moira.binary")
 
 local M = {}
 
+-- After how long no answer comes any more, in seconds: `moira background` gives a program
+-- 10 minutes.
+local LOST = 11 * 60
+
 -- What an action or a program said on stderr, without the names of who said it.
 function M.clean(stderr)
   local said = stderr:match("^%s*(.-)%s*$"):gsub("^Error: ", ""):gsub("^moira: ", "")
@@ -24,7 +28,7 @@ function M.run(self, argv, done)
     err = { message = "can't run " .. binary.bin .. ": " .. tostring(reason) }
   end
   if err then return done(self, { stdout = "", stderr = err.message }) end
-  self.jobs[#self.jobs + 1] = { answer = started.answer, done = done }
+  self.jobs[#self.jobs + 1] = { answer = started.answer, done = done, began = rex.time.monotonic() }
 end
 
 -- The same for a command of moira. `done` gets what `binary.read` returns.
@@ -35,7 +39,7 @@ function M.moira(self, args, done)
   end)
 end
 
--- Takes the answers that are there by now.
+-- Takes the answers that are there by now, and gives up on those that are lost.
 function M.poll(self)
   local waiting, ended = {}, {}
   for _, job in ipairs(self.jobs) do
@@ -43,6 +47,9 @@ function M.poll(self)
     if text then
       rex.fs.remove(job.answer)
       ended[#ended + 1] = { done = job.done, run = rex.json.decode(text) }
+    elseif rex.time.monotonic() - job.began > LOST then
+      local run = { stdout = "", stderr = "a program in the background left no answer" }
+      ended[#ended + 1] = { done = job.done, run = run }
     else
       waiting[#waiting + 1] = job
     end
