@@ -110,7 +110,12 @@ fn lists_the_finished_worktrees_and_removes_nothing() {
             ["dirty", "kept", "uncommitted_changes", null],
             ["gone", "would_remove", "folder_gone", null],
             ["locked", "kept", "locked", null],
-            ["merged", "would_remove", "integrated", "deleted"],
+            [
+                "merged",
+                "would_remove",
+                "changes_in_default_branch",
+                "deleted"
+            ],
         ])
     );
     assert_eq!(
@@ -120,7 +125,7 @@ fn lists_the_finished_worktrees_and_removes_nothing() {
             "project_path": sandbox.path("home/moira"),
             "branch": "merged",
             "outcome": "would_remove",
-            "reason": {"kind": "integrated", "message": "its changes are in main"},
+            "reason": {"kind": "changes_in_default_branch", "message": "its changes are in main"},
             "branch_outcome": "deleted",
             "head": rev(&sandbox, "home/moira.merged", "HEAD"),
             "tabs": [],
@@ -194,7 +199,12 @@ fn a_failed_fetch_is_only_a_warning() {
 
     let run = cleanup(&sandbox, &[]);
 
-    let expected = json!([["merged", "would_remove", "integrated", "deleted"]]);
+    let expected = json!([[
+        "merged",
+        "would_remove",
+        "changes_in_default_branch",
+        "deleted"
+    ]]);
     assert_eq!(short(&run), expected);
     let warning = run.json()["worktrees"][0]["warnings"][0].clone();
     let warning = warning.as_str().unwrap();
@@ -277,6 +287,48 @@ fn outside_a_project_it_needs_to_know_which() {
         assert_eq!(short(&run), expected);
         assert_eq!(run.stderr, "");
     }
+}
+
+#[test]
+fn all_projects_come_in_the_order_of_their_names() {
+    let sandbox = Sandbox::new();
+    for (repo, branch) in [("home/a/zeta", "one"), ("home/b/alpha", "two")] {
+        sandbox.repo(repo);
+        sandbox.moira_in(repo, &["list"]);
+        sandbox.worktree(repo, branch);
+        fs::remove_dir_all(sandbox.dir(&format!("{repo}.{branch}"))).unwrap();
+    }
+
+    let run = sandbox.moira(&["cleanup", "--dry-run", "--json", "--all"]);
+
+    let one = json!(["one", "would_remove", "folder_gone", null]);
+    let two = json!(["two", "would_remove", "folder_gone", null]);
+    assert_eq!(short(&run), json!([two, one]));
+}
+
+#[test]
+fn warns_that_it_cannot_look_for_prs_on_an_unknown_forge() {
+    let sandbox = sandbox();
+    work(&sandbox, "merged");
+    merge(&sandbox, "merged");
+    let origin = "http://127.0.0.1:1/acme/group/shop.git";
+    git(&sandbox, "home/moira", &["remote", "add", "origin", origin]);
+
+    let run = cleanup(&sandbox, &[]);
+
+    let expected = json!([[
+        "merged",
+        "would_remove",
+        "changes_in_default_branch",
+        "deleted"
+    ]]);
+    assert_eq!(short(&run), expected);
+    let warning = "can't look for open PRs, because moira knows no Forge at 127.0.0.1";
+    let json = run.json();
+    assert_eq!(json["worktrees"][0]["warnings"], json!([warning]));
+    assert_eq!(json["warnings"], json!([format!("moira: {warning}")]));
+    assert_eq!(run.stderr, format!("warning: moira: {warning}\n"));
+    assert_eq!(run.code, Some(0));
 }
 
 #[test]

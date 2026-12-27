@@ -496,7 +496,9 @@ moira  search  kept: it has uncommitted changes
 - The Issue in its stored link is done or cancelled. A guess never counts.
 - Its folder is gone.
 
-**It would only be removed if nothing gets lost.** It is kept if it has uncommitted changes, a merge or rebase in progress, or commits that aren't in the default branch, and if moira can't check one of these, its PR or its Issue. If the PR was closed or the Issue cancelled, such commits don't keep the Worktree, but the branch stays. Files that git ignores don't count, and would be deleted.
+**It would only be removed if nothing gets lost.** It is kept if it has uncommitted changes, a merge or rebase in progress, or commits that aren't in the default branch, and if moira can't check one of these. One that looks finished is also kept if its PR or Issue can't be checked. If the PR was closed or the Issue cancelled, such commits don't keep the Worktree, but the branch stays. Files that git ignores don't count, and would be deleted.
+
+If moira doesn't know the [host of the PRs](#prs), it warns that it can't look for them. An open PR doesn't keep the Worktree then.
 
 **Never removed:** the main worktree, a detached or locked one, one whose branch is checked out twice, and any that moira runs in, by its folder or by its Tab.
 

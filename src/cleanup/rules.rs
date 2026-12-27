@@ -61,7 +61,7 @@ pub enum ReasonKind {
     // Why it would be removed.
     FolderGone,
     PrMerged,
-    Integrated,
+    ChangesInDefaultBranch,
     IssueDone,
     IssueCancelled,
     PrClosed,
@@ -110,18 +110,9 @@ pub enum Decision {
     Keep(Reason),
 }
 
-/// Whether the work is over.
-#[derive(Debug, PartialEq, Eq)]
-enum Finished {
-    Yes(Reason),
-    No,
-    /// It looks like it, but this couldn't be checked.
-    Unsure(Reason),
-}
-
-/// Whether the PR shows that the work is over.
-enum OverPr<'a> {
-    Yes(&'a PullRequest),
+/// Whether the work is over, with what shows it.
+enum Finished<T> {
+    Yes(T),
     No,
     /// It looks like it, but this couldn't be checked.
     Unsure(Reason),
@@ -135,7 +126,7 @@ pub fn decide(facts: &Facts, is_named: bool) -> Option<Decision> {
     // still has its branch.
     let worktree = facts.worktree;
     let is_other = worktree.is_main || (worktree.is_detached && worktree.branch.is_none());
-    if !is_named && (is_other || finished == Finished::No) {
+    if !is_named && (is_other || matches!(finished, Finished::No)) {
         return None;
     }
     if let Some(reason) = facts.never_removed() {
@@ -155,14 +146,14 @@ pub fn decide(facts: &Facts, is_named: bool) -> Option<Decision> {
 }
 
 impl<'a> Facts<'a> {
-    fn finished(&self) -> Finished {
+    fn finished(&self) -> Finished<Reason> {
         if matches!(self.pr, Pr::Is(pr) if pr.state == PrState::Open) {
             return Finished::No;
         }
         let Some(evidence) = self.evidence() else {
-            return match self.over_pr() {
-                OverPr::Unsure(reason) => Finished::Unsure(reason),
-                OverPr::Yes(_) | OverPr::No => Finished::No,
+            return match self.finishing_pr() {
+                Finished::Unsure(reason) => Finished::Unsure(reason),
+                Finished::Yes(_) | Finished::No => Finished::No,
             };
         };
         // There can be an open one.
@@ -191,7 +182,7 @@ impl<'a> Facts<'a> {
         ) = worktree.integration
         {
             let message = format!("its changes are in {}", self.default_name());
-            return Some(Reason::new(ReasonKind::Integrated, message));
+            return Some(Reason::new(ReasonKind::ChangesInDefaultBranch, message));
         }
         match self.issue {
             LinkedIssue::Is(StateKind::Done) => {
@@ -294,47 +285,47 @@ impl<'a> Facts<'a> {
     }
 
     /// Whether its PR shows that the work is over.
-    fn over_pr(&self) -> OverPr<'a> {
+    fn finishing_pr(&self) -> Finished<&'a PullRequest> {
         let Pr::Is(pr) = self.pr else {
-            return OverPr::No;
+            return Finished::No;
         };
-        let counts = self.counts(pr);
-        if counts == Some(false) {
-            return OverPr::No;
+        let is_about_these = self.is_about_these_commits(pr);
+        if is_about_these == Some(false) {
+            return Finished::No;
         }
         match (pr.state, self.default_branch, self.issue) {
-            (PrState::Open, ..) => return OverPr::No,
+            (PrState::Open, ..) => return Finished::No,
             (PrState::Merged, None, _) => {
                 let message = format!(
                     "PR #{} was merged into {}, but the default branch couldn't be found",
                     pr.number, pr.base
                 );
-                return OverPr::Unsure(Reason::new(ReasonKind::GitStateUnknown, message));
+                return Finished::Unsure(Reason::new(ReasonKind::GitStateUnknown, message));
             }
-            (PrState::Merged, Some(default), _) if pr.base != default => return OverPr::No,
+            (PrState::Merged, Some(default), _) if pr.base != default => return Finished::No,
             // The work goes on.
             (PrState::Closed, _, LinkedIssue::Is(kind)) if !kind.is_done_or_cancelled() => {
-                return OverPr::No;
+                return Finished::No;
             }
             (PrState::Closed, _, LinkedIssue::Unknown) => {
                 let message = format!(
                     "PR #{} was closed, but its Issue couldn't be checked",
                     pr.number
                 );
-                return OverPr::Unsure(Reason::new(ReasonKind::IssueUnknown, message));
+                return Finished::Unsure(Reason::new(ReasonKind::IssueUnknown, message));
             }
             (PrState::Merged | PrState::Closed, ..) => {}
         }
-        match counts {
-            Some(_) => OverPr::Yes(pr),
-            None => OverPr::Unsure(cant_check_commits()),
+        match is_about_these {
+            Some(_) => Finished::Yes(pr),
+            None => Finished::Unsure(cant_check_commits()),
         }
     }
 
     /// Whether this PR is about the commits here. A merged or closed one can also be from
     /// an earlier branch of the same name, which shows in a Worktree without commits of
     /// its own. None if moira can't tell.
-    fn counts(&self, pr: &PullRequest) -> Option<bool> {
+    fn is_about_these_commits(&self, pr: &PullRequest) -> Option<bool> {
         if pr.state == PrState::Open || self.is_head(pr) {
             return Some(true);
         }
@@ -347,16 +338,16 @@ impl<'a> Facts<'a> {
 
     /// Its PR, if that was merged into the default branch.
     fn merged_pr(&self) -> Option<&'a PullRequest> {
-        match self.over_pr() {
-            OverPr::Yes(pr) if pr.state == PrState::Merged => Some(pr),
+        match self.finishing_pr() {
+            Finished::Yes(pr) if pr.state == PrState::Merged => Some(pr),
             _ => None,
         }
     }
 
     /// Its PR, if that was closed without merging and the work doesn't go on.
     fn abandoned_pr(&self) -> Option<&'a PullRequest> {
-        match self.over_pr() {
-            OverPr::Yes(pr) if pr.state == PrState::Closed => Some(pr),
+        match self.finishing_pr() {
+            Finished::Yes(pr) if pr.state == PrState::Closed => Some(pr),
             _ => None,
         }
     }
@@ -367,7 +358,7 @@ impl<'a> Facts<'a> {
             return None;
         };
         let pr = match self.pr {
-            Pr::Is(pr) if self.counts(pr) == Some(false) => KnownPr::Missing,
+            Pr::Is(pr) if self.is_about_these_commits(pr) == Some(false) => KnownPr::Missing,
             Pr::Is(pr) => KnownPr::Is(pr.state),
             Pr::Missing => KnownPr::Missing,
             Pr::Unknown => KnownPr::Unknown,
@@ -531,7 +522,7 @@ mod tests {
     fn work_whose_changes_are_in_the_default_branch_is_finished() {
         for reason in [TreesMatch, MergeAddsNothing, PatchIdMatch] {
             let found = suggested(&integrated(reason), Pr::Missing, Missing);
-            assert_eq!(found, removed(ReasonKind::Integrated, Deleted));
+            assert_eq!(found, removed(ReasonKind::ChangesInDefaultBranch, Deleted));
         }
     }
 

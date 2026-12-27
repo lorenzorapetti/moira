@@ -17,7 +17,7 @@ use crate::cleanup::rules::{Decision, Facts, Here, LinkedIssue, Pr};
 use crate::clock::{self, Time};
 use crate::config::Config;
 use crate::error::{Error, Kind};
-use crate::forge::{ForgeOf, PullRequest};
+use crate::forge::{self, ForgeOf, PullRequest};
 use crate::parallel;
 use crate::project;
 use crate::refresh::{self, FoundWt, Trigger};
@@ -97,14 +97,14 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     let wt = FoundWt::new(Wt::find);
     let found = wt.as_ref().map_err(Clone::clone)?;
 
-    let bases = parallel::map(&paths, |path| Base::fetch(found, path));
+    let bases = parallel::map(&paths, |path| Base::fetch(config, found, path));
     let mut warnings = Vec::new();
     let mut warn = |warning: String| {
         eprintln!("warning: {warning}");
         warnings.push(warning);
     };
     for (path, base) in paths.iter().zip(&bases) {
-        if let Some(warning) = &base.warning {
+        for warning in &base.warnings {
             warn(format!("{}: {warning}", project::name(config, path)));
         }
     }
@@ -169,7 +169,9 @@ fn choose(config: &Config, store: &Store, scope: &Scope) -> Result<(State, Vec<S
             let paths = state.projects.keys();
             // A missing one has nothing to clean up.
             let paths = paths.filter(|path| project::exists(Path::new(path)));
-            let paths = paths.cloned().collect();
+            let mut paths: Vec<String> = paths.cloned().collect();
+            // As `moira list` has them.
+            paths.sort_by(|a, b| (project::name(config, a), a).cmp(&(project::name(config, b), b)));
             return Ok((state, paths));
         }
     };
@@ -203,32 +205,38 @@ fn check_found(branches: &[String], planned: &[Planned]) -> Result<(), Error> {
     Err(Error::new(Kind::Usage, message))
 }
 
-/// The default branch of a Project, as new as moira could get it.
+/// What moira finds out about a Project before the refresh.
 struct Base {
+    /// The default branch, as new as moira could get it.
     branch: Option<String>,
-    warning: Option<String>,
+    /// What it couldn't do for the whole Project, in words for the user.
+    warnings: Vec<String>,
 }
 
 impl Base {
-    fn fetch(wt: &Wt, path: &str) -> Self {
+    fn fetch(config: &Config, wt: &Wt, path: &str) -> Self {
+        let mut warnings = Vec::new();
         let branch = match wt.default_branch(path) {
-            Ok(branch) => branch,
+            Ok(branch) => {
+                if let Err(reason) = project::fetch_branch(path, &branch) {
+                    warnings.push(format!(
+                        "can't fetch {branch}, so it can be out of date: {reason}"
+                    ));
+                }
+                Some(branch)
+            }
             Err(error) => {
-                let message = format!("can't fetch the default branch: {}", error.message);
-                return Self {
-                    branch: None,
-                    warning: Some(message),
-                };
+                let message = error.message;
+                warnings.push(format!("can't fetch the default branch: {message}"));
+                None
             }
         };
-        let fetched = project::fetch_branch(path, &branch);
-        let warning = fetched
-            .err()
-            .map(|reason| format!("can't fetch {branch}, so it can be out of date: {reason}"));
-        Self {
-            branch: Some(branch),
-            warning,
+        if let Some(host) = forge::unknown_host(config, path) {
+            warnings.push(format!(
+                "can't look for open PRs, because moira knows no Forge at {host}"
+            ));
         }
+        Self { branch, warnings }
     }
 }
 
@@ -330,7 +338,7 @@ impl ProjectContext<'_> {
                 branch_outcome,
                 tabs: tabs.to_vec(),
                 mismatches: mismatch.into_iter().collect(),
-                warnings: self.base.warning.clone().into_iter().collect(),
+                warnings: self.base.warnings.clone(),
                 head: worktree.head,
                 branch,
             })

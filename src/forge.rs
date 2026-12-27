@@ -256,8 +256,29 @@ pub fn repository(project: &str, host: &str) -> Option<Repository> {
     found.eq_ignore_ascii_case(host).then_some(repository)
 }
 
+/// The host with the PRs of the Project at this path, if moira knows no Forge there. None
+/// without a remote on another machine.
+pub fn unknown_host(config: &Config, path: &str) -> Option<String> {
+    let url = project::origin(path);
+    let host = match config.chosen_forge(path) {
+        Some(chosen) => chosen.host.as_str(),
+        None => split(url.as_deref()?)?.0,
+    };
+    // The URL can also be the path of a folder.
+    let is_host = !host.is_empty() && !host.contains('/');
+    (is_host && config.forge_access(host).is_none()).then(|| host.to_owned())
+}
+
 /// The host and repository in the URL of a remote.
 fn parse(url: &str) -> Option<(&str, Repository)> {
+    let (host, path) = split(url)?;
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some((host, Repository::parse(path)?))
+}
+
+/// The host and path in the URL of a remote.
+fn split(url: &str) -> Option<(&str, &str)> {
     let (host, path) = match url.split_once("://") {
         Some((_, rest)) => {
             let (host, path) = rest.split_once('/')?;
@@ -275,9 +296,7 @@ fn parse(url: &str) -> Option<(&str, Repository)> {
         "ssh.github.com" => "github.com",
         host => host,
     };
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    Some((host, Repository::parse(path)?))
+    Some((host, path))
 }
 
 #[cfg(test)]
