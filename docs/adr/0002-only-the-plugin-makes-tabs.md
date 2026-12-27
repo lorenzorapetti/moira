@@ -9,7 +9,7 @@ A Worktree's Tab is laid out by the `layout(wt)` callback in the Rex Lua plugin'
 
 ## Consequences
 
-- The dashboard runs `rex do` in the background with its own block as `--block`, so that the questions in the palette go to the app that shows it, and its keys work meanwhile. It asks nothing itself: a block has no palette.
+- The dashboard runs `rex do` in the background with its own block as `--block`, so that the questions in the palette go to the app that shows it, and its keys work meanwhile. It asks nothing about a Tab itself: a block has no palette. Its cleanup screen does ask, before it removes Worktrees, because the answer and the report belong on the same screen and no palette is needed.
 - `moira open` typed in Rex makes the Worktree itself and only then hands off. So `--base` and the hook flags stay in the binary, slow hooks don't run into Rex's 30 s limit for actions, and the Worktree is there even if the plugin isn't. The hand-off passes `no_hooks`, because the plugin's own call of `moira open --json` would run the switch hooks a second time.
 - Opening a Tab takes one extra process hop (`rex do`), and the plugin has to find the app client (`client.list` with `kinds = ["app"]`) to switch to the Tab, because a `rex do` client has no screen. The app accepts this only with Remote Control turned on, which is off by default. If it refuses, or no app is connected, the Tab is still made and recorded and moira says it couldn't switch. When several apps are connected, the plugin picks the most recently connected one, since Rex can't tell which one the user is looking at.
 - The `wt` table passed to `layout(wt)` is a public API: fields can be added later, but changing or removing one means bumping the protocol.

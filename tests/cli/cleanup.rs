@@ -480,6 +480,12 @@ git worktree lock moira.locked 2>/dev/null || git -C moira worktree lock ../moir
     }
 }
 
+/// Removes a Worktree behind moira's back.
+pub fn remove_with_git(sandbox: &Sandbox, branch: &str) {
+    let folder = sandbox.path(&format!("home/moira.{branch}"));
+    git(sandbox, "home/moira", &["worktree", "remove", &folder]);
+}
+
 /// Writes the user's own hook of this kind, which needs no approval.
 pub fn user_hook(sandbox: &Sandbox, kind: &str, command: &str) {
     let folder = sandbox.dir("config/worktrunk");
@@ -647,6 +653,22 @@ fn a_commit_after_the_check_keeps_the_worktree() {
 
     assert_eq!(short(&run), json!([["one", "kept", "head_moved", null]]));
     assert!(sandbox.dir("home/moira.one").exists());
+}
+
+/// The dashboard names what was there a moment ago.
+#[test]
+fn a_missing_branch_can_be_left_out() {
+    let sandbox = sandbox();
+    sandbox.worktree("home/moira", "new");
+    let run = cleanup(&sandbox, &["new", "typo"]);
+    assert_eq!(run.code, Some(2));
+
+    let run = cleanup(&sandbox, &["--skip-missing", "new", "typo"]);
+
+    let new = json!(["new", "would_remove", "safe_to_remove", "deleted"]);
+    assert_eq!(short(&run), json!([new]));
+    let warning = "moira: there is no Worktree for typo";
+    assert_eq!(run.json()["warnings"], json!([warning]));
 }
 
 /// Such as when its PR was merged after the user was told so.

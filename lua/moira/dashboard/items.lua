@@ -95,6 +95,19 @@ function M.read(listed)
   return model
 end
 
+-- Drops the Worktrees with these IDs, the keys of `removed`.
+function M.remove(model, removed)
+  local left = {}
+  for _, item in ipairs(model.items) do
+    if not removed[item.id] then left[#left + 1] = item end
+  end
+  model.items = left
+  for id in pairs(removed) do model.by_id[id] = nil end
+  for issue, id in pairs(model.worktree_of) do
+    if removed[id] then model.worktree_of[issue] = nil end
+  end
+end
+
 -- One field, `name` or `path`, of each Project of the item. Only an Issue without a
 -- Worktree can have several.
 function M.list_projects(item, field)

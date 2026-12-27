@@ -94,14 +94,29 @@ local function look_at_agents(self)
   judge_all(self)
 end
 
+-- Takes back the selection for cleanup of what is gone since the model `before`, and says
+-- so: without any, `c` is about everything that is finished.
+local function drop_marks(self, before)
+  local gone = {}
+  for id in pairs(self.marked) do
+    if self.model.by_id[id] == nil then
+      self.marked[id] = nil
+      gone[#gone + 1] = before.by_id[id].branch
+    end
+  end
+  if #gone == 0 then return end
+  table.sort(gone)
+  say(self, table.concat(gone, ", ") .. (#gone == 1 and " is gone, so it isn't selected any more"
+    or " are gone, so they aren't selected any more"), "problem")
+end
+
 local function show(self, listed)
+  local before = self.model
   self.model = items.read(listed)
   -- The Issue that was selected can have a Worktree now.
   local worktree = self.model.worktree_of[self.state.selected or ""]
   if worktree then self.state.selected = worktree end
-  for id in pairs(self.marked) do
-    if self.model.by_id[id] == nil then self.marked[id] = nil end
-  end
+  drop_marks(self, before)
   look_at_agents(self)
 end
 
@@ -123,17 +138,20 @@ end
 function load(self, is_fetched)
   -- Something can have changed since that one began.
   if self.is_loading then
-    self.loads_again = true
+    self.loads_again = { is_fetched = is_fetched or self.loads_again and self.loads_again.is_fetched }
     return
   end
   self.is_loading = true
   jobs.moira(self, { "list", "--no-refresh" }, function(block, listed, err)
     block.is_loading = false
     block.load_problem = err and err.message
-    if listed then show(block, listed) end
-    if block.loads_again then
-      block.loads_again = false
-      return load(block, is_fetched)
+    -- One from before a removal would bring back what is gone.
+    if listed and not block.is_outdated then show(block, listed) end
+    block.is_outdated = false
+    local again = block.loads_again
+    if again then
+      block.loads_again = nil
+      return load(block, is_fetched or again.is_fetched)
     end
     block.is_updating = block.fetches > 0
     if listed and listed.refresh_due and not is_fetched and block.fetches == 0 then
@@ -308,15 +326,15 @@ local function mark(self)
   self.marked[item.id] = not self.marked[item.id] or nil
 end
 
-local function mark_finished(self)
-  local _, shown = arrange(self)
-  cleanup.mark_finished(self, shown, say)
-end
+local function mark_finished(self) cleanup.mark_finished(self, say) end
 
 local function clean_up(self)
   say(self, nil)
   -- What is left is known: nothing has to be fetched.
-  cleanup.open(self, function(block) load(block, true) end)
+  cleanup.open(self, function(block)
+    block.is_outdated = block.is_loading
+    load(block, true)
+  end)
 end
 
 -- What the keys do once there is something to show.

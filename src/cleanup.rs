@@ -31,6 +31,8 @@ pub struct Request<'a> {
     /// Without any, it is about the Cleanup candidates.
     pub branches: &'a [String],
     pub scope: Scope<'a>,
+    /// Only warns about a branch without a Worktree.
+    pub skips_missing: bool,
     /// What an earlier plan said about the only branch.
     pub checked: Option<Checked>,
 }
@@ -236,7 +238,17 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
     }
     // In a Project moira couldn't look at, there can be one.
     if report.errors.is_empty() {
-        check_found(request.branches, &report.worktrees)?;
+        let missing = find_missing(request.branches, &report.worktrees);
+        if !missing.is_empty() {
+            let message = format!("there is no Worktree for {}", missing.join(", "));
+            if !request.skips_missing {
+                return Err(Error::new(Kind::Usage, message));
+            }
+            let names = paths.iter().map(|path| project::name(config, path));
+            let warning = format!("{}: {message}", names.collect::<Vec<_>>().join(", "));
+            eprintln!("warning: {warning}");
+            report.warnings.push(warning);
+        }
     }
     if let Some(checked) = checked {
         for entry in &mut report.worktrees {
@@ -282,19 +294,11 @@ fn choose(config: &Config, store: &Store, scope: &Scope) -> Result<(State, Vec<S
     Ok((state, vec![path]))
 }
 
-/// Fails if one of these branches has no worktree.
-fn check_found(branches: &[String], entries: &[Entry]) -> Result<(), Error> {
+/// Those of these branches that have no worktree.
+fn find_missing<'a>(branches: &'a [String], entries: &[Entry]) -> Vec<&'a str> {
     let has_none = |branch: &&String| !entries.iter().any(|entry| entry.branch == **branch);
-    let missing: Vec<&str> = branches
-        .iter()
-        .filter(has_none)
-        .map(String::as_str)
-        .collect();
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let message = format!("there is no Worktree for {}", missing.join(", "));
-    Err(Error::new(Kind::Usage, message))
+    let missing = branches.iter().filter(has_none);
+    missing.map(String::as_str).collect()
 }
 
 /// What moira finds out about a Project before the refresh.

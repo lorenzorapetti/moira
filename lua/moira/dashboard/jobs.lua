@@ -16,9 +16,13 @@ function M.clean(stderr)
 end
 
 -- Runs a program. Calls `done(self, run)` once it ended, with its `code`, `stdout` and
--- `stderr`. Without a `code` it didn't run to its end, and `stderr` says why.
-function M.run(self, argv, done)
-  local args = { "background", "--" }
+-- `stderr`. Without a `code` it didn't run to its end, and `stderr` says why. With
+-- `is_unlimited` in the `options`, it can take as long as it needs.
+function M.run(self, argv, done, options)
+  local is_unlimited = options and options.is_unlimited
+  local args = { "background" }
+  if is_unlimited then args[#args + 1] = "--no-timeout" end
+  args[#args + 1] = "--"
   for _, arg in ipairs(argv) do args[#args + 1] = arg end
   local run, reason = rex.exec(binary.argv(args), { cwd = "/", timeout = 10 })
   local started, err
@@ -28,25 +32,30 @@ function M.run(self, argv, done)
     err = { message = "can't run " .. binary.bin .. ": " .. tostring(reason) }
   end
   if err then return done(self, { stdout = "", stderr = err.message }) end
-  self.jobs[#self.jobs + 1] = { answer = started.answer, done = done, began = rex.time.monotonic() }
+  self.jobs[#self.jobs + 1] = {
+    answer = started.answer,
+    done = done,
+    gives_up_at = is_unlimited and math.huge or rex.time.monotonic() + LOST,
+  }
 end
 
--- The same for a command of moira. `done` gets what `binary.read` returns.
-function M.moira(self, args, done)
-  M.run(self, binary.argv(args), function(block, run)
-    if run.code == nil then return done(block, nil, { message = run.stderr }) end
-    done(block, binary.read(run, args[1]))
-  end)
-end
-
--- The same for a command that has to know which pane it runs for: the block's own.
-function M.moira_in_pane(self, args, done)
-  local argv = { "env", "REX_BLOCK=" .. self.id }
-  for _, arg in ipairs(binary.argv(args)) do argv[#argv + 1] = arg end
+-- Runs this command line of the moira command `name`. `done` gets what `binary.read`
+-- returns.
+local function run_moira(self, name, argv, done, options)
   M.run(self, argv, function(block, run)
     if run.code == nil then return done(block, nil, { message = run.stderr }) end
-    done(block, binary.read(run, args[1]))
-  end)
+    done(block, binary.read(run, name))
+  end, options)
+end
+
+-- The same for a command of moira.
+function M.moira(self, args, done) run_moira(self, args[1], binary.argv(args), done) end
+
+-- The same for a command that has to know which pane it runs for: the block's own.
+function M.moira_in_pane(self, args, done, options)
+  local argv = { "env", "REX_BLOCK=" .. self.id }
+  for _, arg in ipairs(binary.argv(args)) do argv[#argv + 1] = arg end
+  run_moira(self, args[1], argv, done, options)
 end
 
 -- Runs a command of moira while the block waits, for one that answers at once. Returns
@@ -65,7 +74,7 @@ function M.poll(self)
     if text then
       rex.fs.remove(job.answer)
       ended[#ended + 1] = { done = job.done, run = rex.json.decode(text) }
-    elseif rex.time.monotonic() - job.began > LOST then
+    elseif rex.time.monotonic() > job.gives_up_at then
       local run = { stdout = "", stderr = "a program in the background left no answer" }
       ended[#ended + 1] = { done = job.done, run = run }
     else

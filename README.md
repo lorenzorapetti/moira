@@ -228,9 +228,9 @@ The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
 | `/` | Filter by title, Project, branch, Issue key, PR number, or why it is there. `⏎` keeps the filter, and `esc` clears it |
 | `space` | Select the Worktree for cleanup, or take that back |
-| `x` | Select every [finished](#cleanup) Worktree that the filter and the account show. It has to look first, which takes a moment |
+| `x` | Select every [finished](#cleanup) Worktree, also those that the filter or the account hides. It has to look first, which takes a moment |
 | `c` | [Clean up](#cleaning-up-in-the-dashboard) the selected Worktrees, or without any all that are finished |
-| `esc` | Clear the filter, or without one the selection |
+| `esc` | Clear the filter, or without one take back what is selected for cleanup |
 | `a` | Show one Tracker account, then the next, and then all again |
 | `C` | Leave out Issues that aren't in the current cycle, or show all again |
 | `tab` / `shift-tab` | Go to the next / the previous view |
@@ -238,7 +238,7 @@ The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `?` | Explain the glyphs and the keys, until the next key |
 | `q` | Close the dashboard |
 
-A click selects, and a second one on the same row opens it.
+A click moves to a row, and a second one opens it.
 
 **Starting work on an Issue:** `⏎` suggests a branch in Rex's palette, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. Then moira makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, it first asks which one. If one of them got a Worktree for the Issue in the meantime, it opens that one. It refuses a branch that already has a Worktree: [link](#issue-links) that to the Issue instead.
 
@@ -253,10 +253,10 @@ It does the same as [`moira cleanup`](#cleanup), with the same rules about what 
 
 1. Select Worktrees with `space`, or everything that is finished with `x`. A selected one has a blue `✓`, and the top right says how many there are. A Worktree you select doesn't have to be finished, but it has to be safe to remove.
 2. Press `c`. Without a selection, it is about the finished Worktrees of every Project. moira fetches the default branches, the PRs and the Issues, and lists what it would remove or keep, and why.
-3. If a Project has worktrunk hooks nobody approved, it shows them and asks once for each Project: `r` runs them this time, `s` skips every hook, and `K` keeps the Project's Worktrees.
+3. If a Project has worktrunk hooks nobody approved, it shows them with the Project's path and asks once for each Project: `r` runs them this time, `s` skips every hook, and `K` keeps the Project's Worktrees.
 4. Press `y` to remove them. The question names the programs that end with their Tabs. `esc` goes back, and the selection stays.
 
-The Worktrees are removed one at a time, and the screen stays open as the report: each is removed, kept or not removed, with the reason, what happened to its branch, and the commit that was at. `esc` closes it. During the removal, `esc` stops after the current Worktree. The report isn't saved.
+The Worktrees are removed one at a time, and the screen stays open as the report: each is removed, kept or not removed, with the reason, what happened to its branch, and the commit that was at. A `⚠` is a [Mismatch](#how-up-to-date-it-is) or a warning. `esc` closes it. During the removal, `esc` stops after the current Worktree, however long its hooks take. The report isn't saved.
 
 The Worktree that has the dashboard in one of its Tabs is kept. If you close the dashboard's tab during a removal, the current Worktree is still removed, but no other.
 

@@ -171,6 +171,10 @@ enum Command {
         #[arg(long, value_name = "FILE", hide = true)]
         answer: Option<PathBuf>,
 
+        /// Let it take over 10 minutes
+        #[arg(long)]
+        no_timeout: bool,
+
         /// The program and its arguments
         #[arg(last = true, required = true, value_name = "PROGRAM")]
         program: Vec<OsString>,
@@ -222,6 +226,10 @@ enum Command {
         /// Skip every worktrunk hook
         #[arg(long)]
         no_hooks: bool,
+
+        /// Leave out a branch without a Worktree instead of failing, for the dashboard
+        #[arg(long, hide = true, requires = "branches")]
+        skip_missing: bool,
 
         /// Remove the only branch as a dry run with this `checked_at` had it, without fetching again, for the dashboard
         #[arg(long, value_name = "TIME", hide = true, requires_all = ["branches", "project", "yes"])]
@@ -459,8 +467,18 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         return Ok(run_daemon(cli.json));
     }
     // It is only the messenger.
-    if let Command::Background { answer, program } = command {
-        run_in_background(program, answer.as_deref(), cli.json)?;
+    if let Command::Background {
+        answer,
+        no_timeout,
+        program,
+    } = command
+    {
+        let time = if *no_timeout {
+            background::Time::Unlimited
+        } else {
+            background::Time::Limited
+        };
+        run_in_background(program, time, answer.as_deref(), cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
     let config = Config::load()?;
@@ -528,6 +546,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             yes,
             approve_hooks,
             no_hooks,
+            skip_missing,
             checked_at,
             head,
             keep_branch,
@@ -546,6 +565,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             let request = cleanup::Request {
                 branches,
                 scope,
+                skips_missing: *skip_missing,
                 checked,
             };
             let mode = CleanupMode {
@@ -681,15 +701,20 @@ fn print(line: &dyn Display) {
     }
 }
 
-fn run_in_background(program: &[OsString], answer: Option<&Path>, json: bool) -> Result<(), Error> {
+fn run_in_background(
+    program: &[OsString],
+    time: background::Time,
+    answer: Option<&Path>,
+    json: bool,
+) -> Result<(), Error> {
     let failed = |error: io::Error| {
         let message = format!("can't run a program in the background: {error}");
         Error::new(Kind::BackgroundFailed, message)
     };
     if let Some(file) = answer {
-        return background::run(program, file).map_err(failed);
+        return background::run(program, time, file).map_err(failed);
     }
-    let answer = background::start(program).map_err(failed)?;
+    let answer = background::start(program, time).map_err(failed)?;
     if json {
         print(&json!({ "answer": answer }));
     } else {

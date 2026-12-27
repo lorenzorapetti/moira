@@ -5,7 +5,8 @@ use std::fs;
 use serde_json::json;
 
 use crate::cleanup::{
-    commit_file, merge, project_hooks, prs, rev, sandbox, user_hook, with_prs, with_tabs, work,
+    commit_file, merge, project_hooks, prs, remove_with_git, rev, sandbox, user_hook, with_prs,
+    with_tabs, work,
 };
 use crate::dashboard::{Block, color, no_sessions};
 use crate::http::{Github, Orbit};
@@ -112,21 +113,21 @@ fn x_selects_what_is_finished() {
     let mut block = Block::inbox(&sandbox);
     block.size(110, 24);
     assert!(block.key("x").has("Looking for finished Worktrees…"));
-    let screen = block.until_it_has("2 Worktrees are finished: c removes them");
+    let screen = block.until_it_has("2 Worktrees are finished: c cleans them up");
     assert!(screen.has("2 selected"));
     assert!(screen.has("✓one") && screen.has("✓two") && !screen.has("✓new"));
     assert!(!block.key("esc").has("selected"));
 
-    // Only those that show.
+    // Also those that a filter hides.
     block.key("/");
     for key in ["t", "w", "o", "enter"] {
         block.key(key);
     }
     block.key("x");
-    let screen = block.until_it_has("1 Worktree is finished: c removes it");
-    assert!(screen.has("1 selected"));
+    let screen = block.until_it_has("2 Worktrees are finished: c cleans them up");
+    assert!(screen.has("2 selected"));
     // The filter goes first.
-    assert!(block.key("esc").has("1 selected"));
+    assert!(block.key("esc").has("2 selected"));
     assert!(!block.key("esc").has("selected"));
 }
 
@@ -163,6 +164,8 @@ fn the_hooks_are_asked_about_once_for_each_project() {
 
     block.key("c");
     let screen = block.until_it_has("Run the hooks of moira?");
+    // Another Project can have the same name.
+    assert!(screen.has(&sandbox.path("home/moira")), "{}", screen.text());
     assert!(screen.has("pre-remove save") && screen.has("echo {{ branch }} >> ../saved"));
     assert!(block.key("K").has("Run the hooks of other?"));
     let screen = block.key("s");
@@ -216,6 +219,86 @@ fn esc_during_a_run_stops_after_the_current_worktree() {
         screen.text()
     );
     assert!(!exists(&sandbox, "one") && exists(&sandbox, "two"));
+}
+
+/// The next one would start while it still runs.
+#[test]
+fn a_removal_can_take_as_long_as_it_needs() {
+    let sandbox = merged(&["one", "two"]);
+    let go = sandbox.path("go");
+    let hook = format!("until [ -e {go} ]; do sleep 0.01; done");
+    user_hook(&sandbox, "pre-remove", &hook);
+    let mut block = Block::inbox(&sandbox);
+    block.size(100, 24);
+    block.key("c");
+    block.until_it_has("Remove 2 Worktrees?");
+    block.key("y");
+    let screen = block.wait(3600.0);
+    assert!(screen.has("Removing 1 of 2"), "{}", screen.text());
+    fs::write(sandbox.dir("go"), "").unwrap();
+    block.until_it_has("Removed 2");
+}
+
+#[test]
+fn a_selected_worktree_that_is_gone_does_not_hold_up_the_others() {
+    let sandbox = merged(&["one", "two", "three"]);
+    let mut block = Block::inbox(&sandbox);
+    block.size(100, 24);
+    for branch in ["one", "two"] {
+        block.select(branch);
+        block.key(" ");
+    }
+    remove_with_git(&sandbox, "one");
+    block.key("c");
+    let screen = block.until_it_has("Remove 1 Worktree?");
+    assert!(
+        screen.has("⚠ moira: there is no Worktree for one"),
+        "{}",
+        screen.text()
+    );
+    assert!(screen.has("two") && !screen.has("three"));
+
+    // It can also go after the question.
+    remove_with_git(&sandbox, "two");
+    block.key("y");
+    let screen = block.until_it_has("Removed 0, kept 1");
+    assert!(
+        screen.has("kept: it isn't there any more"),
+        "{}",
+        screen.text()
+    );
+}
+
+/// Otherwise `c` would be about all that is finished without a word.
+#[test]
+fn it_says_when_a_selected_worktree_is_gone() {
+    let sandbox = merged(&["one", "two"]);
+    let mut block = Block::inbox(&sandbox);
+    block.size(100, 24);
+    block.select("one");
+    assert!(block.key(" ").has("1 selected"));
+    remove_with_git(&sandbox, "one");
+    let screen = block.until_it_has("one is gone, so it isn't selected any more");
+    assert!(!screen.has("1 selected"));
+}
+
+#[test]
+fn the_report_has_what_disagrees() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = crate::sandbox::sandbox(&orbit);
+    work(&sandbox, "moira-3");
+    let link = ["link", "MOIRA-3", "--branch", "moira-3"];
+    sandbox.moira_in("home/moira", &link);
+    let mut block = Block::inbox(&sandbox);
+    block.size(100, 24);
+    block.key("c");
+    let screen = block.until_it_has("Nothing can be removed");
+    assert!(
+        screen.has("kept: 1 commit not in main") && screen.has("⚠ The Issue is done, but there"),
+        "{}",
+        screen.text()
+    );
 }
 
 #[test]
@@ -301,6 +384,26 @@ fn it_fits_in_the_rail_and_scrolls() {
     let screen = block.key("G");
     assert!(screen.has("two") && screen.has("Remove 4 Worktrees?") && screen.has("y remove"));
     assert!(block.key("g").has("four"));
+}
+
+#[test]
+fn many_programs_do_not_hide_the_worktrees() {
+    let sandbox = with_tabs(&[("login", &["window:1"])]);
+    let folder = sandbox.path("home/moira.login");
+    let programs = (1..=12).map(|number| {
+        let (id, program) = (format!("block:{number}"), format!("program-{number}"));
+        json!({"block_id": id, "folder": folder, "program": program})
+    });
+    let panes = programs.collect();
+    sandbox.rex_panes(&["window:1"], &[("window:1", panes)]);
+    let mut block = Block::open(&sandbox, &json!({"view": "rail"}), &no_sessions());
+    block.size(40, 8);
+    block.key("c");
+    let screen = block.until_it_has("Remove 1 Worktree?");
+    assert!(screen.has("program-1"), "{}", screen.text());
+    let screens: Vec<String> = (0..20).map(|_| block.key("j").text()).collect();
+    assert!(screens.iter().any(|text| text.contains("○ login")));
+    assert!(screens.iter().any(|text| text.contains("program-12")));
 }
 
 #[test]

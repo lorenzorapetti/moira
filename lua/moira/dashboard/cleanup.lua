@@ -6,6 +6,7 @@
 --   entries   what `moira cleanup` says about each Worktree
 --   problems  what it couldn't look at or fetch, each { style, text }
 --   hooks     by the path of its Project, what to do with the hooks nobody approved
+local items = require("moira.dashboard.items")
 local jobs = require("moira.dashboard.jobs")
 local list = require("moira.dashboard.list")
 local look = require("moira.dashboard.look")
@@ -59,7 +60,7 @@ local function name_marked(self)
     if self.marked[item.id] then
       local project = item.projects[1].path
       if by_project[project] == nil then
-        by_project[project] = { "--project=" .. project, "--" }
+        by_project[project] = { "--project=" .. project, "--skip-missing", "--" }
         commands[#commands + 1] = by_project[project]
       end
       table.insert(by_project[project], item.branch)
@@ -68,25 +69,24 @@ local function name_marked(self)
   return commands
 end
 
--- Selects those of these `items` that are finished, which only a check can tell.
-function M.mark_finished(self, items, say)
+-- Selects all that are finished, which only a check can tell.
+function M.mark_finished(self, say)
   if self.is_marking then return end
   self.is_marking = true
   say(self, "Looking for finished Worktrees…", "busy")
   check(self, { { "--all" } }, function(block, reports, problems)
     block.is_marking = false
-    local finished, number = {}, 0
-    for _, entry in ipairs(reports[1].worktrees) do finished[entry.path] = true end
-    for _, item in ipairs(items) do
-      -- It can be gone by now.
-      if finished[item.id] and block.model.by_id[item.id] then
-        block.marked[item.id] = true
+    local number = 0
+    for _, entry in ipairs(reports[1].worktrees) do
+      -- The listing can be older or newer.
+      if block.model.by_id[entry.path] then
+        block.marked[entry.path] = true
         number = number + 1
       end
     end
-    local said = { number == 0 and "No Worktree here is finished"
-      or worktrees(number) .. plural(number, " is", " are") .. " finished: c removes "
-        .. plural(number, "it", "them") }
+    local said = { number == 0 and "No Worktree is finished"
+      or worktrees(number) .. plural(number, " is", " are") .. " finished: c cleans "
+        .. plural(number, "it", "them") .. " up" }
     for _, problem in ipairs(problems) do said[#said + 1] = "⚠ " .. problem[2] end
     say(block, table.concat(said, "\n"), #problems > 0 and "problem" or nil)
   end)
@@ -164,20 +164,13 @@ end
 
 local function finish(self)
   local screen = self.cleanup
-  local removed, left = {}, {}
+  local removed = {}
   for _, entry in ipairs(screen.entries) do
     if entry.outcome == "would_remove" then keep(entry, "you stopped before it") end
     if entry.outcome == "removed" then removed[entry.path] = true end
   end
   -- The next listing takes a moment, and could open or select one that is gone.
-  for _, item in ipairs(self.model.items) do
-    if removed[item.id] then
-      self.model.by_id[item.id] = nil
-    else
-      left[#left + 1] = item
-    end
-  end
-  self.model.items = left
+  items.remove(self.model, removed)
   screen.stage, screen.current = "report", nil
   screen.reload(self)
 end
@@ -196,7 +189,7 @@ local function remove_next(self)
   screen.current, screen.number = entry, screen.number + 1
   screen.follows = true
   local command = {
-    "cleanup", "--yes", "--project=" .. entry.project_path,
+    "cleanup", "--yes", "--skip-missing", "--project=" .. entry.project_path,
     -- Without the exponent that a large number can get.
     "--checked-at=" .. string.format("%.0f", entry.checked_at),
   }
@@ -214,12 +207,16 @@ local function remove_next(self)
       } do
         entry[field] = done[field]
       end
+    elseif report and problem == nil then
+      keep(entry, "it isn't there any more")
     else
       entry.outcome, entry.programs = "failed", {}
+      -- Without an answer of moira, nobody knows how far it came.
+      entry.is_unclear = err ~= nil and err.kind == nil
       entry.reason = { message = problem and problem.message or "moira didn't say what happened" }
     end
     remove_next(block)
-  end)
+  end, { is_unlimited = true })
 end
 
 local function remove(self)
@@ -235,50 +232,15 @@ local function close(self) self.cleanup = nil end
 
 local function stop(self) self.cleanup.is_stopping = true end
 
--- What the keys do in each stage, and what the last line says about them.
-local KEYS = {
-  check = { esc = close },
-  hooks = {
-    r = function(self) answer_hooks(self, "run") end,
-    s = function(self) answer_hooks(self, "skip") end,
-    K = function(self) answer_hooks(self, "keep") end,
-    esc = close,
-  },
-  confirm = { y = remove, n = close, esc = close },
-  run = { esc = stop },
-  report = { esc = close },
-}
-local HINTS = {
-  check = { { "esc", "cancel" } },
-  hooks = {
-    { "r", "run them this time" }, { "s", "skip every hook" }, { "K", "keep its Worktrees" },
-    { "esc", "cancel" },
-  },
-  confirm = { { "y", "remove" }, { "esc", "cancel" }, { "j/k", "scroll" } },
-  run = { { "esc", "stop after this one" } },
-  report = { { "esc", "close" }, { "j/k", "scroll" } },
-}
 local SCROLLS = {
   j = 1, down = 1, k = -1, up = -1,
   g = -math.huge, home = -math.huge, G = math.huge, ["end"] = math.huge,
 }
 
-function M.hints(self)
-  local screen = self.cleanup
-  return screen.is_stopping and screen.stage == "run" and {} or HINTS[screen.stage]
-end
-
 function M.scroll(self, by)
   self.cleanup.follows = false
   -- `list.draw` keeps it within what there is.
   self.tops[NAME] = math.max(1, math.min(self.cleanup.height or 1, (self.tops[NAME] or 1) + by))
-end
-
-function M.press(self, key)
-  if SCROLLS[key] then return M.scroll(self, SCROLLS[key]) end
-  -- `q` would end the dashboard everywhere else, and a removal with it.
-  local does = KEYS[self.cleanup.stage][key == "q" and "esc" or key]
-  if does then does(self) end
 end
 
 -- What happens or happened to a Worktree, up to the reason.
@@ -296,7 +258,8 @@ local function describe_outcome(entry)
     if fate == "kept" then return "removed, but its branch is kept" .. at("at") end
     return "removed, but maybe not its branch" .. at("which was at")
   end
-  return entry.outcome == "kept" and "kept" or "not removed"
+  if entry.outcome == "kept" then return "kept" end
+  return entry.is_unclear and "maybe not removed" or "not removed"
 end
 
 local MARKS = {
@@ -350,6 +313,8 @@ local function write_entry(self, w, entry)
 end
 
 local function write_hooks(w, project)
+  -- Another Project can have the same name.
+  w.text(look.dim, project.project_path)
   w.text(look.plain, "Nobody approved them, and removing its Worktrees would run them:")
   for _, hook in ipairs(project.hooks) do
     w.line{}
@@ -373,26 +338,66 @@ local function describe_report(screen)
   return table.concat(parts, ", ")
 end
 
--- The line at the top: the question, or how far it is.
-local function describe_title(self)
+-- In each stage: what the keys do, what the last line says about them, and the line at the
+-- top, with the question or how far it is.
+local STAGES = {
+  check = {
+    keys = { esc = close },
+    hints = { { "esc", "cancel" } },
+    title = function(self, screen)
+      local what = screen.is_about_all and "Looking for finished Worktrees…"
+        or "Checking the selected Worktrees…"
+      return { look.spinner(self), { look.bold, " " .. what } }
+    end,
+  },
+  hooks = {
+    keys = {
+      r = function(self) answer_hooks(self, "run") end,
+      s = function(self) answer_hooks(self, "skip") end,
+      K = function(self) answer_hooks(self, "keep") end,
+      esc = close,
+    },
+    hints = {
+      { "r", "run them this time" }, { "s", "skip every hook" }, { "K", "keep its Worktrees" },
+      { "esc", "cancel" },
+    },
+    title = function(_, screen)
+      return { { look.bold, "Run the hooks of " .. screen.asking.project .. "?" } }
+    end,
+  },
+  confirm = {
+    keys = { y = remove, n = close, esc = close },
+    hints = { { "y", "remove" }, { "esc", "cancel" }, { "j/k", "scroll" } },
+    title = function(_, screen)
+      return { { look.bold, "Remove " .. worktrees(count(screen.entries, "would_remove")) .. "?" } }
+    end,
+  },
+  run = {
+    keys = { esc = stop },
+    hints = { { "esc", "stop after this one" } },
+    title = function(self, screen)
+      local text = " Removing " .. screen.number .. " of " .. screen.total
+      if screen.is_stopping then text = text .. ", and then it stops" end
+      return { look.spinner(self), { look.bold, text } }
+    end,
+  },
+  report = {
+    keys = { esc = close },
+    hints = { { "esc", "close" }, { "j/k", "scroll" } },
+    title = function(_, screen) return { { look.bold, describe_report(screen) } } end,
+  },
+}
+
+function M.hints(self)
   local screen = self.cleanup
-  if screen.stage == "check" then
-    local what = screen.is_about_all and "Looking for finished Worktrees…"
-      or "Checking the selected Worktrees…"
-    return { look.spinner(self), { look.bold, " " .. what } }
-  end
-  if screen.stage == "hooks" then
-    return { { look.bold, "Run the hooks of " .. screen.asking.project .. "?" } }
-  end
-  if screen.stage == "confirm" then
-    return { { look.bold, "Remove " .. worktrees(count(screen.entries, "would_remove")) .. "?" } }
-  end
-  if screen.stage == "run" then
-    local text = " Removing " .. screen.number .. " of " .. screen.total
-    if screen.is_stopping then text = text .. ", and then it stops" end
-    return { look.spinner(self), { look.bold, text } }
-  end
-  return { { look.bold, describe_report(screen) } }
+  return screen.is_stopping and screen.stage == "run" and {} or STAGES[screen.stage].hints
+end
+
+function M.press(self, key)
+  if SCROLLS[key] then return M.scroll(self, SCROLLS[key]) end
+  -- `q` would end the dashboard everywhere else, and a removal with it.
+  local does = STAGES[self.cleanup.stage].keys[key == "q" and "esc" or key]
+  if does then does(self) end
 end
 
 -- Every program that ends, once.
@@ -412,22 +417,27 @@ end
 function M.draw(self, frame)
   local screen = self.cleanup
   local title, body = frame:cut_top(1)
-  look.pieces(title, 2, 1, title.width - 1, describe_title(self))
+  look.pieces(title, 2, 1, title.width - 1, STAGES[screen.stage].title(self, screen))
   title:apply(look.title_line)
   if screen.stage == "check" then return end
 
-  -- What the answer is about stays in sight while the rest scrolls.
+  local w = writer(body.width)
   local programs = screen.stage == "confirm" and list_programs(screen.entries) or ""
   if programs ~= "" then
-    local lines = look.wrap("This ends what runs in their Tabs: " .. programs, frame.width - 2)
-    local head
-    head, body = body:cut_top(math.min(#lines, body.height))
-    for y = 1, head.height do
-      look.pieces(head, 2, y, head.width - 1, { { look.yellow, lines[y] } })
+    local text = "This ends what runs in their Tabs: " .. programs
+    local lines = look.wrap(text, frame.width - 2)
+    -- What the answer is about stays in sight while the rest scrolls, if that leaves room.
+    if #lines <= body.height / 2 then
+      local head
+      head, body = body:cut_top(#lines)
+      for y, line in ipairs(lines) do
+        look.pieces(head, 2, y, head.width - 1, { { look.yellow, line } })
+      end
+    else
+      w.text(look.yellow, text)
     end
   end
 
-  local w = writer(body.width)
   if screen.stage == "hooks" then
     write_hooks(w, screen.asking)
   else
