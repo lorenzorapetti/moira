@@ -398,6 +398,26 @@ fn a_mismatch_is_in_the_details() {
     assert!(screen.has("⚠ The PR was merged, but the Issue isn't done"));
 }
 
+/// Nobody should clean up a Worktree whose PR may still be open.
+#[test]
+fn a_done_issue_says_if_the_pr_is_unknown() {
+    let (orbit, github) = (Orbit::start(), Github::start());
+    orbit.has_issue_3();
+    let sandbox = full_sandbox(&orbit, &github);
+    sandbox.worktree("home/moira", "research");
+    let run = sandbox.moira_in("home/moira.research", &["link", "MOIRA-3"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let operation = Github::operation("PullRequests");
+    github.server.reply(&operation, 500, "{}");
+    refresh(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(200, 40);
+    block.select("Research");
+    let screen = block.screen();
+    let reason = "→ the Issue is done, but moira doesn't know yet if it has a PR";
+    assert!(screen.has(reason), "{}", screen.text());
+}
+
 /// How the glyphs of a PR look in the Inbox and the Board, and in which group it is.
 #[test]
 fn a_pr_has_a_glyph_for_itself_its_checks_and_its_review() {
@@ -728,7 +748,10 @@ fn a_second_click_opens() {
     let mut block = Block::inbox(&sandbox);
     block.click("Domain model");
     assert!(sandbox.rex_calls().is_empty());
+    // A key selects it, so the next click is the first one.
+    block.key("k");
     block.click("Write the guide");
+    assert!(!block.screen().has("Opening"));
     // Also on the other line of the row.
     block.click("MOIRA-9");
     block.until_it_has("Cancelled");
@@ -1033,6 +1056,41 @@ fn an_error_of_moira_list_shows_and_goes_away() {
     sandbox.config("nonsense = 1\n");
     let screen = block.until_it_has("⚠ moira fails");
     assert!(screen.has("nonsense") && screen.has("Write the guide"));
+}
+
+/// What it knew of the agents stays until Rex says something else.
+#[test]
+fn a_session_that_rex_cannot_show_is_said() {
+    let (orbit, github) = (Orbit::start(), Github::start());
+    let sandbox = full_sandbox(&orbit, &github);
+    let replies = tabs(&[("window:1", &[agent("blocked")])]);
+    let mut block = Block::open(&sandbox, &json!({}), &replies);
+    block.rex_says(&json!({"session.view session:a": {"err": "it is too busy"}}));
+    let screen = block.wait(2.0);
+    assert!(screen.has("⚠ Rex: it is too busy"));
+    assert_eq!(screen.groups()[0], "Needs you");
+
+    // It closed.
+    block.rex_says(&no_sessions());
+    let screen = block.wait(2.0);
+    assert!(!screen.has("⚠ Rex"));
+    assert_ne!(screen.groups()[0], "Needs you");
+}
+
+#[test]
+fn an_approved_pr_needs_me_while_an_agent_works() {
+    let (orbit, github) = (Orbit::start(), Github::start());
+    let approved = pr_with(&json!({
+        "statusCheckRollup": checks("SUCCESS"),
+        "reviewDecision": "APPROVED",
+    }));
+    has_prs(&github, page(&[approved], None), none());
+    let sandbox = full_sandbox(&orbit, &github);
+    let replies = tabs(&[("window:1", &[agent("working")])]);
+    let mut block = Block::open(&sandbox, &json!({}), &replies);
+    let screen = block.size(200, 24);
+    assert_eq!(screen.groups()[0], "Needs you");
+    assert!(screen.has("→ the PR is approved: merge it"));
 }
 
 #[test]

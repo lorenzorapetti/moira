@@ -176,7 +176,7 @@ pub struct Suggestion {
     pub branch: Option<String>,
     /// The Worktree it has in one of the Projects.
     pub worktree: Option<InProject>,
-    pub projects: Vec<Linked>,
+    pub projects: Vec<Candidate>,
     pub warnings: Vec<String>,
 }
 
@@ -189,13 +189,14 @@ pub struct InProject {
     pub branch: String,
 }
 
-/// The branch still linked to the Issue in a Project, which goes before the suggested
-/// name. None too if there are several: the user has to name one.
+/// A Project that the Issue can get a Worktree in.
 #[derive(Serialize)]
-pub struct Linked {
+pub struct Candidate {
     /// The Project's name.
     pub project: String,
     pub project_path: String,
+    /// The branch still linked to the Issue there, which goes before the suggested name.
+    /// None too if there are several: the user has to name one.
     pub linked: Option<String>,
 }
 
@@ -206,7 +207,7 @@ pub fn suggest(config: &Config, projects: &[String], key: &str) -> Result<Sugges
     let projects = project::find_all_for(config, &state, projects, key)?;
     let first = &projects[0];
     let key = links::parse_key(config, first, key)?;
-    let linked = projects.iter().map(|path| Linked {
+    let candidates = projects.iter().map(|path| Candidate {
         project: project::name(config, path).to_owned(),
         project_path: path.clone(),
         linked: linked_branch(&state, path, &key),
@@ -214,7 +215,7 @@ pub fn suggest(config: &Config, projects: &[String], key: &str) -> Result<Sugges
     let mut suggestion = Suggestion {
         branch: None,
         worktree: find_in_any(config, &state, &projects, &key)?,
-        projects: linked.collect(),
+        projects: candidates.collect(),
         warnings: Vec::new(),
         key,
     };

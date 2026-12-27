@@ -189,7 +189,7 @@ In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.das
 | In progress | There is no PR yet, or it is a draft |
 | Waiting for others | The checks run, or the PR waits for a review |
 | Ready to start | Your Issues without a Worktree |
-| Finished | The PR is merged or closed. Or there is none, and the Issue is done or cancelled |
+| Finished | The PR is merged or closed. Or moira knows of none, and the Issue is done or cancelled |
 
 The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the selected one.
 
@@ -234,7 +234,7 @@ The agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `?` | Explain the glyphs and the keys |
 | `q` | Close the dashboard |
 
-A click selects, and a click on what is selected opens it.
+A click selects, and a second one on the same row opens it.
 
 **Starting work on an Issue:** `⏎` suggests a branch in Rex's palette, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. Then moira makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, it first asks which one. If one of them got a Worktree for the Issue in the meantime, it opens that one. It refuses a branch that already has a Worktree: [link](#issue-links) that to the Issue instead.
 

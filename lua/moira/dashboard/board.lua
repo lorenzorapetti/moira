@@ -49,9 +49,7 @@ local function card(self, item, width)
   if #title > 2 then title[2] = look.fit(title[2] .. " " .. title[3], room) end
   local height = lines + 1
   return { height = height, item = item, draw = function(frame)
-    if item.id == self.state.selected then
-      for y = 1, height do frame:print(1, y, look.blue, "▌") end
-    end
+    if item.id == self.state.selected then look.selection_bar(frame) end
     local agent = look.agent(self, item)
     if agent then frame:print(2, 1, agent[1], agent[2]) end
     for y = 1, lines do look.pieces(frame, 4, y, width - 2, { { look.plain, title[y] } }) end

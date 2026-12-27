@@ -44,16 +44,23 @@ local function find_group(item, over)
     if pr.reviews == "changes_requested" then
       return "you", "the review asks for changes", "yellow"
     end
+    if pr.reviews == "approved" and not pr.draft and checks ~= "pending" then
+      return "you", "the PR is approved: merge it", "green"
+    end
   end
   if state == "working" then return "agent", "an agent works on it", "cyan" end
-  if over then return "finished", over .. ": clean it up", "dim" end
+  if over then
+    local next_step = has_unknown_pr(item) and pr == nil
+        and ", but moira doesn't know yet if it has a PR"
+      or ": clean it up"
+    return "finished", over .. next_step, "dim"
+  end
   if pr == nil then
     if has_unknown_pr(item) then return "progress", "moira doesn't know yet if it has a PR", "dim" end
     return "progress", "it has no PR yet", "dim"
   end
   if pr.draft then return "progress", "the PR is a draft", "dim" end
   if checks == "pending" then return "others", "the checks run", "cyan" end
-  if pr.reviews == "approved" then return "you", "the PR is approved: merge it", "green" end
   return "others", "the PR waits for a review", "dim"
 end
 

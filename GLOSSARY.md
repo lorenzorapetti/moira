@@ -66,5 +66,11 @@ Said of a Worktree when removing it would lose no changes or commits, apart from
 **Cleanup candidate**:
 A Worktree that cleanup suggests because it is Finished. It is only removed if it is also Safe to remove.
 
+**Agent**:
+A program in a Tab that reports its state to Rex, such as Claude Code: that it works, waits for the user, is done or failed. A Worktree's Agent is the most urgent one in its Tabs.
+
+**Dashboard**:
+The block in Rex that shows every Worktree, and every Issue of mine without one, as an **Inbox** (by what needs me), a **Board** (by how far the work is) or a **Rail** (only what has a Tab open or needs me). Its group *Finished* is narrower than Finished: it only goes by the PR and the Issue, and in the Inbox what an Agent or an open PR needs comes first.
+
 **Mismatch**:
 A Worktree's PR, Issue and commits disagreeing about whether its work is over, such as a merged PR whose Issue is still open. moira shows it and never fixes it.

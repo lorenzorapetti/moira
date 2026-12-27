@@ -31,6 +31,11 @@ end
 
 function M.wrap(text, width) return rex.text.wrap(text, math.max(1, width)) end
 
+-- The bar at the left of what is selected.
+function M.selection_bar(frame)
+  for y = 1, frame.height do frame:print(1, y, M.blue, "▌") end
+end
+
 -- Prints { style, text } pieces from x on, no further than `right`. Returns the next x.
 function M.pieces(frame, x, y, right, pieces)
   for _, piece in ipairs(pieces) do

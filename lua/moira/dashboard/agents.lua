@@ -1,19 +1,13 @@
 -- Which Tabs are open, and what the agents in them say.
-local M = {}
+local terminal = require("moira.terminal")
 
-local TERMINAL = "com.superlogical.terminal"
+local M = {}
 
 -- The states of an agent, by how much each needs the user.
 local URGENCY = { idle = 1, working = 2, done = 3, error = 4, blocked = 5 }
 
 function M.is_more_urgent(agent, other)
   return other == nil or URGENCY[agent.state] > URGENCY[other.state]
-end
-
-local function call_terminal(session_id, block_id, method)
-  return rex.call("block.method", {
-    session_id = session_id, block_id = block_id, method = method, args = {},
-  })
 end
 
 -- Whether the program that reported a state still runs: Rex keeps what it said. If Rex
@@ -31,11 +25,11 @@ end
 
 -- The most urgent agent of a terminal, or nil.
 local function find_agent(session_id, block_id)
-  local status = call_terminal(session_id, block_id, "program_status")
+  local status = terminal.call(session_id, block_id, "program_status")
   local agent, processes
   for _, record in ipairs(status and status.records or {}) do
     if URGENCY[record.state] then
-      processes = processes or call_terminal(session_id, block_id, "process")
+      processes = processes or terminal.call(session_id, block_id, "process")
       local said = {
         state = record.state,
         kind = record.kind,
@@ -48,6 +42,14 @@ local function find_agent(session_id, block_id)
   return agent
 end
 
+local function is_open(session_id)
+  local list = rex.call("session.list", {})
+  for _, session in ipairs(list and list.sessions or {}) do
+    if session.session_id == session_id then return true end
+  end
+  return false
+end
+
 -- Reads the windows that are recorded as Tabs, by ID: the most urgent `agent` of each, and
 -- whether this block is in it, as `here`. Returns nil and why if Rex doesn't say.
 function M.read(self, recorded)
@@ -55,8 +57,9 @@ function M.read(self, recorded)
   if err then return nil, err end
   local windows = {}
   for _, session in ipairs(list.sessions or {}) do
+    local view, problem = rex.call("session.view", { session_id = session.session_id })
     -- One can close in the meantime.
-    local view = rex.call("session.view", { session_id = session.session_id })
+    if problem and is_open(session.session_id) then return nil, problem end
     for _, window in ipairs(view and view.windows or {}) do
       if recorded[window.window_id] then
         local known = {}
@@ -64,7 +67,7 @@ function M.read(self, recorded)
         for _, layer in ipairs(window.layers or {}) do
           for _, block in ipairs(layer.blocks or {}) do
             if block.block_id == self.id then known.here = true end
-            local agent = block.creator_name == TERMINAL
+            local agent = block.creator_name == terminal.CREATOR
               and find_agent(session.session_id, block.block_id)
             if agent and M.is_more_urgent(agent, known.agent) then known.agent = agent end
           end

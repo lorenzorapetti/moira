@@ -5,6 +5,12 @@ local binary = require("moira.binary")
 
 local M = {}
 
+-- What an action or a program said on stderr, without the names of who said it.
+function M.clean(stderr)
+  local said = stderr:match("^%s*(.-)%s*$"):gsub("^Error: ", ""):gsub("^moira: ", "")
+  return said ~= "" and said or "it failed without saying why"
+end
+
 -- Runs a program. Calls `done(self, run)` once it ended, with its `code`, `stdout` and
 -- `stderr`. Without a `code` it didn't run to its end, and `stderr` says why.
 function M.run(self, argv, done)

@@ -22,10 +22,17 @@ local function describe_mismatch(theirs)
   return what .. ", or run `rex config reload` if you just did"
 end
 
+-- The command line of a command that answers in words.
+function M.argv_in_words(args)
+  local argv = { M.bin, "--protocol", tostring(M.PROTOCOL) }
+  for _, arg in ipairs(args) do argv[#argv + 1] = arg end
+  return argv
+end
+
 -- The command line of a command whose answer `read` takes.
 function M.argv(args)
-  local argv = { M.bin, "--protocol", tostring(M.PROTOCOL), "--json" }
-  for _, arg in ipairs(args) do argv[#argv + 1] = arg end
+  local argv = M.argv_in_words(args)
+  table.insert(argv, 4, "--json")
   return argv
 end
 

@@ -25,6 +25,7 @@ local picker = require("moira.picker")
 local place = require("moira.place")
 local sessions = require("moira.sessions")
 local tabs = require("moira.tabs")
+local terminal = require("moira.terminal")
 
 local M = {}
 
@@ -35,7 +36,7 @@ local layout = one_shell
 -- The folder of the pane the action ran in, or nil.
 local function focused_folder(ctx)
   if ctx.block_id == nil then return nil end
-  local reported = rex.block.call("com.superlogical.terminal", "pwd", {})
+  local reported = rex.block.call(terminal.CREATOR, "pwd", {})
   if reported == nil or reported.pwd == nil then return nil end
   -- Most shells report a URL, file://host/path with percent-encoding.
   local path, is_url = reported.pwd:gsub("^file://[^/]*", "")

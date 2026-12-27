@@ -219,10 +219,10 @@ pub struct Row {
 
 /// What is known about Projects without asking a network source.
 struct Known {
-    pub projects: Vec<Row>,
-    pub sources: Vec<SourceRow>,
+    projects: Vec<Row>,
+    sources: Vec<SourceRow>,
     /// The records to forget.
-    pub stale: Vec<Stale>,
+    stale: Vec<Stale>,
 }
 
 /// The Trackers' part of the cache, by the name of the account.

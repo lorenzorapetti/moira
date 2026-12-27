@@ -1,11 +1,11 @@
 -- Where the dashboard opens: in a tab, a popup or a split.
 local binary = require("moira.binary")
 local tabs = require("moira.tabs")
+local terminal = require("moira.terminal")
 
 local M = {}
 
 local FLAVOR = "dev.moira.dashboard"
-local TERMINAL = "com.superlogical.terminal"
 local VIEWS = { inbox = true, board = true, rail = true }
 -- The width of the split in columns, and its share where Rex can't tell the size.
 local COLUMNS, SHARE = 40, 0.22
@@ -19,10 +19,8 @@ end
 -- share is.
 local function find_share(session_id, layer)
   for _, block in ipairs(layer.blocks or {}) do
-    if block.creator_name == TERMINAL then
-      local size = rex.call("block.method", {
-        session_id = session_id, block_id = block.block_id, method = "size", args = {},
-      })
+    if block.creator_name == terminal.CREATOR then
+      local size = terminal.call(session_id, block.block_id, "size")
       local node = find_node(layer.layout, block.block_id)
       if size and node and (size.columns or 0) > 0 then
         return math.min(0.5, COLUMNS / (size.columns / node.rect[3]))

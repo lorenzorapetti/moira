@@ -40,9 +40,7 @@ end
 
 local function row(self, item)
   return { height = 2, item = item, draw = function(frame)
-    if item.id == self.state.selected then
-      for y = 1, 2 do frame:print(1, y, look.blue, "▌") end
-    end
+    if item.id == self.state.selected then look.selection_bar(frame) end
     local right = frame.width - look.PR_WIDTH - 1
     -- The agent is part of the title: without one, the title starts at the edge.
     local agent = look.agent(self, item)

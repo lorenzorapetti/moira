@@ -2,7 +2,9 @@
 -- process of its own, which `setup` registers with the `bin` as a setting. It changes
 -- nothing itself: moira and the action `moira_open` do.
 local agents = require("moira.dashboard.agents")
+local bars = require("moira.dashboard.bars")
 local binary = require("moira.binary")
+local commits = require("moira.dashboard.commits")
 local items = require("moira.dashboard.items")
 local jobs = require("moira.dashboard.jobs")
 local judge = require("moira.dashboard.judge")
@@ -22,10 +24,6 @@ local VIEWS = {
 local TICK, AGENTS, LIST = 0.25, 2, 30
 -- How long a message stays that isn't a problem.
 local MESSAGE = 6
--- The most lines that problems and messages take.
-local MOST_LINES = 5
--- The commits in the details.
-local COMMITS = 5
 
 local function find_view(self)
   for i, view in ipairs(VIEWS) do
@@ -118,12 +116,6 @@ local function load(self)
   end)
 end
 
--- What an action or a program said on stderr, without the names of who said it.
-local function clean(stderr)
-  local said = stderr:match("^%s*(.-)%s*$"):gsub("^Error: ", ""):gsub("^moira: ", "")
-  return said ~= "" and said or "it failed without saying why"
-end
-
 local function open(self)
   local item = selected(self)
   if item == nil or self.is_opening then return end
@@ -155,7 +147,7 @@ local function open(self)
     block.is_opening = false
     -- What was made stays, however it ended.
     load(block)
-    if run.code ~= 0 then return say(block, clean(run.stderr), "problem") end
+    if run.code ~= 0 then return say(block, jobs.clean(run.stderr), "problem") end
     local opened = rex.json.decode(run.stdout)
     if type(opened) ~= "table" then return say(block, "Cancelled") end
     if opened.warnings then
@@ -174,15 +166,14 @@ local function start(self)
     local text = issue.key .. " is only a guess: link it with `moira link` first"
     return say(self, text, "problem")
   end
-  -- Without JSON, moira says in words what it did.
-  local command = { binary.bin, "--protocol", tostring(binary.PROTOCOL), "start" }
+  local command = { "start" }
   for _, path in ipairs(item.project_paths or { item.project_path }) do
     command[#command + 1] = "--project=" .. path
   end
   command[#command + 1] = "--"
   command[#command + 1] = issue.key
   say(self, "Starting " .. issue.key .. "…", "busy")
-  jobs.run(self, command, function(block, run)
+  jobs.run(self, binary.argv_in_words(command), function(block, run)
     load(block)
     local said = {}
     for line in (run.stdout .. "\n" .. run.stderr):gmatch("[^\n]+") do
@@ -215,7 +206,7 @@ local function browse(what, name)
     say(self, "Opening " .. url)
     jobs.run(self, { "xdg-open", url }, function(block, run)
       if run.code ~= 0 then
-        say(block, "xdg-open failed: " .. clean(run.stderr), "problem")
+        say(block, "xdg-open failed: " .. jobs.clean(run.stderr), "problem")
       end
     end)
   end
@@ -287,6 +278,7 @@ local function press(self, key)
 end
 
 local function on_key(self, event)
+  self.clicked = nil
   if self.message and self.message.how == "problem" then say(self, nil) end
   if self.explains then
     self.explains = false
@@ -313,118 +305,23 @@ local function on_mouse(self, event)
   for _, hit in ipairs(self.hits) do
     if event.x >= hit.x and event.x < hit.x + hit.width
       and event.y >= hit.y and event.y < hit.y + hit.height then
-      if self.state.selected == hit.id then return open(self) end
-      self.state.selected = hit.id
+      -- The selection can also be there without a click.
+      local is_second = self.clicked == hit.id and self.state.selected == hit.id
+      self.state.selected, self.clicked = hit.id, hit.id
+      if is_second then open(self) end
       return
     end
-  end
-end
-
--- Reads the commits of the Worktree in the details, once it stays there for a moment, and
--- again after each listing.
-local function read_log(self)
-  local path = self.shown_path
-  local is_new = path ~= self.path_before
-  self.path_before = path
-  if path == nil or is_new then return end
-  local known = self.logs[path]
-  if known and known.model == self.model then return end
-  local run, reason = rex.exec({
-    "git", "--no-optional-locks", "-C", path, "log", "-" .. COMMITS, "--format=%cr%x09%s",
-  }, { timeout = 3 })
-  local log = { model = self.model, commits = {} }
-  self.logs[path] = log
-  if run == nil or run.code ~= 0 then
-    log.problem = "can't read the commits: " .. clean(run and run.stderr or tostring(reason))
-    return
-  end
-  for line in run.stdout:gmatch("[^\n]+") do
-    local age, subject = line:match("^(.-)\t(.*)$")
-    log.commits[#log.commits + 1] = { age = age:gsub(" ago$", ""), subject = subject }
   end
 end
 
 local function tick(self)
   self.ticks = self.ticks + 1
   jobs.poll(self)
-  read_log(self)
+  commits.read(self)
   local message = self.message
   if message and message.how == nil and rex.time.monotonic() - message.at > MESSAGE then
     say(self, nil)
   end
-end
-
-local function describe_age(seconds)
-  if seconds < 60 then return "just now" end
-  if seconds < 3600 then return math.floor(seconds / 60) .. "m ago" end
-  if seconds < 86400 then return math.floor(seconds / 3600) .. "h ago" end
-  return math.floor(seconds / 86400) .. "d ago"
-end
-
--- What is shown, and how old it is.
-local function describe_listing(self)
-  local model = self.model
-  if model == nil then return {} end
-  local parts = {}
-  local function add(style, text)
-    if #parts > 0 then parts[#parts + 1] = { look.dim, " · " } end
-    parts[#parts + 1] = { style, text }
-  end
-  local account = find_account(self)
-  if account then add(look.bold, account) end
-  if shows_current_cycle(self) then add(look.dim, "this cycle") end
-  if model.failing or self.load_problem then
-    add(look.red, "⚠ " .. (self.load_problem and "moira" or model.failing) .. " fails")
-  elseif model.age then
-    add(look.dim, describe_age(model.age + rex.time.monotonic() - model.read))
-  elseif model.has_sources then
-    add(look.dim, "never fetched")
-  end
-  return parts
-end
-
-local function draw_top(self, frame)
-  local parts, width = describe_listing(self), 1
-  for _, part in ipairs(parts) do width = width + rex.text.width(part[2]) end
-  local left, right = frame:cut_right(math.min(width, math.max(0, frame.width - 12)))
-  look.pieces(right, 1, 1, right.width, parts)
-  local prompt, input = left:cut_left(3)
-  prompt:print(1, 1, self.field and look.bold or look.dim, " / ")
-  if self.field then return input:field(self.field) end
-  local query = self.state.query
-  look.pieces(input, 1, 1, input.width - 1, {
-    { query ~= "" and look.bold or look.dim, query ~= "" and query or "filter" },
-  })
-end
-
--- The problems, and then the message or the keys.
-local function describe_bottom(self, view, width)
-  local lines = {}
-  local function add(style, text)
-    for line in text:gmatch("[^\n]+") do
-      for _, part in ipairs(look.wrap(line, width - 2)) do
-        if #lines < MOST_LINES then lines[#lines + 1] = { { style, part } } end
-      end
-    end
-  end
-  local message = self.message
-  if message then add(message.how == "problem" and look.yellow or look.plain, message.text) end
-  if self.model and self.load_problem then add(look.red, "⚠ " .. self.load_problem) end
-  if self.rex_problem then add(look.red, "⚠ " .. self.rex_problem) end
-  for _, problem in ipairs(self.model and self.model.problems or {}) do
-    add(look.red, "⚠ " .. problem)
-  end
-  if message == nil then
-    local hints, used = {}, 0
-    for _, hint in ipairs(view.hints) do
-      used = used + rex.text.width(hint[1] .. hint[2]) + 3
-      if used > width then break end
-      hints[#hints + 1] = { look.bold, hint[1] }
-      hints[#hints + 1] = { look.dim, " " .. hint[2] .. "  " }
-    end
-    lines[#lines + 1] = hints
-  end
-  return lines
 end
 
 local function draw_body(self, view, frame, y)
@@ -481,10 +378,11 @@ rex.block_type{
   draw = function(self, frame)
     self.hits, self.shown_path = {}, nil
     local view = find_view(self)
-    local bottom = describe_bottom(self, view, frame.width)
+    local bottom = bars.describe_bottom(self, view.hints, frame.width)
     local top, rest = frame:cut_top(1)
     local body, last = rest:cut_bottom(math.min(#bottom, math.max(0, rest.height - 1)))
-    draw_top(self, top)
+    local account = self.model and find_account(self)
+    bars.draw_top(self, top, account, self.model and shows_current_cycle(self))
     draw_body(self, view, body, 2)
     for y, line in ipairs(bottom) do
       if y <= last.height then look.pieces(last, 2, y, last.width, line) end
