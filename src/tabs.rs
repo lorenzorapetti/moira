@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::rex::{self, OpenTab, Pane, Unavailable};
+use crate::rex::{self, Agent, OpenTab, Pane, Unavailable};
 
 /// The Tabs among these windows that are open. None if Rex isn't running, and why if it
 /// can't tell. Without any, Rex isn't asked.
@@ -29,8 +29,7 @@ pub fn describe_active_agent<'a>(tabs: impl IntoIterator<Item = &'a OpenTab>) ->
             "blocked" => "waits for you",
             _ => return None,
         };
-        let app = agent.app.as_deref().unwrap_or("a program");
-        Some(format!("{app} {doing} in its Tab"))
+        Some(format!("{} {doing} in its Tab", name(agent)))
     })
 }
 
@@ -38,10 +37,8 @@ pub fn describe_active_agent<'a>(tabs: impl IntoIterator<Item = &'a OpenTab>) ->
 pub fn describe_programs(tab: &OpenTab) -> Vec<String> {
     let mut programs = Vec::new();
     for pane in &tab.panes {
-        let agents = pane.agents.iter().map(|agent| {
-            let app = agent.app.as_deref().unwrap_or("a program");
-            format!("{app} ({})", agent.state)
-        });
+        let agents = pane.agents.iter();
+        let agents = agents.map(|agent| format!("{} ({})", name(agent), agent.state));
         for program in agents.chain(pane.program.clone()) {
             if !programs.contains(&program) {
                 programs.push(program);
@@ -49,6 +46,10 @@ pub fn describe_programs(tab: &OpenTab) -> Vec<String> {
         }
     }
     programs
+}
+
+fn name(agent: &Agent) -> &str {
+    agent.app.as_deref().unwrap_or("a program")
 }
 
 /// Why this Tab has to stay open when the Worktree is removed: it also has a pane outside
@@ -62,17 +63,34 @@ pub fn why_it_stays(tab: &OpenTab, path: Option<&Path>) -> Option<String> {
     Some(format!("{} stays open: it also has a pane {place}", tab.id))
 }
 
-/// Splits the Tabs of a removed Worktree into those to close, and why the others stay.
-pub fn choose_to_close(open: Vec<OpenTab>, path: Option<&Path>) -> (Vec<OpenTab>, Vec<String>) {
-    let mut closing = Vec::new();
-    let mut reasons = Vec::new();
-    for tab in open {
-        match why_it_stays(&tab, path) {
-            Some(why) => reasons.push(why),
-            None => closing.push(tab),
+/// What to do with the Tabs of a removed Worktree.
+#[derive(Default)]
+pub struct ToClose {
+    pub tabs: Vec<OpenTab>,
+    /// Why the others stay open, in words for the user.
+    pub warnings: Vec<String>,
+    /// Then nobody knows whether they are closed.
+    pub is_rex_stopped: bool,
+}
+
+/// Looks which of these windows to close. The Worktree was at this path, if it is known.
+pub fn find_to_close(windows: &[String], path: Option<&Path>) -> ToClose {
+    let mut found = ToClose::default();
+    match read(windows) {
+        Ok(Some(open)) => {
+            for tab in open {
+                match why_it_stays(&tab, path) {
+                    Some(why) => found.warnings.push(why),
+                    None => found.tabs.push(tab),
+                }
+            }
         }
+        Ok(None) => found.is_rex_stopped = true,
+        Err(reason) => found
+            .warnings
+            .push(cant_close(&windows.join(", "), &reason)),
     }
-    (closing, reasons)
+    found
 }
 
 fn is_outside(pane: &Pane, path: Option<&Path>) -> bool {
@@ -132,6 +150,6 @@ pub fn close(tabs: &[OpenTab]) -> Closed {
 }
 
 /// The warning about Tabs that stay open although they shouldn't.
-pub fn cant_close(tabs: &str, reason: &str) -> String {
+fn cant_close(tabs: &str, reason: &str) -> String {
     format!("can't close {tabs}: {reason}")
 }

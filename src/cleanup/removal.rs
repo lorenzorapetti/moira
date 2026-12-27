@@ -12,7 +12,7 @@ use crate::reconcile::{self, Stale};
 use crate::rex::OpenTab;
 use crate::state::{Store, WorktreeRecords};
 use crate::tabs;
-use crate::wt::{BranchFate, DeleteBranch, HOOKS_OF_REMOVE, Hook, Hooks, Remove, Removed};
+use crate::wt::{self, BranchFate, DeleteBranch, HOOKS_OF_REMOVE, Hook, Hooks, Remove, Removed};
 
 /// What to do with the worktrunk hooks of a Project.
 pub enum HookChoice {
@@ -20,8 +20,27 @@ pub enum HookChoice {
     Use(Hooks),
     /// Run these, which the user saw, and the approved ones.
     Run(Vec<Hook>),
-    /// Nobody said that they can run, so its Worktrees are kept.
-    Keep,
+    /// Its Worktrees are kept, for this reason.
+    Keep(Reason),
+}
+
+impl HookChoice {
+    /// Nobody said that the hooks can run.
+    pub fn keep_unapproved() -> Self {
+        Self::keep("its Project has hooks nobody approved")
+    }
+
+    pub fn keep_unreadable(error: &Error) -> Self {
+        let reason = &error.message;
+        Self::keep(&format!("can't read the hooks of its Project ({reason})"))
+    }
+
+    fn keep(problem: &str) -> Self {
+        let message = format!(
+            "{problem}: use --approve-hooks to run them this time, or --no-hooks to skip every hook"
+        );
+        Self::Keep(Reason::new(ReasonKind::HooksNeedApproval, message))
+    }
 }
 
 /// A Worktree that can be removed right now.
@@ -52,17 +71,15 @@ impl Plan {
     pub fn keep_without_hooks(&mut self, choices: &BTreeMap<String, HookChoice>) {
         for entry in &mut self.report.worktrees {
             let choice = choices.get(&entry.project_path);
-            if entry.outcome == Outcome::WouldRemove && matches!(choice, Some(HookChoice::Keep)) {
-                let message = "its Project has hooks nobody approved: use --approve-hooks to run \
-                               them this time, or --no-hooks to skip every hook";
-                entry.keep(Reason::new(ReasonKind::HooksNeedApproval, message));
+            if let (Outcome::WouldRemove, Some(HookChoice::Keep(reason))) = (entry.outcome, choice)
+            {
+                entry.keep(reason.clone());
             }
         }
     }
 
     /// Removes the Worktrees, and calls `done` after each.
     pub fn remove(&mut self, choices: &BTreeMap<String, HookChoice>, mut done: impl FnMut(&Entry)) {
-        self.keep_without_hooks(choices);
         // They come out of the plan, so that it can be read meanwhile.
         let mut entries = std::mem::take(&mut self.report.worktrees);
         for entry in &mut entries {
@@ -146,6 +163,7 @@ impl Plan {
         let need_approval = |message: String| Reason::new(ReasonKind::HooksNeedApproval, message);
         match choice {
             Some(HookChoice::Use(hooks)) => Ok(*hooks),
+            Some(HookChoice::Keep(reason)) => Err(reason.clone()),
             Some(HookChoice::Run(seen)) => {
                 let now = self
                     .unapproved_hooks(project)
@@ -158,7 +176,7 @@ impl Plan {
                 ))
             }
             // Without a choice, `wt` refuses to run what isn't approved.
-            Some(HookChoice::Keep) | None => Ok(Hooks::Approved),
+            None => Ok(Hooks::Approved),
         }
     }
 
@@ -199,7 +217,7 @@ impl Plan {
             BranchFate::Unknown => None,
         };
         cache::drop_worktree(ready.project, &entry.branch);
-        warnings.extend(close_and_forget(entry, ready));
+        warnings.extend(self.close_and_forget(entry, ready));
         for warning in &warnings {
             eprintln!("warning: {}: {}: {warning}", entry.project, entry.branch);
         }
@@ -225,48 +243,45 @@ impl Plan {
             failure: Some(error),
         })
     }
-}
 
-/// Closes the Tabs of a removed Worktree and forgets its records. A `post-remove` hook can
-/// do the same at the same time. Returns what went wrong.
-fn close_and_forget(entry: &mut Entry, ready: Ready) -> Vec<String> {
-    let recorded = ready.records.tabs;
-    let mut closing = Vec::new();
-    let mut warnings = Vec::new();
-    // Again, because a hook can take long, and a pane can be elsewhere by now.
-    let tabs = match tabs::read(&recorded) {
-        Ok(Some(open)) => {
-            // If none is open, the hook closed them.
-            let is_any_open = !open.is_empty();
-            (closing, warnings) = tabs::choose_to_close(open, Some(Path::new(&entry.path)));
-            if is_any_open {
-                let closing: Vec<&OpenTab> = closing.iter().collect();
-                entry.programs = list_programs(&entry.path, &closing);
-            }
-            recorded
+    /// Closes the Tabs of a removed Worktree and forgets its records. A `post-remove` hook
+    /// can do the same at the same time. Returns what went wrong.
+    fn close_and_forget(&self, entry: &mut Entry, ready: Ready) -> Vec<String> {
+        let recorded = ready.records.tabs;
+        // Looks again, because a hook can take long, and a pane can be elsewhere by now.
+        let found = tabs::find_to_close(&recorded, Some(Path::new(&entry.path)));
+        let closed = tabs::close(&found.tabs);
+        // If none is open, the hook closed them, with the programs seen before.
+        if !found.tabs.is_empty() || !found.warnings.is_empty() {
+            let mut tabs = found.tabs;
+            tabs.retain(|tab| closed.tabs.contains(&tab.id));
+            entry.programs = list_programs(&entry.path, &tabs.iter().collect::<Vec<_>>());
         }
-        // Nobody knows whether they are closed. `moira list` forgets them.
-        Ok(None) => Vec::new(),
-        Err(reason) => {
-            warnings.push(tabs::cant_close(&recorded.join(", "), &reason));
-            entry.programs.clear();
-            recorded
+        let mut warnings = found.warnings;
+        warnings.extend(closed.warnings);
+
+        let is_deleted = entry.branch_outcome == Some(BranchOutcome::Deleted);
+        let stale = Stale {
+            project: ready.project.to_owned(),
+            branch: entry.branch.clone(),
+            // Closing takes long enough for someone to make the Worktree again.
+            issue: ready.records.issue.filter(|_| {
+                let is_gone = |all: Vec<_>| !wt::has_worktree(&all, &entry.branch);
+                is_deleted && self.wt.worktrees(ready.project).is_ok_and(is_gone)
+            }),
+            // Without Rex, nobody knows whether they are closed. `moira list` forgets them.
+            tabs: if found.is_rex_stopped {
+                Vec::new()
+            } else {
+                recorded
+            },
+        };
+        if stale.issue.is_some() || !stale.tabs.is_empty() {
+            let forgotten = Store::open().and_then(|store| reconcile::forget(&store, &[stale]));
+            warnings.extend(forgotten.err().map(|error| error.message));
         }
-    };
-    let is_deleted = entry.branch_outcome == Some(BranchOutcome::Deleted);
-    let stale = Stale {
-        project: ready.project.to_owned(),
-        branch: entry.branch.clone(),
-        issue: ready.records.issue.filter(|_| is_deleted),
-        tabs,
-    };
-    // First, because closing takes long enough for someone to make the Worktree again.
-    if stale.issue.is_some() || !stale.tabs.is_empty() {
-        let forgotten = Store::open().and_then(|store| reconcile::forget(&store, &[stale]));
-        warnings.extend(forgotten.err().map(|error| error.message));
+        warnings
     }
-    warnings.extend(tabs::close(&closing).warnings);
-    warnings
 }
 
 impl Entry {

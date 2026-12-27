@@ -509,9 +509,9 @@ To remove Worktrees that aren't finished, name their branches: `moira cleanup lo
 
 **Just before each removal**, moira looks again at its files, commits, lock and Tabs, but doesn't ask about its PR and Issue again. A Worktree is kept if it has a new commit by then, or anything else there that would have kept it. moira never forces a removal, and never deletes a branch on the remote. After a removal it says which commit a deleted branch was at, so `git branch login 1a2b3c4` brings it back.
 
-**Tabs.** An agent that is working or waiting for you in one of its Tabs keeps the Worktree. Other programs are named before you confirm, and end when their Tab is closed. A Tab that also has a pane outside the Worktree's folder stays open, and moira says so. If Rex isn't running, the Worktree is removed all the same. If Rex can't tell what is in the Tabs, it is kept.
+**Tabs.** An Agent that is working or waiting for you in one of its Tabs keeps the Worktree. Other programs are named before you confirm, and end when their Tab is closed. A Tab that also has a pane outside the Worktree's folder stays open, and moira says so. If Rex isn't running, the Worktree is removed all the same. If Rex can't tell what is in the Tabs, it is kept.
 
-**Hooks.** If the Project has [worktrunk hooks](https://worktrunk.dev/hook/) that nobody approved, moira shows them and asks whether to run them this time, skip every hook, or keep the Project's Worktrees. `--approve-hooks` and `--no-hooks` answer that beforehand. If a `pre-remove` hook fails, the Worktree stays.
+**Hooks.** If the Project has [worktrunk hooks](https://worktrunk.dev/hook/) that nobody approved, moira shows them and asks whether to run them this time, skip every hook, or keep the Project's Worktrees. `--approve-hooks` and `--no-hooks` answer that beforehand. If moira can't read the hooks, it keeps the Worktrees unless you use one of these. If a `pre-remove` hook fails, the Worktree stays.
 
 **In scripts.** With `--json`, or without a terminal, it needs `--dry-run` or `--yes`. `--yes` never approves hooks: without one of the two flags above, those Worktrees are kept. It exits 1 if a removal failed, a branch you named was kept, or moira couldn't look at a Project.
 

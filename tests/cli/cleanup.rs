@@ -568,6 +568,26 @@ fn yes_never_approves_the_hooks_of_a_project() {
 }
 
 #[test]
+fn hooks_that_cannot_be_read_keep_the_worktrees() {
+    let sandbox = sandbox();
+    work(&sandbox, "one");
+    merge(&sandbox, "one");
+    sandbox.project_hooks("home/moira", "[pre-remove\n");
+
+    let run = remove(&sandbox, &[]);
+    let kept = json!([["one", "kept", "hooks_need_approval", null]]);
+    assert_eq!(short(&run), kept);
+    let reason = run.json()["worktrees"][0]["reason"]["message"].to_string();
+    assert!(reason.contains("can't read the hooks"), "{reason}");
+    assert_eq!(run.code, Some(0));
+
+    let shown = Terminal::start(&sandbox, "home/moira", &["cleanup"]).finish();
+    assert!(shown.contains("can't read the hooks"), "{shown}");
+    assert!(!shown.contains("[y/N]"), "{shown}");
+    assert!(sandbox.dir("home/moira.one").exists());
+}
+
+#[test]
 fn in_a_terminal_it_asks_once_and_removes_only_after_a_yes() {
     let sandbox = sandbox();
     for branch in ["one", "two"] {
@@ -931,6 +951,37 @@ fn a_tab_that_gets_a_pane_elsewhere_during_the_removal_stays_open() {
 }
 
 #[test]
+fn a_worktree_made_again_while_its_old_tabs_close_keeps_its_link() {
+    let orbit = Orbit::start();
+    orbit.has_issue_3();
+    let sandbox = crate::sandbox::sandbox(&orbit);
+    sandbox.worktree("home/moira", "a");
+    sandbox.moira_in("home/moira", &["link", "MOIRA-3", "--branch", "a"]);
+    sandbox.rex_service("active");
+    sandbox.rex_finds(&[("window:1", Some("session:a"))]);
+    let record = ["tab", "record", "a", "--window", "window:1"];
+    assert_eq!(sandbox.moira_in("home/moira", &record).code, Some(0));
+    sandbox.rex_panes(&["window:1"], &[("window:1", json!([]))]);
+    // The Tab is still recorded, in case moira is stopped before it is closed.
+    let script = format!(
+        "grep -q window:1 {} && git -C {} worktree add --quiet -b a ../moira.a && echo '{{}}'",
+        sandbox.path("state/moira/state.json"),
+        sandbox.path("home/moira"),
+    );
+    sandbox.reply(&close_windows(&["window:1"]), &script);
+
+    let run = remove(&sandbox, &[]);
+
+    let removed = json!([["a", "removed", "issue_done", "deleted"]]);
+    assert_eq!(short(&run), removed);
+    assert_eq!(run.stderr, "");
+    assert_eq!(
+        sandbox.state_of("home/moira"),
+        json!({"worktrees": {"a": {"issue": "MOIRA-3"}}})
+    );
+}
+
+#[test]
 fn a_removed_worktree_is_no_longer_listed_when_wt_fails() {
     let mut sandbox = sandbox();
     for branch in ["a", "b"] {
@@ -982,12 +1033,13 @@ fn closes_the_tabs_except_one_with_a_pane_outside_the_worktree() {
 #[test]
 fn a_tab_that_cannot_be_closed_is_only_a_warning() {
     let sandbox = with_tabs(&[("a", &["window:1"]), ("b", &["window:2"])]);
+    let panes = json!([{"block_id": "block:1", "program": "nvim"}]);
     sandbox.rex_panes(
         &["window:1", "window:2"],
-        &[("window:1", json!([])), ("window:2", json!([]))],
+        &[("window:1", panes.clone()), ("window:2", panes.clone())],
     );
     for window in ["window:1", "window:2"] {
-        sandbox.rex_panes(&[window], &[(window, json!([]))]);
+        sandbox.rex_panes(&[window], &[(window, panes.clone())]);
     }
     let failed = json!({"failed": [{"window_id": "window:1", "reason": "boom"}]});
     sandbox.reply(&close_windows(&["window:1"]), &format!("echo '{failed}'"));
@@ -1003,6 +1055,10 @@ fn a_tab_that_cannot_be_closed_is_only_a_warning() {
     assert_eq!(warnings(0), r#"["can't close window:1: boom"]"#);
     assert!(warnings(1).contains("can't close window:2: "), "{json}");
     assert!(warnings(1).contains("bang"), "{json}");
+    // So nvim still runs.
+    for entry in json["worktrees"].as_array().unwrap() {
+        assert_eq!(entry["programs"], json!([]));
+    }
     assert_eq!(run.code, Some(0));
     assert!(!sandbox.dir("home/moira.b").exists());
 }

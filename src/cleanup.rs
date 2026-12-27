@@ -62,7 +62,7 @@ pub struct Report {
     pub warnings: Vec<String>,
     /// Whether the user named the branches.
     #[serde(skip)]
-    pub is_named: bool,
+    pub names_branches: bool,
 }
 
 impl Report {
@@ -77,7 +77,7 @@ impl Report {
     pub fn has_failed(&self) -> bool {
         let is_failure = |entry: &Entry| match entry.outcome {
             Outcome::Failed => true,
-            Outcome::Kept => self.is_named,
+            Outcome::Kept => self.names_branches,
             Outcome::WouldRemove | Outcome::Removed => false,
         };
         !self.errors.is_empty() || self.worktrees.iter().any(is_failure)
@@ -180,7 +180,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
         worktrees: Vec::new(),
         errors: Vec::new(),
         warnings,
-        is_named: !request.branches.is_empty(),
+        names_branches: !request.branches.is_empty(),
     };
     for (path, looked) in paths.iter().zip(looked) {
         match looked {

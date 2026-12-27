@@ -51,6 +51,12 @@ impl Listing {
     }
 }
 
+/// Whether one of these is the Worktree of this branch. The main worktree is none.
+pub fn has_worktree(worktrees: &[ListedWorktree], branch: &str) -> bool {
+    let mut worktrees = worktrees.iter();
+    worktrees.any(|worktree| !worktree.is_main && worktree.branch.as_deref() == Some(branch))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Worktree {
     pub branch: String,

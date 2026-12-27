@@ -106,6 +106,16 @@ fn a_late_forget_does_nothing_if_the_branch_has_a_worktree_again() {
 }
 
 #[test]
+fn a_branch_in_the_main_worktree_has_no_worktree_again() {
+    let sandbox = with_records();
+    remove_worktree(&sandbox);
+    git(&sandbox, &["checkout", "--quiet", "feature"]);
+    let run = forget(&sandbox, &[]);
+    assert_eq!(run.json()["has_worktree"], false);
+    assert_eq!(forgotten(&run), json!([["window:1"], null, [], []]));
+}
+
+#[test]
 fn close_tab_closes_the_tabs_of_the_removed_worktree() {
     // Where the shell in the Tab is by then.
     for (folder, closes) in [

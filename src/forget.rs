@@ -10,8 +10,8 @@ use crate::error::Error;
 use crate::project;
 use crate::reconcile::{self, Stale};
 use crate::state::{State, Store};
-use crate::tabs;
-use crate::wt::{ListedWorktree, Wt};
+use crate::tabs::{self, ToClose};
+use crate::wt::{self, Wt};
 
 pub struct Request<'a> {
     /// The Project, if not the one moira runs in.
@@ -64,8 +64,7 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
     };
     // Not `list`, which gives up too soon for a hook that nobody runs again.
     let worktrees = Wt::find()?.worktrees(&project)?;
-    let is_its = |worktree: &ListedWorktree| worktree.branch.as_deref() == Some(branch);
-    if worktrees.iter().any(is_its) {
+    if wt::has_worktree(&worktrees, branch) {
         forgotten.has_worktree = true;
         return Ok(forgotten);
     }
@@ -75,19 +74,11 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
     {
         forgotten.issue.clone_from(&records.issue);
     }
-    let mut closing = Vec::new();
-    if request.close_tabs {
-        match tabs::read(&records.tabs) {
-            Ok(open) => {
-                (closing, forgotten.warnings) =
-                    tabs::choose_to_close(open.unwrap_or_default(), None);
-            }
-            Err(reason) => {
-                let warning = tabs::cant_close(&records.tabs.join(", "), &reason);
-                forgotten.warnings.push(warning);
-            }
-        }
-    }
+    let found = if request.close_tabs {
+        tabs::find_to_close(&records.tabs, None)
+    } else {
+        ToClose::default()
+    };
     // First, because closing a Tab can end moira too.
     let stale = Stale {
         project,
@@ -96,8 +87,9 @@ pub fn forget(config: &Config, request: &Request) -> Result<Forgotten, Error> {
         tabs: forgotten.tabs.clone(),
     };
     reconcile::forget(&store, &[stale])?;
-    let closed = tabs::close(&closing);
+    let closed = tabs::close(&found.tabs);
     forgotten.closed_tabs = closed.tabs;
+    forgotten.warnings = found.warnings;
     forgotten.warnings.extend(closed.warnings);
     Ok(forgotten)
 }

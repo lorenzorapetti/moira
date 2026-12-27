@@ -1151,9 +1151,9 @@ fn cleanup(
         } else if !plan.report.worktrees.is_empty() {
             print(&"Nothing was removed");
             // Then the branches the user named are kept.
-            let is_named = plan.report.is_named;
+            let names_branches = plan.report.names_branches;
             return Ok(ExitCode::from(u8::from(
-                is_named || plan.report.has_failed(),
+                names_branches || plan.report.has_failed(),
             )));
         }
     }
@@ -1180,18 +1180,26 @@ fn choose_for_projects(plan: &Plan, hooks: Hooks, asks: bool) -> BTreeMap<String
 }
 
 fn choose_for_project(plan: &Plan, project: &str, asks: bool) -> HookChoice {
-    let hooks = match plan.unapproved_hooks(project) {
-        Ok(hooks) if hooks.is_empty() => return HookChoice::Use(Hooks::Approved),
-        Ok(hooks) => hooks,
-        // `wt` itself refuses to run them unapproved, and says why.
-        Err(_) => return HookChoice::Use(Hooks::Approved),
-    };
-    if !asks {
-        return HookChoice::Keep;
-    }
     let mut entries = plan.report.worktrees.iter();
     let entry = entries.find(|entry| entry.project_path == project);
     let name = entry.map_or(project, |entry| &entry.project);
+    let hooks = match plan.unapproved_hooks(project) {
+        Ok(hooks) if hooks.is_empty() => return HookChoice::Use(Hooks::Approved),
+        Ok(hooks) => hooks,
+        Err(error) => {
+            // The plan is already on the screen, without this.
+            if asks {
+                eprintln!(
+                    "warning: {name}: can't read the hooks, so its Worktrees are kept: {}",
+                    error.message
+                );
+            }
+            return HookChoice::keep_unreadable(&error);
+        }
+    };
+    if !asks {
+        return HookChoice::keep_unapproved();
+    }
     print(&format_args!("{name} has hooks nobody approved:"));
     for hook in &hooks {
         print(&format_args!("  {hook}"));
@@ -1200,7 +1208,7 @@ fn choose_for_project(plan: &Plan, project: &str, asks: bool) -> HookChoice {
     match ask(&prompt).as_deref() {
         Some("r" | "run") => HookChoice::Run(hooks),
         Some("s" | "skip") => HookChoice::Use(Hooks::Skip),
-        _ => HookChoice::Keep,
+        _ => HookChoice::keep_unapproved(),
     }
 }
 
