@@ -37,26 +37,50 @@ exit 1
 
 $ moira list --json
 {
+  "dashboard": {
+    "accounts": [
+      "lab"
+    ],
+    "current_cycle": false
+  },
   "folders": [],
   "projects": [
     {
+      "account": "lab",
       "branch": "main",
       "error": null,
       "issues": [
         {
+          "assignees": [
+            "Ada Lovelace"
+          ],
           "category": "Open",
+          "is_in_current_cycle": null,
           "key": "MOIRA-9",
           "kind": "open",
+          "labels": [
+            "bug",
+            "api"
+          ],
+          "priority": "high",
           "state": "Todo",
           "title": "Write the guide",
+          "updated_at": 1767323045000,
           "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000109?workspace=01a00000-0000-7000-8000-000000000001"
         },
         {
+          "assignees": [
+            "Ada Lovelace"
+          ],
           "category": "Review",
+          "is_in_current_cycle": null,
           "key": "MOIRA-6",
           "kind": "started",
+          "labels": [],
+          "priority": null,
           "state": "In Progress",
           "title": "Domain model",
+          "updated_at": 1767323045000,
           "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
         }
       ],
@@ -78,6 +102,7 @@ $ moira list --json
             "key": "MOIRA-404",
             "shared": false
           },
+          "mismatch": null,
           "path": "[sandbox]/home/moira.moira-404",
           "pr": null,
           "pr_lookup": {
@@ -88,15 +113,23 @@ $ moira list --json
         {
           "branch": "moira-6-model",
           "issue": {
+            "assignees": [
+              "Ada Lovelace"
+            ],
             "category": "Review",
             "guess": true,
+            "is_in_current_cycle": null,
             "key": "MOIRA-6",
             "kind": "started",
+            "labels": [],
+            "priority": null,
             "shared": false,
             "state": "In Progress",
             "title": "Domain model",
+            "updated_at": 1767323045000,
             "url": "https://orbit.example.com/tasks/01a00000-0000-7000-8000-000000000106?workspace=01a00000-0000-7000-8000-000000000001"
           },
+          "mismatch": null,
           "path": "[sandbox]/home/moira.moira-6-model",
           "pr": null,
           "pr_lookup": {

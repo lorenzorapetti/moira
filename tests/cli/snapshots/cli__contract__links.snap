@@ -13,9 +13,16 @@ exit 0
 
 $ moira list --json
 {
+  "dashboard": {
+    "accounts": [
+      "work"
+    ],
+    "current_cycle": false
+  },
   "folders": [],
   "projects": [
     {
+      "account": "work",
       "branch": "main",
       "error": null,
       "issues": [],
@@ -33,6 +40,7 @@ $ moira list --json
             "key": "ENG-12",
             "shared": true
           },
+          "mismatch": null,
           "path": "[sandbox]/home/moira.eng-12-login",
           "pr": null,
           "pr_lookup": {
@@ -47,6 +55,7 @@ $ moira list --json
             "key": "ENG-12",
             "shared": true
           },
+          "mismatch": null,
           "path": "[sandbox]/home/moira.feature",
           "pr": null,
           "pr_lookup": {
@@ -57,6 +66,7 @@ $ moira list --json
         {
           "branch": "other",
           "issue": null,
+          "mismatch": null,
           "path": "[sandbox]/home/moira.other",
           "pr": null,
           "pr_lookup": {

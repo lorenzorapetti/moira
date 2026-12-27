@@ -452,11 +452,22 @@ impl Serialize for Write {
 }
 
 /// `moira start`: Starts an Issue without a Worktree. It never writes the state,
-/// so it doesn't add the Project moira runs in either.
-pub fn start(config: &Config, project: Option<&str>, key: &str) -> Result<Report, Error> {
+/// so it doesn't add the Project moira runs in either. Several Projects share the Issue.
+pub fn start(config: &Config, projects: &[String], key: &str) -> Result<Report, Error> {
     let state = project::load(config, &Store::open()?)?;
-    let project = project::find_for(config, &state, project, key)?;
+    let projects = project::find_all_for(config, &state, projects, key)?;
+    let project = projects[0].clone();
     let key = links::parse_key(config, &project, key)?;
+    let mut others = projects.iter();
+    if others.any(|other| !config.starts_alike(&project, other)) {
+        let names = projects.iter().map(|path| project::name(config, path));
+        let names: Vec<&str> = names.collect();
+        let message = format!(
+            "{} share {key} and Start it differently: make its Worktree to choose one of them",
+            names.join(", ")
+        );
+        return Err(Error::new(Kind::Usage, message));
+    }
     let writes = run(config, &project, &key);
     let warnings = writes.warning().into_iter().collect();
     Ok(Report {

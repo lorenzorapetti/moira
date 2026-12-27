@@ -3,13 +3,12 @@
 mod files;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::Time;
@@ -17,13 +16,12 @@ use crate::error::Error;
 use crate::forge::{self, Location, Repository};
 use crate::github;
 use crate::issue_key::KeyFormat;
-use crate::keys::Keys;
 use crate::token::{self, Service, Token};
 use crate::tracker::Issue;
 use crate::xdg;
 
 use files::Files;
-pub use files::{Place, Problem};
+use files::Problem;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,8 +53,6 @@ pub struct Config {
     /// By the path of the Project's main worktree.
     #[serde(default, rename = "project")]
     projects: BTreeMap<AbsolutePath, Binding>,
-    #[serde(default)]
-    pub keys: Keys,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -88,28 +84,17 @@ pub struct Interval(pub Option<Duration>);
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dashboard {
-    #[serde(default)]
-    pub layout: Layout,
     /// Whether it starts with only the Issues of the current cycle.
     #[serde(default)]
     pub current_cycle: bool,
-    /// The views that come first: names of accounts, and `WORKTREES`.
+    /// The accounts that come first, by name. `WORKTREES` can be among them.
     #[serde(default)]
-    pub view_order: Vec<Text>,
+    view_order: Vec<Text>,
 }
 
-/// The name of the view with the Worktrees, whatever the case.
-pub const WORKTREES: &str = "worktrees";
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, ValueEnum)]
-#[serde(rename_all = "snake_case")]
-pub enum Layout {
-    /// One line for each Worktree
-    #[default]
-    Table,
-    /// A list with a pane about the selected Worktree
-    Detail,
-}
+/// It was the name of a view of the dashboard in the terminal. It means nothing any
+/// more, but the configs that have it should go on working.
+const WORKTREES: &str = "worktrees";
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -242,19 +227,6 @@ impl Config {
         Self::of(&own_files()?)
     }
 
-    /// The same config, which reads its tokens again.
-    pub fn with_unread_tokens(&self) -> Self {
-        let mut config = self.clone();
-        for account in config.accounts.values_mut() {
-            account.token = OnceLock::new();
-        }
-        config.default_forge.token = OnceLock::new();
-        for forge in config.forges.values_mut() {
-            forge.token = OnceLock::new();
-        }
-        config
-    }
-
     /// Checks a file and those it includes: it can be meant for another machine, so
     /// the paths and tokens it names don't matter, and included files can be missing.
     pub fn check(file: &Path) -> Result<(), Error> {
@@ -374,7 +346,6 @@ impl Config {
 
     /// Refuses what is wrong whatever a missing file has.
     fn validate(&self) -> Result<(), Problem> {
-        self.keys.validate_names()?;
         for (Text(name), account) in &self.accounts {
             one_token_source(account.token_file.as_ref(), account.token_command.as_ref())
                 .map_err(|problem| problem.in_table(&["tracker", name]))?;
@@ -389,7 +360,6 @@ impl Config {
     /// Refuses what a missing file could add or replace, so this is only for a config
     /// with all its files.
     fn validate_whole(&self) -> Result<(), Problem> {
-        self.keys.validate_uses()?;
         for (Text(name), account) in &self.accounts {
             if let Some(field) = account.missing_field() {
                 let problem = Problem::new(format!("{field} is missing"));
@@ -420,6 +390,21 @@ impl Config {
             }
             None => Ok(()),
         }
+    }
+
+    /// The accounts these Projects use, in the order of the dashboard: those in
+    /// `view_order` first, and then the others by name.
+    pub fn order_accounts<'a>(&self, used: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let place = |account: &str| {
+            let mut order = self.dashboard.view_order.iter();
+            order
+                .position(|name| name.as_str() == account)
+                .unwrap_or(usize::MAX)
+        };
+        let accounts: BTreeSet<&str> = used.collect();
+        let mut accounts: Vec<_> = accounts.into_iter().map(str::to_owned).collect();
+        accounts.sort_by_key(|account| place(account));
+        accounts
     }
 
     fn validate_categories(&self, StateMap(map): &StateMap) -> Result<(), Problem> {
@@ -981,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_is_read_once_unless_asked_again() {
+    fn a_token_is_read_once() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("token");
         fs::write(&file, "first\n").unwrap();
@@ -993,10 +978,6 @@ mod tests {
         fs::write(&file, "second\n").unwrap();
         assert_eq!(account.token().unwrap().secret(), "first");
         assert!(!format!("{config:?}").contains("first"));
-
-        let config = config.with_unread_tokens();
-        let account = config.accounts.values().next().unwrap();
-        assert_eq!(account.token().unwrap().secret(), "second");
     }
 
     #[test]

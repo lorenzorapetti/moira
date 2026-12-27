@@ -12,7 +12,7 @@ use serde::Serialize;
 
 pub use crate::cache::standing::Due;
 use crate::cache::standing::Outcome;
-use crate::cache::{Found, IssueList, Refresh, SourceId, TrackerFile, TrackerSource};
+use crate::cache::{Found, Refresh, SourceId, TrackerFile, TrackerSource};
 use crate::clock;
 use crate::config::{Config, Text, TrackerOf};
 use crate::error::{Error, Kind};
@@ -22,7 +22,7 @@ use crate::parallel;
 use crate::project;
 pub use crate::refresh::turn::{ByDaemon, Trigger};
 use crate::refresh::turn::{LeftOut, Turn};
-use crate::state::{self, State, Store};
+use crate::state::{self, Store};
 use crate::tracker::{self, Tracker};
 use crate::worktrees::{self, Worktrees};
 use crate::wt::Wt;
@@ -58,67 +58,15 @@ impl Refreshed {
 struct Wanted<'a> {
     path: &'a str,
     tracker: TrackerOf<'a>,
-    /// The Issues of its Worktrees, unless it is about everybody's.
+    /// The Issues of its Worktrees.
     keys: Vec<String>,
-}
-
-/// What to refresh, for whom.
-pub struct Job<'a> {
-    pub config: &'a Config,
-    /// The paths of the Projects.
-    pub projects: &'a [&'a str],
-    pub target: Target,
-    pub trigger: Trigger<'a>,
-    /// Reads the state again, once a source's turn has come.
-    pub read_state: &'a (dyn Fn() -> Result<State, Error> + Sync),
-    pub on_progress: &'a (dyn Fn(Progress) + Sync),
-}
-
-/// What a refresh fetches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// My Issues, those of the Worktrees, and the PRs.
-    Usual,
-    Prs,
-    /// Everybody's Issues, which the usual refresh leaves out.
-    EveryIssue,
-}
-
-impl Target {
-    /// What to ask the Trackers for. None if it is nothing.
-    fn issues(self) -> Option<IssueList> {
-        match self {
-            Self::Usual => Some(IssueList::Mine),
-            Self::Prs => None,
-            Self::EveryIssue => Some(IssueList::EveryIssue),
-        }
-    }
-}
-
-/// What a refresh is at, with the path of a Project. Each of its sources says both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Progress<'a> {
-    /// The Project is among those whose turn it is with a source.
-    Began(&'a str),
-    /// What the source said about it is in the cache, or nothing came of it.
-    Ended(&'a str),
-}
-
-/// Says that a Project is being fetched, until it is dropped.
-struct Fetching<'a> {
-    project: &'a str,
-    on_progress: &'a (dyn Fn(Progress) + Sync),
-}
-
-impl Drop for Fetching<'_> {
-    fn drop(&mut self) {
-        (self.on_progress)(Progress::Ended(self.project));
-    }
 }
 
 /// What the refreshes of all sources share.
 struct Context<'a> {
-    job: &'a Job<'a>,
+    config: &'a Config,
+    trigger: Trigger<'a>,
+    store: &'a Store,
     /// Found only once a source is due.
     wt: LazyLock<Result<Wt, Error>>,
     /// The Projects whose `wt` failure was reported already.
@@ -126,15 +74,6 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// Says that this Project is being fetched, for as long as the result lives.
-    fn fetching<'s>(&'s self, project: &'s str) -> Fetching<'s> {
-        (self.job.on_progress)(Progress::Began(project));
-        Fetching {
-            project,
-            on_progress: self.job.on_progress,
-        }
-    }
-
     /// Lists the Worktrees of the Project at this path, and warns once if `wt`
     /// failed.
     fn worktrees(&self, path: &str) -> Worktrees {
@@ -142,7 +81,7 @@ impl Context<'_> {
         if let Some(error) = &read.failure {
             let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
             if warned.insert(path.to_owned()) {
-                let name = project::name(self.job.config, path);
+                let name = project::name(self.config, path);
                 eprintln!("warning: {name}: {}", error.message);
             }
         }
@@ -159,52 +98,34 @@ pub fn refresh(
     trigger: Trigger,
 ) -> Result<Vec<Refreshed>, Error> {
     let store = Store::open()?;
-    let read_state = || project::load_quietly(config, &store);
     let state = match trigger {
         Trigger::Typed { .. } => project::load(config, &store)?,
-        Trigger::Automatic { .. } => read_state()?,
+        Trigger::Automatic { .. } => project::load_quietly(config, &store)?,
     };
-    run(&Job {
-        config,
-        projects: &project::select(config, &state, project)?,
-        target: Target::Usual,
-        trigger,
-        read_state: &read_state,
-        on_progress: &|_| {},
-    })
-}
-
-/// The same for whoever shows what it is at.
-pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
-    let config = job.config;
+    let projects = project::select(config, &state, project)?;
     let mut sources: BTreeMap<&Text, Vec<(&str, TrackerOf)>> = BTreeMap::new();
-    let list = job.target.issues();
-    if list.is_some() {
-        for (path, tracker) in tracker::of_projects(config, job.projects) {
-            let projects = sources.entry(tracker.name).or_default();
-            projects.push((path, tracker));
-        }
+    for (path, tracker) in tracker::of_projects(config, &projects) {
+        let projects = sources.entry(tracker.name).or_default();
+        projects.push((path, tracker));
     }
     let mut forges: BTreeMap<&str, Vec<(&str, ForgeOf)>> = BTreeMap::new();
-    if job.target != Target::EveryIssue {
-        for (path, forge) in forge::of_projects(config, job.projects) {
-            forges.entry(forge.host).or_default().push((path, forge));
-        }
+    for (path, forge) in forge::of_projects(config, &projects) {
+        forges.entry(forge.host).or_default().push((path, forge));
     }
     if sources.is_empty() && forges.is_empty() {
         return Ok(Vec::new());
     }
     let context = &Context {
-        job,
+        config,
+        trigger,
+        store: &store,
         wt: LazyLock::new(Wt::find),
         warned: Mutex::default(),
     };
     thread::scope(|scope| {
-        let trackers = list.into_iter().flat_map(|list| {
-            let sources = sources.values();
-            sources
-                .map(move |projects| scope.spawn(move || refresh_tracker(context, list, projects)))
-        });
+        let trackers = sources
+            .values()
+            .map(|projects| scope.spawn(|| refresh_tracker(context, projects)));
         let forges = forges
             .values()
             .map(|projects| scope.spawn(move || Ok(prs::refresh(context, projects))));
@@ -220,10 +141,10 @@ pub fn run(job: &Job) -> Result<Vec<Refreshed>, Error> {
 /// Reads which Issues the Worktrees of these Projects are for.
 fn read_wanted<'a>(
     context: &Context,
-    list: IssueList,
     projects: &[(&'a str, TrackerOf<'a>)],
 ) -> Result<Vec<Wanted<'a>>, Error> {
-    let state = (context.job.read_state)()?;
+    // Again, now that the turn of the source has come.
+    let state = project::load_quietly(context.config, context.store)?;
     let known: Vec<_> = projects
         .iter()
         .filter_map(|(path, tracker)| Some((*path, *tracker, state.projects.get(*path)?)))
@@ -231,16 +152,13 @@ fn read_wanted<'a>(
     Ok(parallel::map(&known, |&(path, tracker, records)| Wanted {
         path,
         tracker,
-        keys: match list {
-            IssueList::Mine => worktree_issues(context, path, records),
-            IssueList::EveryIssue => Vec::new(),
-        },
+        keys: worktree_issues(context, path, records),
     }))
 }
 
 /// The keys of the Issues of a Project's Worktrees, stored or guessed.
 fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> Vec<String> {
-    let config = context.job.config;
+    let config = context.config;
     let format = config.key_format(path);
     let mut keys: Vec<String> = context
         .worktrees(path)
@@ -256,11 +174,10 @@ fn worktree_issues(context: &Context, path: &str, records: &state::Project) -> V
     keys
 }
 
-/// Refreshes a list of Issues of one Tracker account for these Projects, which all have
+/// Refreshes the Issues of one Tracker account for these Projects, which all have
 /// it, one after the other. Each is saved as it arrives. None if there is nothing to do.
 fn refresh_tracker(
     context: &Context,
-    list: IssueList,
     projects: &[(&str, TrackerOf)],
 ) -> Result<Option<Refreshed>, Error> {
     let source = projects[0].1;
@@ -276,21 +193,20 @@ fn refresh_tracker(
         let mut chosen = projects.to_vec();
         let standing = &cached.standing;
         context
-            .job
             .trigger
             .choose(standing, &mut chosen, |(path, tracker)| {
-                Some(cached.project(path, tracker.scope)?.last_of(list))
+                Some(&cached.project(path, tracker.scope)?.last)
             });
         chosen
     };
     let is_due = || !choose(&file.load()).is_empty();
     let token = || source.account.token();
-    match context.job.trigger.leaves_out(&id, is_due, token) {
+    match context.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return Ok(None),
         Some(LeftOut::NoToken(error)) => return Ok(Some(Refreshed::without_token(id, error))),
         None => {}
     }
-    let turn = match Turn::take(context.job.trigger, file.source_file(), id.kind) {
+    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
         Ok(Some(turn)) => turn,
         Ok(None) => return Ok(None),
         Err(error) => return Ok(Some(report(Some(error), Vec::new()))),
@@ -300,13 +216,9 @@ fn refresh_tracker(
     if projects.is_empty() {
         return Ok(None);
     }
-    let mut fetching: BTreeMap<&str, Fetching> = projects
-        .iter()
-        .map(|(path, _)| (*path, context.fetching(path)))
-        .collect();
     // Only now, so that a refresh that waited for another one knows and fetches
     // nothing older than that one did.
-    let wanted = read_wanted(context, list, &projects)?;
+    let wanted = read_wanted(context, &projects)?;
     // What the Tracker answered, once it was asked.
     let mut outcome: Option<Outcome> = None;
     let mut has_answered = false;
@@ -315,11 +227,9 @@ fn refresh_tracker(
     // Why there is no use in asking for the next Project.
     let mut down: Option<Error> = None;
     for wanted in &wanted {
-        // Until the end of this turn, however it ends.
-        let _fetching = fetching.remove(wanted.path);
         let scope = wanted.tracker.scope;
         let fetched = cached.project(wanted.path, scope);
-        if turn.was_done(fetched.map(|fetched| fetched.last_of(list)))
+        if turn.was_done(fetched.map(|fetched| &fetched.last))
             && cached.has_asked_for(wanted.path, scope, &wanted.keys)
         {
             let issues = wanted
@@ -338,7 +248,7 @@ fn refresh_tracker(
         let tracker = down.clone().map_or_else(connect, Err);
         let (result, facts) = match &tracker {
             Ok(tracker) => {
-                let result = fetch(context.job.config, tracker.as_ref(), list, wanted);
+                let result = fetch(context.config, tracker.as_ref(), wanted);
                 (result, Some(tracker.facts()))
             }
             Err(error) => (Err(error.clone()), None),
@@ -367,7 +277,6 @@ fn refresh_tracker(
         let refresh = Refresh {
             project: wanted.path,
             scope,
-            list,
             began,
             result,
         };
@@ -393,18 +302,10 @@ fn warning(issue: &Result<tracker::Issue, Error>) -> Option<String> {
     (error.kind == Kind::NotFound).then(|| error.message.clone())
 }
 
-/// Fetches the Issues of this list that aren't done or cancelled, and the wanted ones.
+/// Fetches my Issues that aren't done or cancelled, and the wanted ones.
 /// It fails only without the list.
-fn fetch(
-    config: &Config,
-    tracker: &dyn Tracker,
-    list: IssueList,
-    wanted: &Wanted,
-) -> Result<Found, Error> {
-    let mut issues = match list {
-        IssueList::Mine => tracker.list_mine()?,
-        IssueList::EveryIssue => tracker.list_all()?,
-    };
+fn fetch(config: &Config, tracker: &dyn Tracker, wanted: &Wanted) -> Result<Found, Error> {
+    let mut issues = tracker.list_mine()?;
     issues.retain(|issue| {
         wanted.keys.contains(&issue.key) || !config.is_done_or_cancelled(wanted.path, issue)
     });

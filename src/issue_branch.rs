@@ -1,4 +1,8 @@
-//! Which branch `moira open KEY` opens for an Issue, and which one the dashboard suggests.
+//! Which branch `moira open KEY` opens for an Issue, and which one `moira suggest` suggests.
+
+use std::path::Path;
+
+use serde::Serialize;
 
 use crate::cache::TrackerFile;
 use crate::clock;
@@ -6,8 +10,9 @@ use crate::config::{Config, TrackerOf};
 use crate::error::{Error, Kind};
 use crate::issue_key;
 use crate::links;
+use crate::parallel;
 use crate::project;
-use crate::state::{self, State};
+use crate::state::{self, State, Store};
 use crate::tracker::{self, Issue, Tracker};
 use crate::wt::{Listing, Wt};
 
@@ -147,7 +152,7 @@ fn ask_for_name(
 }
 
 /// Fails if the branch for the Issue is linked to another one.
-pub fn check_not_taken(asked: &Asked, branch: &str) -> Result<(), Error> {
+fn check_not_taken(asked: &Asked, branch: &str) -> Result<(), Error> {
     let key = asked.key;
     let linked = asked.records.issue_key(branch);
     if let Some(other) = linked.filter(|other| *other != key)
@@ -163,35 +168,107 @@ pub fn check_not_taken(asked: &Asked, branch: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// What to call the branch of an Issue's first Worktree, for the user to change.
-#[derive(Debug)]
-pub struct Suggested {
-    pub name: String,
-    /// Why the Tracker couldn't say its own name.
-    pub failure: Option<Error>,
+/// What `moira suggest` says about an Issue that Projects of one Tracker share.
+#[derive(Serialize)]
+pub struct Suggestion {
+    pub key: String,
+    /// What to call the branch of its first Worktree. None if it has one.
+    pub branch: Option<String>,
+    /// The Worktree it has in one of the Projects.
+    pub worktree: Option<InProject>,
+    pub projects: Vec<Linked>,
+    pub warnings: Vec<String>,
 }
 
-/// Suggests a branch for an Issue that any of these Projects can get a Worktree for.
-/// They share its Tracker.
-pub fn suggest(config: &Config, projects: &[String], key: &str, title: &str) -> Suggested {
-    let source = projects.first().and_then(|project| config.tracker(project));
-    let suggested = source.map_or(Ok(None), |source| {
-        let tracker = tracker::connect_if_allowed(&source, None)?;
-        ask_for_name(&source, tracker.as_ref(), key)
+/// A branch in a Project.
+#[derive(Serialize)]
+pub struct InProject {
+    /// The Project's name.
+    pub project: String,
+    pub project_path: String,
+    pub branch: String,
+}
+
+/// The branch still linked to the Issue in a Project, which goes before the suggested
+/// name. None too if there are several: the user has to name one.
+#[derive(Serialize)]
+pub struct Linked {
+    /// The Project's name.
+    pub project: String,
+    pub project_path: String,
+    pub linked: Option<String>,
+}
+
+/// Suggests a branch for an Issue that any of these Projects, given by name or path, can
+/// get a Worktree for. Without one, it is the Project moira runs in.
+pub fn suggest(config: &Config, projects: &[String], key: &str) -> Result<Suggestion, Error> {
+    let state = project::load(config, &Store::open()?)?;
+    let projects = project::find_all_for(config, &state, projects, key)?;
+    let first = &projects[0];
+    let key = links::parse_key(config, first, key)?;
+    let linked = projects.iter().map(|path| Linked {
+        project: project::name(config, path).to_owned(),
+        project_path: path.clone(),
+        linked: linked_branch(&state, path, &key),
     });
-    let (name, failure) = match suggested {
-        Ok(name) => (name, None),
-        Err(error) => (None, Some(error)),
+    let mut suggestion = Suggestion {
+        branch: None,
+        worktree: find_in_any(config, &state, &projects, &key)?,
+        projects: linked.collect(),
+        warnings: Vec::new(),
+        key,
     };
-    Suggested {
-        name: name.unwrap_or_else(|| issue_key::branch_name(key, title)),
-        failure,
+    if suggestion.worktree.is_some() {
+        return Ok(suggestion);
     }
+    let key = &suggestion.key;
+    let source = config.tracker(first).expect("a key is of a Tracker");
+    let cached = TrackerFile::of(&source).load();
+    let title = match cached.issue(source.scope, key) {
+        Some(Ok(issue)) => issue.title.clone(),
+        _ => fetch(config, first, key)?.1.title,
+    };
+    let suggested = tracker::connect_if_allowed(&source, None)
+        .and_then(|tracker| ask_for_name(&source, tracker.as_ref(), key));
+    let name = suggested.unwrap_or_else(|error| {
+        let warning = format!("the Tracker suggested no name: {}", error.message);
+        suggestion.warnings.push(warning);
+        None
+    });
+    suggestion.branch = Some(name.unwrap_or_else(|| issue_key::branch_name(key, &title)));
+    Ok(suggestion)
 }
 
-/// The branch still linked to the Issue in this Project, which goes before a suggested
-/// name. None if there are several: the user has to name one.
-pub fn linked_branch(state: &State, project: &str, key: &str) -> Option<String> {
+/// A Worktree for this Issue in any of these Projects, by a stored link or a guess.
+fn find_in_any(
+    config: &Config,
+    state: &State,
+    projects: &[String],
+    key: &str,
+) -> Result<Option<InProject>, Error> {
+    let wt = Wt::find()?;
+    let found = parallel::map(projects, |path| {
+        let is_there = project::exists(Path::new(path));
+        let Some(records) = state.projects.get(path).filter(|_| is_there) else {
+            return Ok(None);
+        };
+        let listing = wt.list(path)?;
+        let is_for_issue = |branch: &&str| {
+            let link = links::of(config, path, records, branch);
+            link.is_some_and(|link| link.key == key)
+        };
+        let branch = listing.branches().find(is_for_issue);
+        Ok(branch.map(|branch| InProject {
+            project: project::name(config, path).to_owned(),
+            project_path: path.clone(),
+            branch: branch.to_owned(),
+        }))
+    });
+    let found: Vec<_> = found.into_iter().collect::<Result<_, Error>>()?;
+    Ok(found.into_iter().flatten().next())
+}
+
+fn linked_branch(state: &State, project: &str, key: &str) -> Option<String> {
     let asked = Asked {
         project,
         records: state.projects.get(project)?,
@@ -199,6 +276,26 @@ pub fn linked_branch(state: &State, project: &str, key: &str) -> Option<String> 
         named: None,
     };
     find_linked(&asked).ok()?
+}
+
+/// Fails if this branch can't get the first Worktree of the Issue.
+pub fn check_new(config: &Config, wt: &Wt, asked: &Asked, branch: &str) -> Result<(), Error> {
+    let key = asked.key;
+    check_not_taken(asked, branch)?;
+    let listing = wt.list(asked.project)?;
+    if let Some(existing) = find_worktree(config, asked, &listing)? {
+        let message = format!("{key} already has a Worktree: {existing}");
+        return Err(Error::new(Kind::Usage, message));
+    }
+    // A Start needs a new one.
+    if listing.has_worktree(branch) {
+        let message = format!(
+            "{branch} already has a Worktree: choose another name, or link it to {key} with \
+             `moira link` first"
+        );
+        return Err(Error::new(Kind::Usage, message));
+    }
+    Ok(())
 }
 
 /// Fetches the Issue from its Tracker, and caches it.

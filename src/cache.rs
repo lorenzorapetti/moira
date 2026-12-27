@@ -207,11 +207,6 @@ pub struct LastRefresh {
 }
 
 impl LastRefresh {
-    /// Whether it failed to fetch something that was last fetched at this time, if ever.
-    pub fn has_missed(&self, fetched: Option<Time>) -> bool {
-        self.error.is_some() && fetched.is_none_or(|at| self.tried.is_none_or(|tried| at < tried))
-    }
-
     /// Notes what came of a refresh that began at this time.
     fn note(&mut self, began: Time, result: &Result<Found, Error>) {
         self.tried = Some(began);
@@ -235,18 +230,6 @@ pub struct Fetched {
     pub mine: Vec<String>,
     /// The keys of the Issues of its Worktrees that aren't among mine.
     others: Vec<String>,
-    /// Everybody's Issues, which are only fetched while the dashboard shows them.
-    #[serde(default)]
-    pub every_issue: EveryIssue,
-}
-
-/// Everybody's Issues of one Project that aren't done or cancelled.
-#[derive(Default, Deserialize, Serialize)]
-pub struct EveryIssue {
-    #[serde(flatten)]
-    pub last: LastRefresh,
-    /// Their keys, in the Tracker's order.
-    pub keys: Vec<String>,
 }
 
 /// An Issue, or why it can't be read, as it was at this time.
@@ -256,21 +239,11 @@ struct Dated {
     issue: Result<Issue, Error>,
 }
 
-/// Which list of Issues a refresh asks a Tracker for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IssueList {
-    /// Mine, with the other Issues of the Worktrees.
-    Mine,
-    /// Everybody's, which the usual refresh leaves out.
-    EveryIssue,
-}
-
 /// How the refresh of one Project went.
 pub struct Refresh<'a> {
     /// The path of its main worktree.
     pub project: &'a str,
     pub scope: &'a [Text],
-    pub list: IssueList,
     /// When it began to ask the source.
     pub began: Time,
     pub result: Result<Found, Error>,
@@ -278,7 +251,7 @@ pub struct Refresh<'a> {
 
 /// What a refresh found for one Project.
 pub struct Found {
-    /// Those of the list it asked for.
+    /// Mine.
     pub issues: Vec<Issue>,
     /// The other Issues of its Worktrees, by the key moira asked for.
     pub others: Vec<(String, Result<Issue, Error>)>,
@@ -335,16 +308,6 @@ impl Found {
     }
 }
 
-impl Fetched {
-    /// How the last refresh of this list went.
-    pub fn last_of(&self, list: IssueList) -> &LastRefresh {
-        match list {
-            IssueList::Mine => &self.last,
-            IssueList::EveryIssue => &self.every_issue.last,
-        }
-    }
-}
-
 impl TrackerSource {
     /// Whether the last refresh of a Project also asked for these Issues.
     pub fn has_asked_for(&self, path: &str, scope: &[Text], keys: &[String]) -> bool {
@@ -367,11 +330,6 @@ impl TrackerSource {
         dated.map(|dated| &dated.issue)
     }
 
-    /// When what `issue` says was fetched.
-    pub fn issue_fetched(&self, scope: &[Text], key: &str) -> Option<Time> {
-        Some(self.issues.get(&issue_id(scope, key))?.at)
-    }
-
     /// Adds what a refresh got for a Project. Whatever is newer than its
     /// beginning stays, such as the result of a Start in the meantime. So does an
     /// Issue it couldn't read.
@@ -379,29 +337,19 @@ impl TrackerSource {
         let Refresh {
             project: path,
             scope,
-            list,
             began,
             result,
         } = refresh;
         let project = self.project_mut(path, scope);
-        let (last, keys) = match list {
-            IssueList::Mine => (&mut project.last, &mut project.mine),
-            IssueList::EveryIssue => {
-                let every = &mut project.every_issue;
-                (&mut every.last, &mut every.keys)
-            }
-        };
-        if last.at.is_some_and(|at| is_newer(at, began, now)) {
+        if project.last.at.is_some_and(|at| is_newer(at, began, now)) {
             return;
         }
-        last.note(began, &result);
+        project.last.note(began, &result);
         let Ok(Found { issues, others }) = result else {
             return;
         };
-        *keys = issues.iter().map(|issue| issue.key.clone()).collect();
-        if list == IssueList::Mine {
-            project.others = others.iter().map(|(key, _)| key.clone()).collect();
-        }
+        project.mine = issues.iter().map(|issue| issue.key.clone()).collect();
+        project.others = others.iter().map(|(key, _)| key.clone()).collect();
         let issues = issues.into_iter();
         let issues = issues.map(|issue| (issue.key.clone(), Ok(issue)));
         for (key, issue) in issues.chain(others) {
@@ -429,7 +377,6 @@ impl TrackerSource {
         let used: BTreeSet<String> = projects
             .flat_map(|project| {
                 let keys = project.mine.iter().chain(&project.others);
-                let keys = keys.chain(&project.every_issue.keys);
                 keys.map(|key| issue_id(&project.scope, key))
             })
             .collect();
@@ -662,7 +609,6 @@ mod tests {
             url: String::new(),
             state: state.to_owned(),
             native_kind: StateKind::Open,
-            position: None,
             is_in_current_cycle: None,
             extra: crate::tracker::Extra::default(),
         }
@@ -680,17 +626,8 @@ mod tests {
         Refresh {
             project,
             scope: &[],
-            list: IssueList::Mine,
             began,
             result,
-        }
-    }
-
-    /// The same for everybody's Issues.
-    fn refresh_every(began: Time, result: Result<Found, Error>) -> Refresh<'static> {
-        Refresh {
-            list: IssueList::EveryIssue,
-            ..refresh(PROJECT, began, result)
         }
     }
 
@@ -715,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_that_cannot_be_read_keeps_its_own_time() {
+    fn an_issue_that_cannot_be_read_stays_as_it_was() {
         let mut source = TrackerSource::default();
         let others = |issue| Found {
             issues: vec![self::issue("A-1", "")],
@@ -728,10 +665,8 @@ mod tests {
 
         let last = &source.project(PROJECT, &[]).unwrap().last;
         assert_eq!(last.at, Some(200));
-        let fetched = |key| source.issue_fetched(&[], key);
-        assert_eq!((fetched("A-1"), fetched("A-2")), (Some(200), Some(100)));
-        assert!(!last.has_missed(fetched("A-1")));
-        assert!(last.has_missed(fetched("A-2")));
+        assert!(last.error.is_some());
+        assert_eq!(state(&source, "A-2"), Some("old"));
     }
 
     /// Two Projects can share an Issue, so its own time counts and not only
@@ -757,36 +692,6 @@ mod tests {
         source.add(refresh(PROJECT, 100, found(&[issue("A-1", "right")])), 200);
 
         assert_eq!(state(&source, "A-1"), Some("right"));
-    }
-
-    #[test]
-    fn everybodys_issues_stay_next_to_mine() {
-        let mut source = TrackerSource::default();
-        let all = found(&[issue("A-1", "old"), issue("A-2", "")]);
-        source.add(refresh_every(100, all), 100);
-        source.add(refresh(PROJECT, 200, found(&[issue("A-1", "new")])), 200);
-
-        assert_eq!(state(&source, "A-1"), Some("new"));
-        assert_eq!(state(&source, "A-2"), Some(""));
-        let project = source.project(PROJECT, &[]).unwrap();
-        assert_eq!(project.mine, ["A-1"]);
-        assert_eq!(project.every_issue.keys, ["A-1", "A-2"]);
-        assert_eq!(project.last.at, Some(200));
-        assert_eq!(project.every_issue.last.at, Some(100));
-
-        // A failure keeps them, and an answer without one drops it.
-        let error = Error::new(Kind::Unavailable, "down");
-        source.add(refresh_every(300, Err(error)), 300);
-        let last = |source: &TrackerSource| {
-            let last = &source.project(PROJECT, &[]).unwrap().every_issue.last;
-            (last.at, last.tried, last.error.is_some())
-        };
-        assert_eq!(last(&source), (Some(100), Some(300), true));
-        assert_eq!(state(&source, "A-2"), Some(""));
-        let all = found(&[issue("A-1", "")]);
-        source.add(refresh_every(400, all), 400);
-        assert_eq!(last(&source), (Some(400), Some(400), false));
-        assert_eq!(state(&source, "A-2"), None);
     }
 
     #[test]

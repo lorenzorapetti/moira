@@ -31,9 +31,6 @@ pub struct Issue {
     pub state: String,
     /// The kind the Tracker itself gives that state.
     pub native_kind: StateKind,
-    /// The place of that state. None if moira didn't learn it.
-    #[serde(default)]
-    pub position: Option<Position>,
     /// Whether it is in the current cycle of its team or project. None if that has no
     /// current cycle, or moira didn't learn it.
     #[serde(default)]
@@ -74,7 +71,6 @@ impl Issue {
     pub fn set_state(&mut self, state: State) {
         self.state = state.name;
         self.native_kind = state.kind;
-        self.position = Some(state.position);
     }
 }
 
@@ -142,9 +138,6 @@ pub trait Tracker: Send + Sync {
 
     /// The Issues assigned to me in its scope, done and cancelled ones included.
     fn list_mine(&self) -> Result<Vec<Issue>, Error>;
-
-    /// Every Issue in its scope, done and cancelled ones included.
-    fn list_all(&self) -> Result<Vec<Issue>, Error>;
 
     /// The Issue the Tracker itself ties to a branch, if it knows about branches.
     fn find_by_branch(&self, _branch: &str) -> Result<Option<Issue>, Error> {

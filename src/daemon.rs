@@ -38,8 +38,6 @@ const STATE_CHECK: Duration = Duration::from_secs(5);
 const LOCK_TIMEOUT: Duration = Duration::from_millis(100);
 /// How often to save at most which windows were used last.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
-/// How long to wait while others look at the lock of the daemon.
-const DAEMON_LOCK_RETRY: Duration = Duration::from_millis(10);
 /// How many windows to remember. Nothing tells which closed ones stay closed.
 const USED_WINDOWS: usize = 500;
 
@@ -348,29 +346,6 @@ fn new_tab(state: &State, named: &[String], window: &Window) -> Option<NewTab> {
     })
 }
 
-/// Whether a daemon runs.
-pub fn is_running() -> io::Result<bool> {
-    let lock = match File::open(lock_folder()?.join(LOCK_FILE)) {
-        Ok(lock) => lock,
-        // No daemon ran yet.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    is_held(&lock)
-}
-
-/// Whether a daemon has this lock. It has it to itself, so nobody can share it then.
-/// Those who share it only look, like this, which is over in a moment.
-fn is_held(lock: &File) -> io::Result<bool> {
-    match lock.try_lock_shared() {
-        // Not only by closing the file, because a program that another thread just
-        // started can still have it open.
-        Ok(()) => lock.unlock().map(|()| false),
-        Err(TryLockError::WouldBlock) => Ok(true),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
 fn lock_folder() -> io::Result<PathBuf> {
     Ok(xdg::runtime_base()?.join("moira"))
 }
@@ -386,16 +361,9 @@ fn lock() -> Result<Option<File>, Error> {
     };
     fs::create_dir_all(&folder).map_err(failed)?;
     let lock = lock::open(&file).map_err(failed)?;
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(Some(lock)),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(failed(error)),
-        }
-        if is_held(&lock).map_err(failed)? {
-            return Ok(None);
-        }
-        // Others only look at it.
-        thread::sleep(DAEMON_LOCK_RETRY);
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(failed(error)),
     }
 }

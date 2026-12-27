@@ -14,16 +14,48 @@ local REASONS = {
   busy = "the palette already shows another question",
 }
 
+-- The answer to a question with this title, or nil if the user cancelled.
+local function check(title, answer, why, detail)
+  if answer == nil and why ~= "cancelled" then
+    local reason = REASONS[why] or detail or tostring(why)
+    binary.fail('can\'t ask "' .. title .. '": ' .. reason)
+  end
+  return answer
+end
+
 -- Returns the answer, or nil if the user cancelled. Drops the last items if they
 -- are too many.
 function M.pick(options)
   for i = #options.items, MAX_ITEMS + 1, -1 do options.items[i] = nil end
-  local answer, why, detail = rex.ui.pick(options)
-  if answer == nil and why ~= "cancelled" then
-    local reason = REASONS[why] or detail or tostring(why)
-    binary.fail('can\'t ask "' .. options.title .. '": ' .. reason)
+  return check(options.title, rex.ui.pick(options))
+end
+
+-- Asks which of the Projects that share an Issue gets its Worktree. They are as
+-- `moira suggest` has them. Returns one of them or nil.
+function M.project(key, projects)
+  local items = {}
+  for i, project in ipairs(projects) do
+    items[i] = {
+      id = tostring(i), title = project.project, subtitle = project.project_path, icon = "folder",
+    }
   end
-  return answer
+  local answer = M.pick{
+    title = "Project for " .. key,
+    placeholder = "Several share it: choose where its Worktree goes",
+    items = items,
+  }
+  return answer and projects[tonumber(answer)]
+end
+
+-- Asks for the branch of the first Worktree of an Issue. `suggested` is there to accept
+-- or change. Returns nil if the user cancelled.
+function M.branch(key, project_name, suggested)
+  local title = "Branch for " .. key .. " in " .. project_name
+  local answer = check(title, rex.ui.input{
+    title = title, placeholder = "Name of its branch", value = suggested, confirm = "Open",
+  })
+  answer = answer and answer:match("^%s*(.-)%s*$")
+  return answer ~= "" and answer or nil
 end
 
 -- Asks about hooks nobody approved. Returns `run`, `skip` or nil.

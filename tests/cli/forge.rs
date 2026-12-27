@@ -103,7 +103,7 @@ fn list_shows_the_pr_of_each_worktree_with_its_checks() {
 }
 
 /// The recorded PR #51 with these changes.
-fn pr_with(changes: &Value) -> Value {
+pub fn pr_with(changes: &Value) -> Value {
     let reply = Github::fixture("pull_requests");
     let mut pr = reply["data"]["repository"]["open0"]["nodes"][0].clone();
     for (field, value) in changes.as_object().unwrap() {
@@ -113,13 +113,13 @@ fn pr_with(changes: &Value) -> Value {
 }
 
 /// The PRs of one branch, the newest first. With a cursor there are more.
-fn page(prs: &[Value], next: Option<&str>) -> Value {
+pub fn page(prs: &[Value], next: Option<&str>) -> Value {
     json!({"nodes": prs, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}})
 }
 
 /// GitHub's answer about the three branches of the sandbox, which are asked for
 /// their open PRs and for the others.
-fn reply(pages: [Value; 3]) -> Value {
+pub fn reply(pages: [Value; 3]) -> Value {
     let mut split = json!({});
     for (at, page) in pages.into_iter().enumerate() {
         let prs = page["nodes"].as_array().unwrap().clone();
@@ -139,7 +139,7 @@ fn answer(mut pages: Value) -> Value {
     json!({"data": {"repository": pages}})
 }
 
-fn none() -> Value {
+pub fn none() -> Value {
     page(&[], None)
 }
 

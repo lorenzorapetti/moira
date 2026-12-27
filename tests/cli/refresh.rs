@@ -25,14 +25,14 @@ fn assert_refreshed(run: &Run) {
     sandbox::assert_refreshed(run, "orbit", &[]);
 }
 
-/// `moira list --json`, which never has to ask Orbit.
+/// `moira list --json` without the facts about Issues. It never has to ask Orbit.
 fn list(sandbox: &Sandbox, orbit: &Orbit) -> Value {
     orbit.server.take_requests();
     let run = sandbox.moira(&["list", "--json"]);
     assert_eq!(run.stderr, "");
     assert_eq!(run.code, Some(0));
     assert!(orbit.server.take_requests().is_empty());
-    run.json()
+    sandbox::without_facts(run.json())
 }
 
 fn issue(key: &str, title: &str, state: &str, category: &str, kind: &str) -> Value {

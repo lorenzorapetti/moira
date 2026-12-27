@@ -174,6 +174,22 @@ pub fn find_for(
     })
 }
 
+/// The same for several arguments. Without one, it is the one Project of `find_for`.
+pub fn find_all_for(
+    config: &Config,
+    state: &State,
+    arguments: &[String],
+    target: &str,
+) -> Result<Vec<String>, Error> {
+    if arguments.is_empty() {
+        return Ok(vec![find_for(config, state, None, target)?]);
+    }
+    let paths = arguments
+        .iter()
+        .map(|argument| find(config, state, argument).map(str::to_owned));
+    paths.collect()
+}
+
 fn pick(
     config: &Config,
     state: &State,

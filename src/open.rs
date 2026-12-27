@@ -75,14 +75,6 @@ pub struct Destination {
     pub branch: String,
 }
 
-/// The session the user chose for a Project without one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChosenSession {
-    New,
-    /// One that is there, by its full ID.
-    Living(String),
-}
-
 impl Opened {
     pub fn destination(&self) -> Destination {
         Destination {
@@ -246,15 +238,7 @@ fn choose_new(
         key: &key,
         named: None,
     };
-    issue_branch::check_not_taken(&asked, branch)?;
-    // A Start needs a new one.
-    if wt.list(project)?.has_worktree(branch) {
-        let message = format!(
-            "{branch} already has a Worktree: choose another name, or link it to {key} with \
-             `moira link` first"
-        );
-        return Err(Error::new(Kind::Usage, message));
-    }
+    issue_branch::check_new(config, wt, &asked, branch)?;
     Ok(Chosen {
         key: Some(key),
         ..Chosen::only_branch(branch)
@@ -263,23 +247,14 @@ fn choose_new(
 
 /// Has the Rex plugin go to the Tab of the Worktree or make one (ADR 0002). Returns what
 /// the plugin couldn't do, or None if the user cancelled a question of it.
-pub fn hand_off(
-    destination: &Destination,
-    session: Option<&ChosenSession>,
-) -> Result<Option<Vec<String>>, Error> {
-    let mut args = json!({
+pub fn hand_off(destination: &Destination) -> Result<Option<Vec<String>>, Error> {
+    let args = json!({
         "target": destination.branch,
         "as_branch": true,
         "project": destination.project,
         // They ran when the Worktree was made or found.
         "no_hooks": true,
     });
-    if let Some(session) = session {
-        args["session"] = json!(match session {
-            ChosenSession::New => "new",
-            ChosenSession::Living(id) => id,
-        });
-    }
     let failed =
         |reason: String| Error::new(Kind::RexUnavailable, format!("can't open a Tab: {reason}"));
     let stdout =

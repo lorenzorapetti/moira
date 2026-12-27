@@ -1,59 +1,25 @@
 -- Stands in for Rex while the suite runs one action of the plugin, in plain
--- Lua 5.1. It reads a scenario as JSON from stdin:
+-- Lua 5.1. `block.lua` does it for the dashboard. It reads a scenario as JSON from stdin:
 --
 --   setup    Lua code for the table that `setup` gets
 --   action   the action to run, with `ctx` and `args`
 --   answers  what the user answers to each question in the palette, in order:
---            an id, {text = ...}, or {none = reason}
+--            an id, {text = ...}, {none = reason}, or the text of an input
 --   replies  what Rex answers to each method: {ok = ...} or {err = message}
 --
--- and prints what happened, as JSON: `result` or `error`, and in `did` every
--- call, question and queued client action in order. `rex.exec` runs the real
--- program. A call the scenario didn't prepare is an error in the test.
-local json = require("dkjson")
+-- and prints what happened, as JSON: `result` or `error`, in `did` every call,
+-- question and queued client action in order, and in `plugins` those the config
+-- registered. `rex.exec` runs the real program. A call the scenario didn't prepare
+-- is an error in the test.
 local folder = arg[1]
+package.path = package.path .. ";" .. arg[0]:match("^(.*/)") .. "?.lua"
+local common = require("common")
+local broken, json = common.broken, common.json
 package.path = folder .. "/?.lua;" .. folder .. "/?/init.lua"
 
 local scenario = assert(json.decode(io.read("*a")))
-local did, queued, actions, attached = {}, {}, {}, {}
+local did, queued, actions, attached, plugins = {}, {}, {}, {}, {}
 local loading = true
-
--- Stops the run past any pcall of the plugin.
-local function broken(message)
-  io.stderr:write("stand-in: " .. message .. "\n")
-  os.exit(1)
-end
-
-local function quote(text)
-  return "'" .. text:gsub("'", "'\\''") .. "'"
-end
-
-local function read(path)
-  local file = assert(io.open(path))
-  local text = file:read("*a")
-  file:close()
-  os.remove(path)
-  return text
-end
-
-local function exec(argv, opts)
-  opts = opts or {}
-  local words = {}
-  for i, word in ipairs(argv) do
-    if type(word) ~= "string" then broken("rex.exec: argument " .. i .. " isn't a string") end
-    words[i] = quote(word)
-  end
-  if os.execute("command -v " .. words[1] .. " >/dev/null") ~= 0 then
-    return nil, argv[1] .. ": executable file not found in PATH"
-  end
-  local out, err = os.tmpname(), os.tmpname()
-  local command = table.concat(words, " ") .. " >" .. out .. " 2>" .. err .. " </dev/null"
-  if opts.cwd then command = "cd " .. quote(opts.cwd) .. " && " .. command end
-  local pipe = io.popen("(" .. command .. "); echo $?")
-  local code = tonumber(pipe:read("*a"))
-  pipe:close()
-  return { code = code, ok = code == 0, stdout = read(out), stderr = read(err) }
-end
 
 -- As in Rex, these need the caller to be attached to the session.
 local needs_attach = { ["session.new_window"] = true, ["session.destroy"] = true }
@@ -88,19 +54,30 @@ local function pick(options)
   return coroutine.yield()
 end
 
+local function input(options)
+  if type(options.title) ~= "string" then error("rex.ui.input: title is required", 2) end
+  did[#did + 1] = { input = options }
+  return coroutine.yield()
+end
+
+-- The functions of `rex.session` work in the session the action runs in.
+local function in_session(name)
+  return function(args) return call("rex.session." .. name, args) end
+end
+
 rex = {
-  exec = exec,
+  exec = common.exec,
   call = call,
   log = function() end,
-  ui = { pick = pick },
-  json = {
-    encode = function(value) return json.encode(value) end,
-    decode = function(text)
-      local value, _, err = json.decode(text)
-      if err then return nil, err end
-      return value
-    end,
+  ui = { pick = pick, input = input },
+  json = json,
+  session = {
+    view = in_session("view"),
+    new_window = in_session("new_window"),
+    new_split = in_session("new_split"),
+    new_layer = in_session("new_layer"),
   },
+  plugin = function(plugin) plugins[#plugins + 1] = plugin end,
   layout = {
     block = function(block) return { block = block } end,
     horizontal = function(ratio, a, b)
@@ -129,7 +106,7 @@ rex = {
 }
 
 local function finish(outcome)
-  outcome.did = did
+  outcome.did, outcome.plugins = did, plugins
   print(json.encode(outcome))
   os.exit(0)
 end
@@ -158,7 +135,7 @@ while true do
   end
   asked = asked + 1
   local next_answer = scenario.answers[asked]
-  if next_answer == nil then broken("no answer prepared for " .. did[#did].pick.title) end
+  if next_answer == nil then broken("no answer prepared for " .. (did[#did].pick or did[#did].input).title) end
   if type(next_answer) == "table" and next_answer.none then
     answer = { nil, next_answer.none }
   else

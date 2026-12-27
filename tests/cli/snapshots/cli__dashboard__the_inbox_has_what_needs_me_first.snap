@@ -1,0 +1,24 @@
+---
+source: tests/cli/dashboard.rs
+expression: "block.size(90, 20).text()"
+---
+ / filter                                                                        just now
+ ● Needs you  1
+▌ Fix the login                                                                     ◌ 
+▌ moira
+ ● In progress  1
+  unpushed
+  moira
+ ● Ready to start  2
+  Write the guide
+  MOIRA-9 · moira
+  Domain model
+  MOIRA-6 · moira
+ ● Finished  1
+  Rotate the keys                                                                  
+  moira
+
+
+
+
+ ⏎ open  ? help  ⇥ board  s start  j/k move  [ ] group  / filter  o PR  O issue

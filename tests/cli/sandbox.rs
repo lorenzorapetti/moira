@@ -528,9 +528,52 @@ pub fn failure(run: &Run) -> (String, String) {
     (error("kind"), error("message"))
 }
 
-/// The first Project as `moira list` has it.
+/// The first Project as `moira list` has it, without the facts about its Issues.
 pub fn listed(sandbox: &Sandbox) -> Value {
-    sandbox.moira(&["list", "--json"]).json()["projects"][0].clone()
+    without_facts(sandbox.moira(&["list", "--json"]).json()["projects"][0].clone())
+}
+
+/// The kind and the message of the error a command failed with.
+pub fn error(run: &Run) -> (String, String) {
+    let error = &run.json()["error"];
+    let text = |name: &str| error[name].as_str().unwrap_or_default().to_owned();
+    (text("kind"), text("message"))
+}
+
+/// Adds another Project, `home/other`, with the scope of `home/moira` in Orbit.
+pub fn share_the_scope(sandbox: &Sandbox) {
+    sandbox.repo("home/other");
+    let path = sandbox.path("home/other");
+    let config = sandbox.read_config();
+    let table = format!("[project.{path:?}]\naccount = \"lab\"\nscope = [\"MOIRA\"]\n");
+    sandbox.config(&format!("{config}{table}"));
+}
+
+/// This part of `moira list` without what `facts.rs` tests: what else the Trackers say
+/// about an Issue.
+pub fn without_facts(mut listed: Value) -> Value {
+    const FACTS: [&str; 5] = [
+        "is_in_current_cycle",
+        "priority",
+        "updated_at",
+        "labels",
+        "assignees",
+    ];
+    match &mut listed {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !FACTS.contains(&name.as_str()));
+            for value in fields.values_mut() {
+                *value = without_facts(value.take());
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                *value = without_facts(value.take());
+            }
+        }
+        _ => {}
+    }
+    listed
 }
 
 /// What moira says about the two parts of a Start that didn't fail.

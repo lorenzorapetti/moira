@@ -2,7 +2,7 @@
 
 moira follows a piece of work from an Issue to a Worktree, its Tab in Rex, its PR and its cleanup. It is a Rust binary and a small Lua plugin for [Rex](https://www.superlogical.com/rex/docs), built on [worktrunk](https://github.com/max-sixty/worktrunk).
 
-It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
+It is still being built. Today it shows Projects, their Worktrees with their PRs on GitHub, and your Issues in Orbit, Linear or GitHub, in a [dashboard](#dashboard) inside Rex or a list, opens the Worktree of an Issue or a branch in a Tab, moves the Issue to In progress and assigns it to you, and remembers which Issue a Worktree is for.
 
 ## Requirements
 
@@ -11,7 +11,8 @@ It is still being built. Today it shows Projects, their Worktrees with their PRs
 - `moira`, `git`, `wt` and `rex` on the PATH of the Rex server
 - Optional: [gh](https://cli.github.com), as a source of the token for GitHub
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
-- Optional: `xdg-open`, to open PRs and Issues in the browser from the dashboard
+- Optional: a [Nerd Font](https://www.nerdfonts.com) in Rex, for the [glyphs](#what-the-glyphs-mean) of the dashboard
+- Optional: `xdg-open`, also on that PATH, to open PRs and Issues in the browser from the dashboard
 - Remote Control turned on in the settings of Rex's app, so that the dashboard, and `moira open` typed in a terminal, can switch to the Tab. Without it the Tab is still made.
 
 ## Installation
@@ -86,29 +87,18 @@ require("moira").setup{}
 -- The plugin never binds keys itself.
 rex.bind("ctrl+b>p", "moira_pick")
 rex.bind("ctrl+b>w", "moira_open")
+rex.bind("ctrl+b>m", "moira_dashboard")
 ```
 
 With the home-manager module, leave out the first two lines: Rex finds the plugin by itself.
 
 Then run `rex config reload`, also after each upgrade of moira.
 
-This binds a key that runs the [dashboard](#dashboard) in a new tab:
+The last one opens the [dashboard](#dashboard) in a tab. For a popup, or a narrow split that stays open next to your work, say so:
 
 ```lua
-rex.action{
-  name = "moira_dashboard",
-  title = "Dashboard",
-  run = function()
-    local _, err = rex.session.new_window{
-      layout = rex.layout.block{
-        flavor = "com.superlogical.terminal.shell",
-        options = { command = { "moira" } },
-      },
-    }
-    if err then error(err, 0) end
-  end,
-}
-rex.bind("ctrl+b>m", "moira_dashboard")
+rex.bind("ctrl+b>i", "moira_dashboard", { place = "popup" })
+rex.bind("ctrl+b>r", "moira_dashboard", { place = "split" })
 ```
 
 ### Options
@@ -170,121 +160,118 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-`moira` without arguments, or `moira dashboard`, shows every Worktree of all Projects with its changes, how far it is ahead of and behind the default branch, its PR and checks, its Issue and its Tabs. Next to it, each Tracker account that a Project uses has a view of its own with your Issues there, also those without a Worktree. From there you open a Worktree in its Tab, or start work on an Issue.
+The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the agents in their Tabs are doing. It has three views, and `tab` goes to the next:
+
+- **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the selected row: why it is there, what the agent says, the Issue, the PR, the Worktree and its last five commits.
+- **Board:** a column for each step, from an Issue to a merged PR.
+- **Rail:** one line for each Worktree that has a Tab open or needs you, for a split of 40 columns. A cyan bar marks the Worktree whose Tab you are in.
 
 To use it for the first time:
 
-1. Add your Projects, as in the first two steps for [the picker](#the-picker).
-2. For the views with Issues, set the `account` and `scope` of those Projects, as under [Issues](#issues). Each account gets a view with the name it has in the config, such as `github` for `[tracker.github]`.
-3. Run `moira` in a terminal, or bind a key to it as under [Rex plugin](#rex-plugin).
-4. Press `tab` for your Issues in the first account, by their state in the Tracker, and again for the next account. `shift-tab` goes back, `g` groups them by Project instead, and `v` shows more about the selected row.
-5. Press `⏎` on an Issue to make its Worktree, or on one that has a Worktree to go to its Tab. The Tab needs the [Rex plugin](#rex-plugin), and Remote Control has to be on for Rex's app to switch to it, as under [Requirements](#requirements).
+1. Set up the [plugin](#rex-plugin) and add your Projects, as in the first two steps for [the picker](#the-picker).
+2. Press `ctrl+b>m`, or the key you bound to `moira_dashboard`. You also find it as "Dashboard" in Rex's palette.
+3. Press `⏎` on a Worktree to go to its Tab, or on an Issue to make its Worktree. For Rex's app to switch to the Tab, Remote Control has to be on, as under [Requirements](#requirements).
+4. Press `?` to see what the glyphs mean and what the keys do.
+
+`moira_dashboard` takes two arguments, both optional:
+
+- **`place`** is `tab`, `popup` or `split`. The default is `tab`, which goes to the dashboard that has a tab in this session already. A second time in the same tab, `popup` and `split` close theirs again.
+- **`view`** is the view it starts in: `inbox`, `board` or `rail`. The default is the Rail in a split, and the Inbox everywhere else.
+
+In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.dashboard", options = { view = "rail" } }`.
+
+### The groups of the Inbox
+
+| Group | What is in it |
+| --- | --- |
+| Needs you | An agent waits for you, failed or is done. Or the PR has conflicts, failed checks or a review that asks for changes, or is approved and can be merged |
+| An agent is on it | An agent works, and nothing needs you |
+| In progress | There is no PR yet, or it is a draft |
+| Waiting for others | The checks run, or the PR waits for a review |
+| Ready to start | Your Issues without a Worktree |
+| Finished | The PR is merged or closed. Or there is none, and the Issue is done or cancelled |
+
+The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the selected one.
+
+An Issue of several Projects with the same `scope` is there once. If one of them has a Worktree for it, only that Worktree is there. Issues that are done or cancelled are left out.
+
+### What the glyphs mean
+
+They are icons of the [Nerd Fonts](https://www.nerdfonts.com), and `?` shows them.
+
+| | Glyph | Meaning |
+| --- | --- | --- |
+| Agent | yellow `◆` | It waits for you |
+| | green `◆` | It is done |
+| | red `◆` | It failed |
+| | cyan spinner | It works |
+| PR | green, grey, magenta or red icon of git | Open, a draft, merged, or closed without merging |
+| Checks | green check mark, red cross, yellow `◌` | Passed, failed, or running |
+| Review | green thumb | Approved |
+| | yellow pencil | It asks for changes |
+| | red warning triangle | Conflicts, which have to be solved first |
+
+The PR, its checks and its review each have their own place at the right. The Rail only has room for the one that matters most.
+
+The agent of a Worktree is the most urgent one in its Tabs. moira knows of every program that reports its [status](https://www.superlogical.com/rex/docs) to Rex, and forgets one that has exited. One that does nothing has no glyph.
+
+### Keys
 
 | Key | What it does |
 | --- | --- |
-| `↑` `↓` or `k` `j` | Move the selection |
-| `]` `[` | Go to the first row of the next or the previous group |
-| `home` `end` | Go to the first or the last row |
-| `⏎` | Go to the Tab of the Worktree, or make one. On an Issue without a Worktree, ask for its branch and make it |
+| `j` `k` or `↓` `↑` | Move the selection, on the Board within its column |
+| `h` `l` or `←` `→` | On the Board: go to the previous or the next column |
+| `[` `]` | Go to the previous or the next group |
+| `g` `G` or `home` `end` | Go to the first or the last row |
+| `⏎` | Go to the Tab of the Worktree, or make one. On an Issue, ask for its branch and make the Worktree |
 | `s` | [Start](#start) the Issue, without making a Worktree |
-| `/` | Search projects, branches, Issue keys and titles. `⏎` or `esc` keeps the filter, and `esc` then clears it |
-| `tab` / `shift-tab` | Go to the next / the previous view: the Worktrees, then the accounts by name, and around. `view_order` changes the order |
-| `v` | Switch between the table and the detail layout |
-| `g` | Group by Project or by state: the State category among the Worktrees, and the Tracker's own state in the view of an account |
-| `a` | In the views with Issues: show yours or everybody's |
-| `f` | In the views with Issues: show all, only those with a Worktree, or only those without one |
-| `C` | In the views with Issues: show only those in the current cycle, or all again |
 | `o` / `O` | Open the PR / the Issue in the browser, with `xdg-open` |
+| `/` | Filter by title, Project, branch, Issue key, PR number, or why it is there. `⏎` keeps the filter, and `esc` clears it |
+| `a` | Show one Tracker account, then the next, and then all again |
+| `C` | Leave out Issues that aren't in the current cycle, or show all again |
+| `tab` / `shift-tab` | Go to the next / the previous view |
 | `r` | Fetch everything now, with tokens read again |
-| `q` | Quit, unless it is still opening or starting something. `ctrl-c` always quits |
+| `?` | Explain the glyphs and the keys |
+| `q` | Close the dashboard |
 
-**Starting work on an Issue:** `⏎` suggests a branch, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. `⏎` again makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, choose one first with `↑` `↓`; `tab` goes to the branch and back. If one of them got a Worktree for the Issue in the meantime, moira makes no second one. A branch that already has a Worktree can't be chosen: [link](#issue-links) it to the Issue instead.
+A click selects, and a click on what is selected opens it.
+
+**Starting work on an Issue:** `⏎` suggests a branch in Rex's palette, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. Then moira makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, it first asks which one. If one of them got a Worktree for the Issue in the meantime, it opens that one. It refuses a branch that already has a Worktree: [link](#issue-links) that to the Issue instead.
 
 - If the Project has worktrunk hooks nobody approved, it asks whether to run them this time or to skip every hook.
-- If it can't tell which [session](#sessions) the Tab belongs in, it asks. `esc` leaves the Worktree without a Tab.
-- If Rex isn't running, it still makes the Worktree, and says that there is no Tab.
+- If it can't tell which [session](#sessions) the Tab belongs in, it asks. Without an answer the Worktree stays, without a Tab.
 
 `s` on a Worktree only works with a stored [link](#issue-links), not with a guess. If several Projects share an Issue without a Worktree and their `start_state` or `state_map` differ, `s` changes nothing: make its Worktree to choose the Project.
 
-**`moira was updated, restart it`** means that a newer moira wrote its state. The dashboard goes on with what it last read, but opens nothing until you quit it and start it again.
+### How up to date it is
 
-The view of an account is there even when it has no Issues. A red `⚠` by its name means that the last refresh of it failed, and a line at the bottom says why. In a narrow terminal, `…` stands for the views that have no room.
+It looks at the agents every 2 s, and at everything else every 30 s. What was fetched over 60 s ago is then fetched again, as under [Automatic refreshes](#automatic-refreshes). The top right says how long ago the oldest of it was fetched.
 
-It groups the Issues by the Tracker's own states, in the Tracker's order: first the open ones, then the started ones. States with the same name are one group if they are of the same kind, also those of several teams, projects or repositories. If your `state_map` maps a state to a State category, the state keeps its name, but whether it counts as open, started, done or cancelled comes from the category. Issues fetched before moira knew that order come last until the next refresh.
+If something fails, the top right names it in red and the last lines say why. What was known before stays.
 
-To put the views in another order, name them in the config. `worktrees` is the view with the Worktrees, and the others are accounts, such as `github` for `[tracker.github]`. Views you leave out come after these, in their usual order. The dashboard starts in the first view:
-
-```toml
-[dashboard]
-view_order = ["work", "worktrees", "github"]
-```
-
-To start in another one, name it in the same way: `moira dashboard --view github`.
-
-What `g`, `a`, `f` and `C` choose holds for the views of all accounts, and the Worktrees have a `g` of their own. A search holds for every view.
-
-`C` works in Orbit and Linear, where a project or team has a cycle that goes on now. If an account has Issues of several, those of a project or team without a current cycle are left out. The view of an account without any current cycle, such as one of GitHub, keeps showing all its Issues. To start the dashboard with only the current cycle, put this in the config; `C` still shows all of them:
-
-```toml
-[dashboard]
-current_cycle = true
-```
-
-Between an Issue and its Worktree, the view of an account has two more columns with what else the Tracker says about the Issue:
-
-| Column | First line | Second line |
-| --- | --- | --- |
-| `priority` | Its priority: `‼ urgent`, `↑ high`, `= medium` or `↓ low` | How long ago it last changed in the Tracker, such as `2h ago` |
-| `labels` | Its first label, and `+2` for two more | Who it is assigned to, only while `a` shows everybody's Issues |
-
-What an Issue lacks stays empty, and so does what its Tracker doesn't have:
-
-- **GitHub** has no priority for an Issue. The assignees are their logins, the first with `+1` for one more. moira asks for the first ten labels and assignees of an Issue, so it never shows more than `+9`.
-- **Linear** has one assignee. moira asks for the first five labels of an Issue, so it never shows more than `+4`.
-- **Orbit** needs a token that may read the labels of the project and the members of the workspace. Without that, or while Orbit can't be asked for them, the labels and the assignees stay empty or as they were. moira asks for these lists at most every ten minutes, so the name of a new label can take that long to show.
-
-A terminal with fewer than 112 columns has no room for `labels`. The Worktrees, the detail layout, the picker and `moira list` show none of this. Issues that were fetched before moira knew these facts get them with the next refresh.
-
-Issues that are done or cancelled are left out. An Issue of several Projects with the same `scope` is there once: grouped by Project, it is under the Project of its Worktree, or else under the names of all of them.
-
-The detail layout is a list with a pane about the selected row: its changes, PR, Issue and Tabs, and how old all of that is. To start with it, run `moira dashboard --layout detail` or put it in the config. The tables `[keys.dashboard]` and `[keys.common]` change the keys, and the first wins. `[keys.new_worktree]` does the same for all its dialogs, with `confirm`, `cancel` and `next_field`, except that only `ctrl-c` quits from a dialog:
-
-```toml
-[dashboard]
-layout = "detail"
-
-[keys.dashboard]
-refresh = "ctrl-r"
-open_pr = "p"
-```
-
-The other names are `open`, `start`, `open_issue`, `search`, `next_group`, `previous_group`, `first`, `last`, `switch_view`, `previous_view`, `switch_layout`, `switch_grouping`, `toggle_every_issue`, `filter_issues` and `toggle_current_cycle`, and in both tables `up`, `down` and `quit`.
-
-A `⚠` line in the pane is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
+A `⚠` in the pane of the Inbox is a Mismatch: the PR, the Issue and the commits disagree about whether the work is over. moira only shows it, and only for a stored [link](#issue-links), not for a guess:
 
 - The PR was merged or closed, but the Issue is still open or started.
 - The Issue is done or cancelled, but the PR is still open.
 - The Issue is done, but its branch has commits outside the default branch and no PR.
 
-In the table layout a row has two lines, and each column holds two facts that belong together. The names of the columns stay at the top while the rows scroll:
+### Accounts and cycles
 
-| Column | First line | Second line |
-| --- | --- | --- |
-| worktree | The branch. For an Issue without a Worktree, `⏎ to start` | Its changes |
-| issue | The title of the Issue, or `no issue` | Its key and its state in the Tracker. Grouped by state, the Project, without the state if the title of the group says it already |
-| PR | Its number and state | Its checks |
-| tabs | The open Tabs | How old the row is, only when that is too old to trust. While the row is fetched, a spinner |
+`a` goes through the accounts by name. To put some first, name them in the config, such as `github` for `[tracker.github]`. To start with only the Issues in the current cycle, set `current_cycle`; `C` still shows all of them:
 
-The Worktrees have the worktree column first, and the view of an account the issue column. What has nothing to say is left empty, except that a Worktree without changes says `clean`.
+```toml
+[dashboard]
+view_order = ["work", "github"]
+current_cycle = true
+```
 
-- **Changes:** `↑` and `↓` count the commits ahead and behind, `● +10 -2` is what isn't committed, and `✗conflict` means that it has conflicts or that a merge with the default branch would. `old` is what `wt` said some time ago, because it fails now.
-- **Issue:** `~` marks a [guess](#issue-links), and `shared` an Issue with several Worktrees in the Project. An Issue that was never fetched has its key in place of the title. In the view of an account, `+1` after the branch counts its other Worktrees.
-- **Tabs:** `▣ 2` counts the open ones. `…` means that Rex wasn't asked yet, and `?` that it can't answer.
-- **Age:** how long ago the Tracker and the Forge last answered. The one at the top right is for all of them: yellow from 2 min, red with `⚠` from 10 min. A row only has its own below its Tabs from 10 min, or `never`. If one of them fails, only what it couldn't fetch has a `⚠` in its column, with the age of what it still shows: after the key of an Issue, and below a PR. A line at the bottom says why.
+Orbit and Linear have cycles. Issues of a project or team without a current cycle always show, and so does every Worktree.
 
-While it has the focus, it looks at the Worktrees every 5 s and fetches what is over 60 s old, and PRs whose checks are running every 15 s, for up to 30 min. Without the focus, it fetches what is over 5 min old. The interval under [Automatic refreshes](#automatic-refreshes) replaces the 60 s, and the 5 min if it is longer. Everybody's Issues are only fetched while `a` shows them: when you press it, and then every 5 min, or at the interval if it is longer. `"off"` leaves only `r` and pressing `a`.
+The pane of the Inbox also has the priority, the labels and the assignees of an Issue, as far as its Tracker has them:
 
-**`daemon not running`** at the bottom means that Rex runs without `moira daemon`, so moira only notices tabs you create yourself once it runs again, and doesn't notice which Tab you use. The [home-manager module](#with-nix-and-home-manager) runs the daemon for you, and `journalctl --user -u moira` says why it stopped. Without the module, run `moira daemon` in a terminal. The line goes away within a few seconds.
+- **GitHub** has no priority for an Issue. moira asks for the first ten labels and assignees of an Issue.
+- **Linear** has one assignee. moira asks for the first five labels of an Issue.
+- **Orbit** needs a token that may read the labels of the project and the members of the workspace. Without that, or while Orbit can't be asked for them, the labels and the assignees stay empty or as they were. moira asks for these lists at most every ten minutes, so the name of a new label can take that long to show.
 
 ## Issue Links
 
@@ -388,7 +375,7 @@ kind = "linear"
 hidden_states = ["Icebox"]
 ```
 
-Their Issues are left out of the dashboard's views of the account, of `moira list` and of the picker in Rex, mine and everybody's. A Worktree is always shown, with its Issue, and `moira open ENG-12` still works for a hidden one.
+Their Issues are left out of the dashboard, of `moira list` and of the picker in Rex. A Worktree is always shown, with its Issue, and `moira open ENG-12` still works for a hidden one.
 
 ### Commands
 
@@ -403,7 +390,7 @@ What was fetched, and which Tabs were used last, is in `~/.cache/moira`, which i
 To Start an Issue is to move it to In progress and to add you to its assignees. Linear has room for only one, so there an Issue of somebody else stays theirs. This happens:
 
 - when `moira open MOIRA-12`, or the same from Rex, makes the Issue's Worktree. Opening one that is there already changes nothing in the Tracker, and neither does opening a branch by its own name, even one named `moira-12`.
-- when you make the Issue's Worktree in the [dashboard](#dashboard).
+- when you make the Issue's Worktree in the [dashboard](#dashboard) or the picker.
 - on **`moira start MOIRA-12`**, or `s` in the dashboard, which make no Worktree.
 
 An Issue that is already further stays where it is, and one that is done or cancelled isn't changed at all. If the Tracker can't be reached or refuses, the Worktree stays and moira only warns: try again with `moira start`.

@@ -13,7 +13,6 @@ const EXAMPLE: &str = r#"
 interval = "60s"            # at least 30s, or "off"
 
 [dashboard]
-layout = "table"            # or "detail"
 current_cycle = true
 view_order = ["lab", "worktrees"]
 
@@ -43,12 +42,6 @@ token_command = "gh auth token"
 name = "moira"
 account = "lab"
 scope = ["MOIRA"]           # may also override start_state, start_on_open, state_map
-
-[keys.common]
-quit = "q"
-
-[keys.dashboard]
-start = "s"
 "#;
 
 #[test]
@@ -77,47 +70,15 @@ fn check_names_the_problem() {
         ("[refresh]\ninterval = ".to_owned(), "line 2: "),
         // Names.
         ("\n[colors]".to_owned(), "line 2: unknown field `colors`"),
+        // They were for the dashboard in the terminal.
+        ("[keys.common]".to_owned(), "line 1: unknown field `keys`"),
         (
             "[refresh]\nevery = 1".to_owned(),
             "line 2: unknown field `every`",
         ),
-        (
-            "[keys.dashbord]\nstart = \"s\"".to_owned(),
-            "[keys.dashbord]: unknown screen, use one of common, dashboard, cleanup, new_worktree",
-        ),
-        (
-            "[keys.dashboard]\nstrat = \"s\"".to_owned(),
-            "[keys.dashboard]: unknown action strat, use one of ",
-        ),
-        (
-            "[keys.common]\nstart = \"s\"".to_owned(),
-            "[keys.common]: unknown action start, use one of ",
-        ),
-        // Duplicate keys, of TOML and of the keyboard.
+        // Duplicate keys.
         ("[refresh]\n[refresh]".to_owned(), "line 2: duplicate key"),
-        (
-            "[keys.dashboard]\nstart = \"z\"\nrefresh = \"z\"".to_owned(),
-            "[keys.dashboard]: \"z\" is the key of both start and refresh",
-        ),
-        // With the built-in key of another action.
-        (
-            "[keys.dashboard]\nstart = \"c\"".to_owned(),
-            "[keys.dashboard]: \"c\" is the key of both start and cleanup",
-        ),
-        // Once the common keys are merged in.
-        (
-            "[keys.common]\nquit = \"s\"".to_owned(),
-            "[keys.dashboard]: \"s\" is the key of both quit and start",
-        ),
-        (
-            "[keys.dashboard]\nstart = \"shift-z\"\nrefresh = \"Z\"".to_owned(),
-            "[keys.dashboard]: \"Z\" is the key of both start and refresh",
-        ),
         // Values.
-        (
-            "[keys.dashboard]\nstart = \"hyper-s\"".to_owned(),
-            "line 2: \"hyper-s\" isn't a key",
-        ),
         (
             "[refresh]\ninterval = \"29s\"".to_owned(),
             "line 2: the interval must be at least 30s, or \"off\"",
@@ -127,8 +88,8 @@ fn check_names_the_problem() {
             "line 2: the interval must be a time such as \"60s\" or \"5m\", or \"off\"",
         ),
         (
-            "[dashboard]\nlayout = \"grid\"".to_owned(),
-            "line 2: unknown variant `grid`",
+            "[dashboard]\ncurrent_cycle = \"yes\"".to_owned(),
+            "line 2: invalid type",
         ),
         (
             "[[state_category]]\nname = \"Todo\"\nkind = \"new\"".to_owned(),
@@ -292,10 +253,7 @@ fn a_binding_for_a_missing_path_only_warns() {
 
     let run = sandbox.moira(&["list", "--json"]);
 
-    assert_eq!(
-        run.json(),
-        json!({"projects": [], "sources": [], "folders": []})
-    );
+    assert_eq!(run.json()["projects"], json!([]));
     let file = sandbox.path("config/moira/config.toml");
     assert_eq!(
         run.stderr,

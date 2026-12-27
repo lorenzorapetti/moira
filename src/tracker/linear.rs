@@ -373,26 +373,6 @@ impl Linear {
             self.change(key, &change)
         }))
     }
-
-    /// The Issues of the teams, of one assignee or of everybody.
-    fn list(&self, only_mine: bool) -> Result<Vec<Issue>, Error> {
-        let teams = self.scope.iter().map(|key| key.as_str().to_uppercase());
-        let teams: Vec<String> = teams.collect();
-        let mut filter = json!({"team": {"key": {"in": teams}}});
-        if only_mine {
-            filter["assignee"] = json!({"isMe": {"eq": true}});
-        }
-        let issues = pages(|after| {
-            let variables = json!({"teams": teams, "filter": filter, "after": after});
-            let reply: ListReply = self.read(&ISSUES, variables)?;
-            let is_there = |key: &&String| reply.teams.nodes.iter().any(|team| team.key == **key);
-            if let Some(key) = teams.iter().find(|key| !is_there(key)) {
-                return Err(not_found(&format!("team {key}")));
-            }
-            Ok(reply.issues)
-        })?;
-        Ok(issues.into_iter().map(LinearIssue::into_issue).collect())
-    }
 }
 
 impl Tracker for Linear {
@@ -427,11 +407,22 @@ impl Tracker for Linear {
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
-        self.list(true)
-    }
-
-    fn list_all(&self) -> Result<Vec<Issue>, Error> {
-        self.list(false)
+        let teams = self.scope.iter().map(|key| key.as_str().to_uppercase());
+        let teams: Vec<String> = teams.collect();
+        let filter = json!({
+            "team": {"key": {"in": teams}},
+            "assignee": {"isMe": {"eq": true}},
+        });
+        let issues = pages(|after| {
+            let variables = json!({"teams": teams, "filter": filter, "after": after});
+            let reply: ListReply = self.read(&ISSUES, variables)?;
+            let is_there = |key: &&String| reply.teams.nodes.iter().any(|team| team.key == **key);
+            if let Some(key) = teams.iter().find(|key| !is_there(key)) {
+                return Err(not_found(&format!("team {key}")));
+            }
+            Ok(reply.issues)
+        })?;
+        Ok(issues.into_iter().map(LinearIssue::into_issue).collect())
     }
 
     fn find_by_branch(&self, branch: &str) -> Result<Option<Issue>, Error> {
@@ -490,7 +481,6 @@ impl LinearIssue {
             url: self.url,
             state: state.name,
             native_kind: state.kind,
-            position: Some(state.position),
             is_in_current_cycle: current.map(|current| self.cycle == Some(current)),
             extra,
         }

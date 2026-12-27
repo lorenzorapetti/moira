@@ -106,18 +106,16 @@ fn wrong_usage_exits_2() {
 }
 
 #[test]
-fn the_dashboard_without_a_terminal_exits_2() {
+fn without_a_command_it_shows_the_commands_and_exits_2() {
     let sandbox = Sandbox::new();
-    for command in [&[][..], &["dashboard"]] {
-        let run = sandbox.moira(command);
-        assert_eq!(run.stdout, "");
-        assert!(run.stderr.contains("needs a terminal"), "{run:?}");
-        assert_eq!(run.code, Some(2));
+    let run = sandbox.moira(&[]);
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("Commands:"), "{run:?}");
+    assert_eq!(run.code, Some(2));
 
-        let run = sandbox.moira(&[command, &["--json"]].concat());
-        assert_eq!(run.json()["error"]["kind"], "usage");
-        assert_eq!(run.code, Some(2));
-    }
+    let run = sandbox.moira(&["--json"]);
+    assert_eq!(run.json()["error"]["kind"], "usage");
+    assert_eq!(run.code, Some(2));
 }
 
 #[test]

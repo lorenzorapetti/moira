@@ -1,6 +1,7 @@
 //! The commands, and the contract they all share.
 
 use std::env;
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -11,13 +12,14 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::background;
 use crate::clock;
-use crate::config::{Config, Layout};
+use crate::config::Config;
 use crate::daemon::{self, AlreadyRunning};
-use crate::dashboard;
 use crate::error::{Error, Kind};
 use crate::forge::{ChecksState, Mergeability, PrState, PullRequest, Reviews};
 use crate::guess::{self, Guesses, Match, Named, Origin, Unmatched};
+use crate::issue_branch;
 use crate::links::{self, Linked, Target};
 use crate::list::{self, Details, Issue, Listed, PrLookup, SourceRow};
 use crate::open::{self, Request};
@@ -54,9 +56,8 @@ Exit codes:
 #[derive(Parser)]
 #[command(after_help = EXIT_CODES, disable_help_subcommand = true)]
 struct Cli {
-    /// Without one, it is the dashboard
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 
     /// Print JSON on stdout, errors included
     #[arg(long, global = true)]
@@ -70,17 +71,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show every Worktree with its changes, PR, checks, Issue and Tabs, and keep that up to date
-    #[command(after_help = EXIT_CODES)]
-    Dashboard {
-        /// How it looks at first, instead of what the config says
-        #[arg(long)]
-        layout: Option<Layout>,
-
-        /// The view it starts in, instead of the first: 'worktrees' or the name of an account
-        #[arg(long, value_name = "VIEW", value_parser = NonEmptyStringValueParser::new())]
-        view: Option<String>,
-    },
     /// List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
     #[command(after_help = EXIT_CODES)]
     List {
@@ -109,6 +99,10 @@ enum Command {
         /// Take the argument as a branch, even if it looks like a key
         #[arg(long)]
         as_branch: bool,
+
+        /// The branch for the first Worktree of an Issue, instead of the suggested one
+        #[arg(long, value_name = "BRANCH", conflicts_with = "as_branch", value_parser = NonEmptyStringValueParser::new())]
+        branch: Option<String>,
 
         /// The Project, given by name or path, instead of the one moira runs in
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
@@ -141,9 +135,31 @@ enum Command {
         #[arg(value_parser = NonEmptyStringValueParser::new())]
         key: String,
 
-        /// The Project, given by name or path, instead of the one moira runs in
+        /// The Project, given by name or path, instead of the one moira runs in, or each one that shares the Issue
         #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
-        project: Option<String>,
+        project: Vec<String>,
+    },
+    /// Suggest a branch for the first Worktree of an Issue, for the Rex plugin
+    #[command(after_help = EXIT_CODES)]
+    Suggest {
+        /// The key of the Issue, such as ENG-12 or '#42'
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        key: String,
+
+        /// The Project, given by name or path, instead of the one moira runs in, or each one that shares the Issue
+        #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+        project: Vec<String>,
+    },
+    /// Run a program without waiting for it, for the Rex plugin, and say which file gets its answer
+    #[command(hide = true)]
+    Background {
+        /// Run it here, and put its answer in this file
+        #[arg(long, value_name = "FILE", hide = true)]
+        answer: Option<PathBuf>,
+
+        /// The program and its arguments
+        #[arg(last = true, required = true, value_name = "PROGRAM")]
+        program: Vec<OsString>,
     },
     /// Store which Issue a Worktree is for
     #[command(after_help = EXIT_CODES)]
@@ -339,13 +355,7 @@ fn asked_protocol() -> Option<u32> {
 }
 
 fn execute(cli: &Cli) -> Result<ExitCode, Error> {
-    let command = match &cli.command {
-        Some(Command::Dashboard { layout, view }) => {
-            return run_dashboard(*layout, view.as_deref(), cli.json);
-        }
-        None => return run_dashboard(None, None, cli.json),
-        Some(command) => command,
-    };
+    let command = &cli.command;
     // Without the user's own config, which can be broken or missing.
     if let Command::Config { command } = command {
         let ConfigCommand::Check { file } = command;
@@ -356,12 +366,18 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
     if let Command::Daemon = command {
         return Ok(run_daemon(cli.json));
     }
+    // It is only the messenger.
+    if let Command::Background { answer, program } = command {
+        run_in_background(program, answer.as_deref(), cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = Config::load()?;
     match command {
         Command::List { project } => list(&config, project.as_deref(), cli.json),
         Command::Open {
             target,
             as_branch,
+            branch,
             project,
             base,
             approve_hooks,
@@ -370,10 +386,13 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             no_start,
         } => {
             let request = Request {
-                target: if *as_branch {
-                    open::Target::Branch(target)
-                } else {
-                    open::Target::KeyOrBranch(target)
+                target: match branch {
+                    Some(branch) => open::Target::NewFor {
+                        key: target,
+                        branch,
+                    },
+                    None if *as_branch => open::Target::Branch(target),
+                    None => open::Target::KeyOrBranch(target),
                 },
                 project: project.as_deref(),
                 base: base.as_deref(),
@@ -414,29 +433,17 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
         } => record_tab(&config, project.as_deref(), branch, window, cli.json),
         Command::Session { command } => session(&config, command, cli.json),
         Command::Start { key, project } => {
-            return start(&config, project.as_deref(), key, cli.json);
+            return start(&config, project, key, cli.json);
         }
+        Command::Suggest { key, project } => suggest(&config, project, key, cli.json),
         Command::Refresh { project, if_old } => {
             return refresh(&config, project.as_deref(), *if_old, cli.json);
         }
-        Command::Dashboard { .. } | Command::Daemon | Command::Config { .. } => {
+        Command::Daemon | Command::Config { .. } | Command::Background { .. } => {
             unreachable!("handled above")
         }
         Command::Version => version(cli.json),
     }?;
-    Ok(ExitCode::SUCCESS)
-}
-
-fn run_dashboard(
-    layout: Option<Layout>,
-    view: Option<&str>,
-    json: bool,
-) -> Result<ExitCode, Error> {
-    if json {
-        let message = "the dashboard has no JSON: use `moira list --json`";
-        return Err(Error::new(Kind::Usage, message));
-    }
-    dashboard::run(Config::load()?, layout, view)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -481,6 +488,45 @@ fn print(line: &dyn Display) {
     }
 }
 
+fn run_in_background(program: &[OsString], answer: Option<&Path>, json: bool) -> Result<(), Error> {
+    let failed = |error: io::Error| {
+        let message = format!("can't run a program in the background: {error}");
+        Error::new(Kind::BackgroundFailed, message)
+    };
+    if let Some(file) = answer {
+        return background::run(program, file).map_err(failed);
+    }
+    let answer = background::start(program).map_err(failed)?;
+    if json {
+        print(&json!({ "answer": answer }));
+    } else {
+        print(&answer.display());
+    }
+    Ok(())
+}
+
+fn suggest(config: &Config, projects: &[String], key: &str, json: bool) -> Result<(), Error> {
+    let suggestion = issue_branch::suggest(config, projects, key)?;
+    if json {
+        print(&json!(suggestion));
+        return Ok(());
+    }
+    for warning in &suggestion.warnings {
+        eprintln!("warning: {warning}");
+    }
+    match (&suggestion.worktree, &suggestion.branch) {
+        (Some(worktree), _) => {
+            let (key, branch, project) = (&suggestion.key, &worktree.branch, &worktree.project);
+            print(&format_args!(
+                "{key} has the Worktree {branch} in {project}"
+            ));
+        }
+        (None, Some(branch)) => print(branch),
+        (None, None) => {}
+    }
+    Ok(())
+}
+
 fn check_config(file: &Path, json: bool) -> Result<(), Error> {
     Config::check(file)?;
     if json {
@@ -514,6 +560,7 @@ fn print_listed(listed: &Listed) {
         projects,
         sources,
         folders,
+        ..
     } = listed;
     if projects.is_empty() {
         print(&project::NONE_YET);
@@ -640,8 +687,8 @@ fn refresh(
 }
 
 /// Exits 1 if a part failed, after saying how each one went.
-fn start(config: &Config, project: Option<&str>, key: &str, json: bool) -> Result<ExitCode, Error> {
-    let report = start::start(config, project, key)?;
+fn start(config: &Config, projects: &[String], key: &str, json: bool) -> Result<ExitCode, Error> {
+    let report = start::start(config, projects, key)?;
     let failures = report.writes.failures();
     let code = ExitCode::from(u8::from(!failures.is_empty()));
     if json {
@@ -879,7 +926,7 @@ fn open(config: &Config, request: &Request, json: bool, hand_off: bool) -> Resul
     warn(&opened.writes.failures());
     if hand_off {
         // A user who cancelled a question of the plugin knows that there is no Tab.
-        warn(&open::hand_off(&opened.destination(), None)?.unwrap_or_default());
+        warn(&open::hand_off(&opened.destination())?.unwrap_or_default());
     }
     Ok(())
 }

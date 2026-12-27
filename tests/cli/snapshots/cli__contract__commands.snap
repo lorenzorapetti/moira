@@ -6,58 +6,26 @@ $ moira
 
 Follows a piece of work from an Issue to a Worktree, its Tabs, its PR and its cleanup
 
-Usage: moira [OPTIONS] [COMMAND]
+Usage: moira [OPTIONS] <COMMAND>
 
 Commands:
-  dashboard  Show every Worktree with its changes, PR, checks, Issue and Tabs, and keep that up to date
-  list       List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
-  refresh    Fetch my Issues, and the Issues and PRs of the Worktrees now, and wait for them
-  open       Make or find the Worktree of an Issue or a branch
-  start      Move an Issue forward to its start state and assign it to me, without a Worktree
-  link       Store which Issue a Worktree is for
-  unlink     Clear the stored Issue Link of a Worktree
-  tab        Work with the Tabs of a Worktree
-  session    Work with a Project's Rex session
-  daemon     Follow Rex for as long as it runs and refresh what is old, as the only copy
-  config     Work with the config file
-  version    Show the protocol, the wt version found and whether it is supported
+  list     List every Project with its Worktrees, their PRs and my Issues, as last fetched, and the repos zoxide knows
+  refresh  Fetch my Issues, and the Issues and PRs of the Worktrees now, and wait for them
+  open     Make or find the Worktree of an Issue or a branch
+  start    Move an Issue forward to its start state and assign it to me, without a Worktree
+  suggest  Suggest a branch for the first Worktree of an Issue, for the Rex plugin
+  link     Store which Issue a Worktree is for
+  unlink   Clear the stored Issue Link of a Worktree
+  tab      Work with the Tabs of a Worktree
+  session  Work with a Project's Rex session
+  daemon   Follow Rex for as long as it runs and refresh what is old, as the only copy
+  config   Work with the config file
+  version  Show the protocol, the wt version found and whether it is supported
 
 Options:
       --json          Print JSON on stdout, errors included
       --protocol <N>  Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help          Print help
-
-Exit codes:
-  0  ok
-  1  error
-  2  usage
-  6  protocol mismatch
-
-$ moira dashboard
-
-Show every Worktree with its changes, PR, checks, Issue and Tabs, and keep that up to date
-
-Usage: moira dashboard [OPTIONS]
-
-Options:
-      --layout <LAYOUT>
-          How it looks at first, instead of what the config says
-
-          Possible values:
-          - table:  One line for each Worktree
-          - detail: A list with a pane about the selected Worktree
-
-      --view <VIEW>
-          The view it starts in, instead of the first: 'worktrees' or the name of an account
-
-      --json
-          Print JSON on stdout, errors included
-
-      --protocol <N>
-          Fail unless moira speaks this protocol, for the Rex plugin
-
-  -h, --help
-          Print help (see a summary with '-h')
 
 Exit codes:
   0  ok
@@ -112,6 +80,7 @@ Arguments:
 
 Options:
       --as-branch          Take the argument as a branch, even if it looks like a key
+      --branch <BRANCH>    The branch for the first Worktree of an Issue, instead of the suggested one
       --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
       --base <BASE>        Where a new branch starts, instead of the default branch
       --approve-hooks      Run the project's worktrunk hooks, even those nobody approved
@@ -138,7 +107,28 @@ Arguments:
   <KEY>  The key of the Issue, such as ENG-12 or '#42'
 
 Options:
-      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in, or each one that shares the Issue
+      --json               Print JSON on stdout, errors included
+      --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
+  -h, --help               Print help
+
+Exit codes:
+  0  ok
+  1  error
+  2  usage
+  6  protocol mismatch
+
+$ moira suggest
+
+Suggest a branch for the first Worktree of an Issue, for the Rex plugin
+
+Usage: moira suggest [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  The key of the Issue, such as ENG-12 or '#42'
+
+Options:
+      --project <PROJECT>  The Project, given by name or path, instead of the one moira runs in, or each one that shares the Issue
       --json               Print JSON on stdout, errors included
       --protocol <N>       Fail unless moira speaks this protocol, for the Rex plugin
   -h, --help               Print help

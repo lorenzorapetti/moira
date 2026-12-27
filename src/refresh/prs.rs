@@ -27,7 +27,6 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
         let mut chosen: Vec<&(&str, ForgeOf)> = projects.iter().collect();
         let standing = &cached.standing;
         context
-            .job
             .trigger
             .choose(standing, &mut chosen, |(path, forge)| {
                 Some(&cached.project(path, forge)?.last)
@@ -36,12 +35,12 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     };
     let is_due = || !choose(&file.load()).is_empty();
     let token = || source.access.token(source.host);
-    match context.job.trigger.leaves_out(&id, is_due, token) {
+    match context.trigger.leaves_out(&id, is_due, token) {
         Some(LeftOut::NothingToDo) => return None,
         Some(LeftOut::NoToken(error)) => return Some(Refreshed::without_token(id, error)),
         None => {}
     }
-    let turn = match Turn::take(context.job.trigger, file.source_file(), id.kind) {
+    let turn = match Turn::take(context.trigger, file.source_file(), id.kind) {
         Ok(turn) => turn?,
         Err(error) => return Some(report(Some(error))),
     };
@@ -50,18 +49,13 @@ pub fn refresh(context: &Context, projects: &[(&str, ForgeOf)]) -> Option<Refres
     if projects.is_empty() {
         return None;
     }
-    let fetching: Vec<_> = projects
-        .iter()
-        .map(|(path, _)| context.fetching(path))
-        .collect();
     // Only now, for the same reason as with a Tracker.
     let heads = read_heads(context, &projects);
     // Without branches there is no need for a token.
     let mut github = None;
     let mut has_answered = false;
     let mut errors = Vec::new();
-    // Each Project counts as being fetched until the end of its turn, however it ends.
-    for (((path, forge), heads), _fetching) in projects.into_iter().zip(heads).zip(fetching) {
+    for ((path, forge), heads) in projects.into_iter().zip(heads) {
         let began = clock::now();
         let heads = match heads {
             Some(Ok(heads)) => heads,

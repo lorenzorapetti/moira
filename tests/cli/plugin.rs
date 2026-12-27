@@ -10,7 +10,7 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use crate::http::Orbit;
-use crate::sandbox::{Run, Sandbox, lookup, read_windows};
+use crate::sandbox::{Run, Sandbox, lookup, read_windows, refresh, share_the_scope};
 
 const APP: &str = "client:app";
 
@@ -34,6 +34,8 @@ pub struct Outcome {
     pub error: Option<String>,
     /// Every call, question and queued action, in order.
     pub did: Vec<Value>,
+    /// The plugins it registered in Rex.
+    plugins: Value,
 }
 
 impl Outcome {
@@ -46,6 +48,11 @@ impl Outcome {
     /// The questions in the palette.
     pub fn questions(&self) -> Vec<&Value> {
         self.did.iter().filter_map(|did| did.get("pick")).collect()
+    }
+
+    /// The questions for a text.
+    fn inputs(&self) -> Vec<&Value> {
+        self.did.iter().filter_map(|did| did.get("input")).collect()
     }
 
     /// The actions queued for the app that ran this one.
@@ -155,6 +162,7 @@ impl Scenario {
             result: outcome["result"].clone(),
             error: outcome["error"].as_str().map(str::to_owned),
             did: outcome["did"].as_array().cloned().unwrap_or_default(),
+            plugins: outcome["plugins"].clone(),
         }
     }
 }
@@ -812,4 +820,250 @@ fn no_start_opens_an_issue_without_a_start() {
 
     assert_eq!(outcome.error, None);
     assert!(orbit.take_changes().is_empty());
+}
+
+/// `home/moira` is bound to this Orbit, and its MOIRA-9 is in the cache.
+fn scenario_with_issue_9(orbit: &Orbit) -> Scenario {
+    orbit.has_issue_9();
+    let mut scenario = Scenario::new().with_session("session:a");
+    let url = &orbit.server.url;
+    scenario.sandbox.bind_to_orbit("home/moira", url);
+    assert_eq!(refresh(&scenario.sandbox).code, Some(0));
+    let project = scenario.sandbox.path("home/moira");
+    scenario.args = json!({
+        "target": "MOIRA-9",
+        "project": project,
+        "projects": [project],
+        "ask_branch": true,
+    });
+    scenario
+}
+
+/// As the dashboard opens an Issue.
+#[test]
+fn the_branch_of_an_issue_can_be_changed_before_it_is_made() {
+    let orbit = Orbit::start();
+    let mut scenario = scenario_with_issue_9(&orbit);
+    scenario.answers = vec![" guide ".into()];
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        outcome.inputs(),
+        [&json!({
+            "title": "Branch for MOIRA-9 in moira",
+            "placeholder": "Name of its branch",
+            "value": "moira-9-write-the-guide",
+            "confirm": "Open",
+        })]
+    );
+    assert_eq!(outcome.result["branch"], "guide");
+    assert_eq!(outcome.result["window_id"], "window:new");
+    assert_eq!(scenario.worktree()["issue"]["key"], "MOIRA-9");
+    // It has one now, so nothing is asked.
+    scenario.answers.clear();
+    scenario.sandbox.rex_finds(&[
+        ("window:new", Some("session:a")),
+        ("session:a", Some("session:a")),
+    ]);
+    let again = scenario.run();
+    assert_eq!(again.error, None);
+    assert!(again.inputs().is_empty());
+    assert_eq!(again.result["branch"], "guide");
+}
+
+#[test]
+fn cancelling_the_branch_question_makes_nothing() {
+    let orbit = Orbit::start();
+    let mut scenario = scenario_with_issue_9(&orbit);
+    scenario.answers = vec![json!({"none": "cancelled"})];
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result, Value::Null);
+    assert_eq!(scenario.worktree(), Value::Null);
+
+    scenario.answers = vec![json!({"none": "no_client"})];
+    assert_eq!(
+        scenario.run().error(),
+        "moira: can't ask \"Branch for MOIRA-9 in moira\": no Rex app is connected"
+    );
+}
+
+#[test]
+fn of_an_issue_that_projects_share_the_palette_asks_which() {
+    let orbit = Orbit::start();
+    let mut scenario = scenario_with_issue_9(&orbit);
+    share_the_scope(&scenario.sandbox);
+    let run = scenario
+        .sandbox
+        .moira_in("home/other", &["session", "use", "session:b"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    let projects = ["home/moira", "home/other"].map(|folder| scenario.sandbox.path(folder));
+    scenario.args["projects"] = json!(projects);
+    scenario.answers = vec!["2".into(), "guide".into()];
+
+    let outcome = scenario.run();
+
+    assert_eq!(outcome.questions()[0]["title"], "Project for MOIRA-9");
+    assert_eq!(outcome.inputs()[0]["title"], "Branch for MOIRA-9 in other");
+    assert_eq!(outcome.result["project_path"], projects[1]);
+
+    scenario.sandbox.run_in(
+        "home/other",
+        "wt",
+        &["remove", "guide", "--foreground", "--yes"],
+    );
+    scenario.answers = vec![json!({"none": "cancelled"})];
+    assert_eq!(scenario.run().result, Value::Null);
+}
+
+/// A tab with one terminal, which is 200 columns wide, and these other layers and blocks.
+fn window(id: &str, blocks: &[Value], layers: &[Value]) -> Value {
+    let mut all = vec![json!({
+        "block_id": "block:1",
+        "creator_name": "com.superlogical.terminal",
+        "flavor": "com.superlogical.terminal.shell",
+    })];
+    all.extend_from_slice(blocks);
+    let leaf = |block: &str| json!({"block_id": block, "rect": [0.0, 0.0, 0.5, 1.0]});
+    let split = json!({
+        "split_id": "split:1",
+        "before": leaf("block:1"),
+        "after": leaf("block:other"),
+    });
+    let layout = json!({"rect": [0.0, 0.0, 1.0, 1.0], "split": split});
+    let mut every_layer = vec![json!({"kind": "tiled", "layout": layout, "blocks": all})];
+    every_layer.extend_from_slice(layers);
+    json!({"window_id": id, "layers": every_layer})
+}
+
+fn dashboard_block() -> Value {
+    json!({
+        "block_id": "block:dashboard",
+        "creator_name": "dev.moira",
+        "flavor": "dev.moira.dashboard",
+    })
+}
+
+fn dashboard(args: Value, windows: &[Value]) -> Scenario {
+    let mut scenario = Scenario::new();
+    scenario.action = "moira_dashboard";
+    scenario.args = args;
+    let replies = &mut scenario.replies;
+    replies["rex.session.view"] = json!({"ok": {"windows": windows}});
+    for method in ["new_window", "new_layer", "new_split"] {
+        replies[format!("rex.session.{method}")] = json!({"ok": {}});
+    }
+    // The terminal has half of the window.
+    replies["block.method"] = json!({"ok": {"columns": 100, "rows": 50}});
+    replies["block.close"] = json!({"ok": {}});
+    scenario
+}
+
+fn dashboard_layout(view: &str) -> Value {
+    json!({"block": {"flavor": "dev.moira.dashboard", "options": {"view": view}}})
+}
+
+#[test]
+fn the_dashboard_opens_in_a_tab_and_is_there_once() {
+    let outcome = dashboard(json!({}), &[window("window:1", &[], &[])]).run();
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        outcome.calls("rex.session.new_window"),
+        [&json!({"layout": dashboard_layout("inbox")})]
+    );
+    let plugin = json!({
+        "name": "moira",
+        "module": "moira.dashboard",
+        "settings": {"bin": "moira"},
+    });
+    assert_eq!(outcome.plugins, json!([plugin]));
+
+    let layer = json!({"kind": "tiled", "layout": {}, "blocks": [dashboard_block()]});
+    let own = json!({"window_id": "window:2", "layers": [layer]});
+    let outcome = dashboard(json!({}), &[window("window:1", &[], &[]), own]).run();
+    assert_eq!(outcome.error, None);
+    assert!(outcome.calls("rex.session.new_window").is_empty());
+    let select = json!({"session_id": "session:x", "window_id": "window:2"});
+    assert_eq!(outcome.queued()[0]["args"], select);
+}
+
+#[test]
+fn the_dashboard_as_a_popup_closes_again() {
+    let args = json!({"place": "popup", "view": "board"});
+    // The Rail is in a split there.
+    let split = window("window:1", &[dashboard_block()], &[]);
+    let outcome = dashboard(args.clone(), &[split]).run();
+    assert_eq!(outcome.error, None);
+    let layers = outcome.calls("rex.session.new_layer");
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0]["layout"], dashboard_layout("board"));
+
+    let layer = json!({"kind": "floating", "layout": {}, "blocks": [dashboard_block()]});
+    let outcome = dashboard(args, &[window("window:1", &[], &[layer])]).run();
+    assert!(outcome.calls("rex.session.new_layer").is_empty());
+    let close = json!({"session_id": "session:x", "block_id": "block:dashboard"});
+    assert_eq!(outcome.calls("block.close"), [&close]);
+}
+
+#[test]
+fn the_dashboard_as_a_split_is_40_columns_of_the_rail() {
+    let args = json!({"place": "split"});
+    let outcome = dashboard(args.clone(), &[window("window:1", &[], &[])]).run();
+    assert_eq!(outcome.error, None);
+    assert_eq!(
+        outcome.calls("rex.session.new_split"),
+        [&json!({
+            "anchor_id": "split:1",
+            "direction": "horizontal",
+            "side": "after",
+            "ratio": 0.8,
+            "focus": true,
+            "layout": dashboard_layout("rail"),
+        })]
+    );
+
+    let open = window("window:1", &[dashboard_block()], &[]);
+    let outcome = dashboard(args, &[open]).run();
+    assert!(outcome.calls("rex.session.new_split").is_empty());
+    assert_eq!(outcome.calls("block.close").len(), 1);
+
+    // One that has the tab for itself is no split.
+    let layout = json!({"rect": [0.0, 0.0, 1.0, 1.0], "block_id": "block:dashboard"});
+    let layer = json!({"kind": "tiled", "layout": layout, "blocks": [dashboard_block()]});
+    let tab = json!({"window_id": "window:1", "layers": [layer]});
+    let mut scenario = dashboard(json!({"place": "split"}), &[tab]);
+    scenario.ctx["block_id"] = "block:dashboard".into();
+    let outcome = scenario.run();
+    assert_eq!(outcome.error, None);
+    assert!(outcome.calls("block.close").is_empty());
+    let split = outcome.calls("rex.session.new_split")[0];
+    assert_eq!(split["anchor_id"], "block:dashboard");
+}
+
+#[test]
+fn a_dashboard_that_cannot_open_says_why() {
+    let windows = [window("window:1", &[], &[])];
+    for (args, message) in [
+        (
+            json!({"view": "list"}),
+            "there is no view list: use inbox, board or rail",
+        ),
+        (
+            json!({"place": "left"}),
+            "the dashboard has no place left: use tab, popup or split",
+        ),
+    ] {
+        let error = dashboard(args, &windows).run();
+        assert_eq!(error.error(), format!("moira: {message}"));
+    }
+    let mut scenario = dashboard(json!({"place": "split"}), &windows);
+    scenario.ctx = json!({"session_id": "session:x", "client_id": APP});
+    assert_eq!(
+        scenario.run().error(),
+        "moira: a split opens next to a pane, and none is focused"
+    );
 }

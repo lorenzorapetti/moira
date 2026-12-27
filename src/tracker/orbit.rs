@@ -393,29 +393,6 @@ impl Orbit {
         }
     }
 
-    /// The Issues of the projects, of one assignee or of everybody.
-    fn list(&self, only_mine: bool) -> Result<Vec<Issue>, Error> {
-        let me = self.me()?;
-        let path = format!("/workspaces/{}/tasks", me.workspace_id);
-        let mut issues = Vec::new();
-        for key in &self.scope {
-            let project = self.project(&me, key.as_str())?;
-            let mut query = vec![("project_id", project.as_str())];
-            if only_mine {
-                query.push(("assignee_id", &me.user_id));
-            }
-            query.push(("limit", "100"));
-            let what = format!("project {}", key.as_str().to_uppercase());
-            let tasks: Vec<Task> = self
-                .pages(&path, &query, &what)
-                .inspect_err(|error| forget_wrong(&mut *self.lock_facts(), error))?;
-            for task in tasks {
-                issues.push(self.issue(&me, task)?);
-            }
-        }
-        Ok(issues)
-    }
-
     fn issue(&self, me: &Me, task: Task) -> Result<Issue, Error> {
         let state = self.state(me, &task.project_id, &task.status_id)?;
         let current_cycle = self.current_cycle(me, &task.project_id)?;
@@ -486,7 +463,6 @@ impl Task {
             url: self.url,
             state: state.name,
             native_kind: state.kind,
-            position: Some(state.position),
             extra,
         }
     }
@@ -500,11 +476,25 @@ impl Tracker for Orbit {
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
-        self.list(true)
-    }
-
-    fn list_all(&self) -> Result<Vec<Issue>, Error> {
-        self.list(false)
+        let me = self.me()?;
+        let path = format!("/workspaces/{}/tasks", me.workspace_id);
+        let mut issues = Vec::new();
+        for key in &self.scope {
+            let project = self.project(&me, key.as_str())?;
+            let query = [
+                ("project_id", project.as_str()),
+                ("assignee_id", &me.user_id),
+                ("limit", "100"),
+            ];
+            let what = format!("project {}", key.as_str().to_uppercase());
+            let tasks: Vec<Task> = self
+                .pages(&path, &query, &what)
+                .inspect_err(|error| forget_wrong(&mut *self.lock_facts(), error))?;
+            for task in tasks {
+                issues.push(self.issue(&me, task)?);
+            }
+        }
+        Ok(issues)
     }
 
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {

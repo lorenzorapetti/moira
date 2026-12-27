@@ -10,7 +10,12 @@ use crate::sandbox::Sandbox;
 
 /// All of `moira list` for these Projects, without sources and folders.
 fn listed(projects: &[Value]) -> Value {
-    json!({"projects": projects, "sources": [], "folders": []})
+    json!({
+        "projects": projects,
+        "sources": [],
+        "folders": [],
+        "dashboard": {"current_cycle": false, "accounts": []},
+    })
 }
 
 /// The row of a Project with nothing but its main worktree, on `main`.
@@ -23,6 +28,7 @@ fn project(sandbox: &Sandbox, name: &str, folder: &str) -> Value {
         "old": false,
         "error": null,
         "session_id": null,
+        "account": null,
         "worktrees": [],
         "unmanaged": [],
         "issues": [],
@@ -37,6 +43,7 @@ fn worktree(sandbox: &Sandbox, branch: &str, folder: &str) -> Value {
         "issue": null,
         "pr": null,
         "pr_lookup": {"outcome": "no_forge"},
+        "mismatch": null,
         "tabs": [],
     })
 }
@@ -487,14 +494,9 @@ fn folders_from_zoxide_that_are_the_main_worktree_of_a_repo_are_listed() {
     let run = sandbox.moira_in("home/moira", &["list", "--json"]);
 
     let (other, new) = (sandbox.path("home/other"), sandbox.path("home/new"));
-    assert_eq!(
-        run.json(),
-        json!({
-            "projects": [project(&sandbox, "moira", "home/moira")],
-            "sources": [],
-            "folders": [{"name": "other", "path": other}, {"name": "new", "path": new}],
-        })
-    );
+    let mut expected = listed(&[project(&sandbox, "moira", "home/moira")]);
+    expected["folders"] = json!([{"name": "other", "path": other}, {"name": "new", "path": new}]);
+    assert_eq!(run.json(), expected);
     assert_eq!(run.stderr, "");
     // Listing them doesn't make them Projects.
     assert_eq!(sandbox.state_of("home/new"), Value::Null);

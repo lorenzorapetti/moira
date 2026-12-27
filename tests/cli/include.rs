@@ -218,20 +218,6 @@ fn an_error_names_the_file_it_is_in() {
             "[tracker.work]: use either token_file or token_command",
         ),
         (
-            "[keys.common]\nquit = \"z\"",
-            "[keys.dashboard]\nstart = \"y\"",
-            "[keys.dashboard]\nrefresh = \"y\"",
-            "one two",
-            "[keys.dashboard]: \"y\" is the key of both start and refresh",
-        ),
-        (
-            "",
-            "[keys.dashbord]\nstart = \"s\"",
-            "",
-            "one",
-            "[keys.dashbord]: unknown screen",
-        ),
-        (
             "",
             category,
             category,
@@ -308,11 +294,6 @@ fn a_missing_file_only_warns_and_so_does_what_needs_it() {
 #[test]
 fn what_a_missing_file_could_replace_only_fails_with_all_files() {
     for (config, private, problem) in [
-        (
-            "[keys.dashboard]\nopen = \"r\"",
-            "[keys.dashboard]\nrefresh = \"z\"",
-            "\"r\" is the key of both open and refresh",
-        ),
         (
             "[tracker.hub]\nkind = \"github\"\n\
              [project.\"PATH\"]\naccount = \"hub\"\nscope = [\"acme\"]",

@@ -1,0 +1,28 @@
+---
+source: tests/cli/dashboard.rs
+expression: screen.text()
+---
+ / filter                                                                   never fetched
+ Agent                                 Keys
+  ◆   waits for you                     ⏎   go to its Tab, or make it
+  ◆   is done                           s   Start the Issue
+  ◆   failed                            o O the PR or Issue in the browser
+  ⠋   works                             j k move, g and G to the ends
+ Pull request                           [ ] previous or next group
+     open                              h l previous or next column
+     draft                             /   filter, esc clears it
+     merged                            a   next account
+     closed                            C   only the current cycle, or all
+ Checks                                 ⇥   next view
+     passed                            r   fetch everything again
+     failed                            q   close
+  ◌   running
+ Review
+     approved
+     changes requested
+     conflicts, solve them first
+
+
+
+
+ ⏎ open  ? help  ⇥ board  s start  j/k move  [ ] group  / filter  o PR  O issue

@@ -84,11 +84,9 @@ const ISSUE: Versions = versions!(
     "Issue", false,
     "query Issue($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    issue(number: $number) { ...IssueFields }"
-    [planning_statuses!()]
-    "
+    issue(number: $number) { ...IssueFields }
   }
-}"
+}" [""] ""
 );
 
 const ISSUES: Versions = versions!(
@@ -101,11 +99,9 @@ const ISSUES: Versions = versions!(
     ) {
       nodes { ...IssueFields }
       pageInfo { hasNextPage endCursor }
-    }"
-    [planning_statuses!()]
-    "
+    }
   }
-}"
+}" [""] ""
 );
 
 /// All a Start needs to know, so that nothing has to be remembered between runs.
@@ -178,19 +174,13 @@ struct RepositoryReply<T> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct OneIssue {
     issue: GithubIssue,
-    #[serde(default, deserialize_with = "in_order")]
-    planning_statuses: Vec<State>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ManyIssues {
     issues: Page<GithubIssue>,
-    #[serde(default, deserialize_with = "in_order")]
-    planning_statuses: Vec<State>,
 }
 
 #[derive(Deserialize)]
@@ -409,22 +399,15 @@ impl Github {
         })
     }
 
-    /// The reply doesn't say what `states` the repository has.
-    fn set_status(
-        &self,
-        issue: &str,
-        status: &str,
-        states: &[State],
-    ) -> Result<Option<Issue>, Error> {
+    fn set_status(&self, issue: &str, status: &str) -> Result<Option<Issue>, Error> {
         let variables = json!({"issue": issue, "status": status});
         let reply: SetStatusReply = self.change(&SET_STATUS, variables)?;
         let issue = reply.set_issue_status.issue;
-        Ok(issue.map(|issue| issue.into_issue(states)))
+        Ok(issue.map(GithubIssue::into_issue))
     }
 
-    /// Adds me to the assignees, next to those there are. The reply doesn't say what
-    /// `states` the repository has.
-    fn assign(&self, issue: &str, me: &str, states: &[State]) -> Result<Option<Issue>, Error> {
+    /// Adds me to the assignees, next to those there are.
+    fn assign(&self, issue: &str, me: &str) -> Result<Option<Issue>, Error> {
         let variables = json!({"issue": issue, "me": me});
         let reply: AssignReply = self.change(&ASSIGN, variables)?;
         let Some(assigned) = reply.add_assignees_to_assignable.assignable else {
@@ -436,7 +419,7 @@ impl Github {
                            Issue has room for 10 assignees";
             return Err(Error::new(Kind::Auth, message));
         }
-        Ok(Some(assigned.issue.into_issue(states)))
+        Ok(Some(assigned.issue.into_issue()))
     }
 
     /// Reads the Issue and Starts it once.
@@ -469,22 +452,18 @@ impl Github {
         };
         let id = issue.id;
         Ok(plan.follow_apart(
-            issue.issue.into_issue(&states),
-            |target| self.set_status(&id, &target.id, &states),
-            || self.assign(&id, &me, &states),
+            issue.issue.into_issue(),
+            |target| self.set_status(&id, &target.id),
+            || self.assign(&id, &me),
         ))
     }
 
-    /// The Issues of the repository that pass this filter, the newest first.
-    fn list(&self, filter: &Value) -> Result<Vec<Issue>, Error> {
+    /// The Issues of the repository that this user has, the newest first.
+    fn list_of(&self, login: &str) -> Result<Vec<Issue>, Error> {
         pages(|after| {
-            let variables = json!({"filter": filter, "after": after});
+            let variables = json!({"filter": {"assignee": login}, "after": after});
             let reply: RepositoryReply<ManyIssues> = self.read(&ISSUES, variables, "Issues")?;
-            let ManyIssues {
-                issues,
-                planning_statuses: states,
-            } = reply.repository;
-            Ok(issues.map(|issue| issue.into_issue(&states)))
+            Ok(reply.repository.issues.map(GithubIssue::into_issue))
         })
     }
 }
@@ -492,21 +471,13 @@ impl Github {
 impl Tracker for Github {
     fn get(&self, key: &str) -> Result<Issue, Error> {
         let reply: RepositoryReply<OneIssue> = self.read_issue(&ISSUE, key)?;
-        let OneIssue {
-            issue,
-            planning_statuses: states,
-        } = reply.repository;
-        Ok(issue.into_issue(&states))
+        Ok(reply.repository.issue.into_issue())
     }
 
     fn list_mine(&self) -> Result<Vec<Issue>, Error> {
         let login = self.my_login()?;
-        self.list(&json!({ "assignee": login }))
+        self.list_of(&login)
             .inspect_err(|error| forget_wrong(&mut *self.lock_facts(), error))
-    }
-
-    fn list_all(&self) -> Result<Vec<Issue>, Error> {
-        self.list(&json!({}))
     }
 
     fn start(&self, key: &str, rules: &Rules) -> Result<Started, Error> {
@@ -540,17 +511,15 @@ fn in_order<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<State>, D:
 }
 
 impl GithubIssue {
-    /// `states` are those of its repository.
-    fn into_issue(self, states: &[State]) -> Issue {
-        let (name, kind, position) = match self.status {
+    fn into_issue(self) -> Issue {
+        let (name, kind) = match self.status {
             Some(status) => {
-                let known = status.listed_in(states);
                 let kind = status.kind();
-                (status.name, kind, known.map(|state| state.position))
+                (status.name, kind)
             }
             None => {
                 let state = self.closing.to_state();
-                (state.name, state.kind, Some(state.position))
+                (state.name, state.kind)
             }
         };
         let labels = self.labels.into_iter().flat_map(|labels| labels.nodes);
@@ -568,7 +537,6 @@ impl GithubIssue {
             url: self.url,
             state: name,
             native_kind: kind,
-            position,
             // Its Issues have no cycles.
             is_in_current_cycle: None,
             extra,

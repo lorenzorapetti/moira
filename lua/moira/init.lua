@@ -11,15 +11,18 @@
 --   }
 --   rex.bind("ctrl+b>p", "moira_pick")
 --   rex.bind("ctrl+b>w", "moira_open")
+--   rex.bind("ctrl+b>m", "moira_dashboard")
 --
 -- `layout` gets { project, project_path, branch, path, issue, session_id }, where
 -- `issue` is { key, title, url, tracker } or nil. This table is a public API:
 -- changing or removing a field bumps the protocol (ADR 0002).
 --
--- Every file is loaded here, so that an upgrade never mixes versions.
+-- Every file is loaded here, so that an upgrade never mixes versions. Only the dashboard
+-- runs in a process of its own, which `rex config reload` starts again.
 local binary = require("moira.binary")
 local palette = require("moira.palette")
 local picker = require("moira.picker")
+local place = require("moira.place")
 local sessions = require("moira.sessions")
 local tabs = require("moira.tabs")
 
@@ -40,21 +43,61 @@ local function focused_folder(ctx)
   return (path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
 
+-- Asks for the branch of an Issue without a Worktree, and first for the Project if several
+-- share it. Returns `target`, `project`, and as `branch` the answer or as `as_branch` that
+-- the target is the branch of the Worktree the Issue has by now. Returns nil if the user
+-- cancelled.
+local function choose_branch(args, folder)
+  local command = { "suggest" }
+  for _, project in ipairs(args.projects or { args.project }) do
+    command[#command + 1] = "--project=" .. project
+  end
+  command[#command + 1] = "--"
+  command[#command + 1] = args.target
+  local suggestion = binary.run(command, folder)
+  local worktree = suggestion.worktree
+  if worktree then
+    return { target = worktree.branch, as_branch = true, project = worktree.project_path }
+  end
+  local project = suggestion.projects[1]
+  if #suggestion.projects > 1 then
+    project = palette.project(suggestion.key, suggestion.projects)
+    if project == nil then return nil end
+  end
+  local suggested = project.linked or suggestion.branch
+  local branch = palette.branch(suggestion.key, project.project, suggested)
+  if branch == nil then return nil end
+  return {
+    target = suggestion.key,
+    project = project.project_path,
+    branch = branch,
+    warnings = suggestion.warnings,
+  }
+end
+
+-- What to open. Returns nil if the user cancelled.
+local function choose_target(args, folder)
+  if args.target == nil then
+    local target, project = palette.target(args.project, folder)
+    return target and { target = target, project = project, as_branch = args.as_branch }
+  end
+  if args.ask_branch then return choose_branch(args, folder) end
+  return { target = args.target, project = args.project, as_branch = args.as_branch }
+end
+
 -- Makes or finds the Worktree. Returns nil if the user cancelled.
 local function open_worktree(args, folder)
-  local target, project = args.target, args.project
-  if target == nil then
-    target, project = palette.target(project, folder)
-    if target == nil then return nil end
-  end
+  local chosen = choose_target(args, folder)
+  if chosen == nil then return nil end
   local function try(hooks)
     local command = { "open" }
-    if project then command[#command + 1] = "--project=" .. project end
-    if args.as_branch then command[#command + 1] = "--as-branch" end
+    if chosen.project then command[#command + 1] = "--project=" .. chosen.project end
+    if chosen.as_branch then command[#command + 1] = "--as-branch" end
+    if chosen.branch then command[#command + 1] = "--branch=" .. chosen.branch end
     if args.no_start then command[#command + 1] = "--no-start" end
     if hooks then command[#command + 1] = hooks end
     command[#command + 1] = "--"
-    command[#command + 1] = target
+    command[#command + 1] = chosen.target
     return binary.try(command, folder)
   end
   local opened, err = try(args.no_hooks and "--no-hooks" or nil)
@@ -64,6 +107,10 @@ local function open_worktree(args, folder)
     opened, err = try(answer == "run" and "--approve-hooks" or "--no-hooks")
   end
   if err then binary.fail(err.message) end
+  opened.warnings = opened.warnings or {}
+  for _, warning in ipairs(chosen.warnings or {}) do
+    opened.warnings[#opened.warnings + 1] = warning
+  end
   return opened
 end
 
@@ -106,7 +153,7 @@ local function open(ctx, args)
   local opened = open_worktree(args, folder)
   if opened == nil then return nil end
 
-  local warnings = opened.warnings or {}
+  local warnings = opened.warnings
   warnings[#warnings + 1] = failed_start(opened.writes)
   local session_id, window_id, unrecorded
   if opened.tab then
@@ -189,6 +236,10 @@ function M.setup(opts)
       as_branch = "boolean?",
       -- A name or a path. Without it, it is the focused pane's Project.
       project = "string?",
+      -- The target is an Issue without a Worktree: ask for the name of its branch.
+      ask_branch = "boolean?",
+      -- With `ask_branch`, the Projects that share the Issue. If several do, ask which.
+      projects = "array?",
       -- The Project's session if it has none: a full ID, or `new`.
       session = "string?",
       no_start = "boolean?",
@@ -205,6 +256,28 @@ function M.setup(opts)
     keywords = "moira worktree issue project session folder open",
     run = pick,
   }
+
+  rex.action{
+    name = "moira_dashboard",
+    title = "Dashboard",
+    description = "Show every Worktree and Issue by what needs you.",
+    category = "moira",
+    keywords = "moira dashboard inbox board rail worktree issue agent pr",
+    args = {
+      -- `inbox`, `board` or `rail`. It starts there, and `tab` goes to the next. A split
+      -- starts with the rail, and everything else with the inbox.
+      view = "string?",
+      -- `tab`, which is the default, `popup` or `split`.
+      place = "string?",
+    },
+    run = function(ctx, args)
+      check_local(ctx)
+      place.dashboard(ctx, args)
+    end,
+  }
+
+  -- Rex runs a block in a process of its own.
+  rex.plugin{ name = "moira", module = "moira.dashboard", settings = { bin = binary.bin } }
 end
 
 return M

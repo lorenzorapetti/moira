@@ -1,0 +1,48 @@
+-- Programs that run while the block goes on. Rex calls a block for one thing at a time,
+-- so whatever it waits for itself freezes its keys. `moira background` runs the program
+-- instead, and leaves its answer in a file.
+local binary = require("moira.binary")
+
+local M = {}
+
+-- Runs a program. Calls `done(self, run)` once it ended, with its `code`, `stdout` and
+-- `stderr`. Without a `code` it didn't run to its end, and `stderr` says why.
+function M.run(self, argv, done)
+  local args = { "background", "--" }
+  for _, arg in ipairs(argv) do args[#args + 1] = arg end
+  local run, reason = rex.exec(binary.argv(args), { cwd = "/", timeout = 10 })
+  local started, err
+  if run then
+    started, err = binary.read(run, "background")
+  else
+    err = { message = "can't run " .. binary.bin .. ": " .. tostring(reason) }
+  end
+  if err then return done(self, { stdout = "", stderr = err.message }) end
+  self.jobs[#self.jobs + 1] = { answer = started.answer, done = done }
+end
+
+-- The same for a command of moira. `done` gets what `binary.read` returns.
+function M.moira(self, args, done)
+  M.run(self, binary.argv(args), function(block, run)
+    if run.code == nil then return done(block, nil, { message = run.stderr }) end
+    done(block, binary.read(run, args[1]))
+  end)
+end
+
+-- Takes the answers that are there by now.
+function M.poll(self)
+  local waiting, ended = {}, {}
+  for _, job in ipairs(self.jobs) do
+    local text = rex.fs.exists(job.answer) and rex.fs.read(job.answer)
+    if text then
+      rex.fs.remove(job.answer)
+      ended[#ended + 1] = { done = job.done, run = rex.json.decode(text) }
+    else
+      waiting[#waiting + 1] = job
+    end
+  end
+  self.jobs = waiting
+  for _, job in ipairs(ended) do job.done(self, job.run) end
+end
+
+return M

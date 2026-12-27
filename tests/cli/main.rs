@@ -1,11 +1,13 @@
 //! Runs the real `moira` binary in a sandbox, with the real `wt` and git.
 
 mod automatic;
+mod background;
 mod config;
 mod contract;
 mod daemon;
 mod daemon_refresh;
 mod dashboard;
+mod facts;
 mod forge;
 mod github;
 mod guess;
@@ -26,4 +28,5 @@ mod sandbox;
 mod session_link;
 mod start;
 mod state;
+mod suggest;
 mod version;

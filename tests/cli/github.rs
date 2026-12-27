@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::http::Github;
-use crate::sandbox::{self, Run, Sandbox, failure, listed, now, refresh, writes};
+use crate::sandbox::{self, Run, Sandbox, failure, listed, now, refresh, without_facts, writes};
 
 /// A sandbox with the repo `home/moira`, a Project bound to this GitHub.
 pub fn sandbox(github: &Github) -> Sandbox {
@@ -172,7 +172,8 @@ fn a_repository_without_a_name_does_not_stop_the_other_projects() {
     assert_eq!(failure(&refresh(&sandbox)).0, "config");
 
     let run = sandbox.moira(&["list", "--project", "moira", "--json"]);
-    assert_eq!(run.json()["projects"][0]["issues"], my_issues());
+    let issues = without_facts(run.json()["projects"][0]["issues"].clone());
+    assert_eq!(issues, my_issues());
 }
 
 /// Both have a #42, and it isn't the same one.
@@ -290,7 +291,8 @@ fn a_forbidden_repository_does_not_stop_the_other_projects() {
     assert_eq!(failure(&refresh(&sandbox)).0, "auth");
 
     let run = sandbox.moira(&["list", "--project", "moira", "--json"]);
-    assert_eq!(run.json()["projects"][0]["issues"], my_issues());
+    let issues = without_facts(run.json()["projects"][0]["issues"].clone());
+    assert_eq!(issues, my_issues());
 }
 
 #[test]

@@ -1,0 +1,76 @@
+-- What each item needs next, and how far its work is.
+local M = {}
+
+local QUESTIONS = {
+  permission = "an agent asks to do something",
+  question = "an agent has a question",
+  auth = "an agent needs a login",
+}
+
+local function has_unknown_pr(item)
+  local outcome = item.pr_lookup and item.pr_lookup.outcome
+  return outcome == "failed" or outcome == "never"
+end
+
+-- Why nobody has to work on it any more, or nil.
+local function find_end(item)
+  local pr, issue = item.pr, item.issue
+  if pr and pr.state == "merged" then return "the PR is merged" end
+  if pr and pr.state == "closed" then return "the PR was closed without merging" end
+  if pr == nil and issue and issue.kind == "done" then return "the Issue is done" end
+  if pr == nil and issue and issue.kind == "cancelled" then return "the Issue is cancelled" end
+  return nil
+end
+
+-- The group of the Inbox, the reason in words, and the style of that.
+local function find_group(item, over)
+  local pr, agent = item.pr, item.agent
+  if item.kind == "issue" then
+    if item.issue.kind == "started" then
+      return "ready", "started, but it has no Worktree here", "yellow"
+    end
+    return "ready", "nobody started it yet", "blue"
+  end
+  local state = agent and agent.state
+  if state == "blocked" then
+    return "you", QUESTIONS[agent.kind] or "an agent waits for you", "yellow"
+  end
+  if state == "error" then return "you", "an agent failed", "red" end
+  if state == "done" then return "you", "an agent is done", "green" end
+  local checks = pr and pr.checks and pr.checks.state
+  if pr and pr.state == "open" then
+    if pr.mergeability == "conflict" then return "you", "the PR has conflicts", "red" end
+    if checks == "failed" then return "you", "checks of the PR failed", "red" end
+    if pr.reviews == "changes_requested" then
+      return "you", "the review asks for changes", "yellow"
+    end
+  end
+  if state == "working" then return "agent", "an agent works on it", "cyan" end
+  if over then return "finished", over .. ": clean it up", "dim" end
+  if pr == nil then
+    if has_unknown_pr(item) then return "progress", "moira doesn't know yet if it has a PR", "dim" end
+    return "progress", "it has no PR yet", "dim"
+  end
+  if pr.draft then return "progress", "the PR is a draft", "dim" end
+  if checks == "pending" then return "others", "the checks run", "cyan" end
+  if pr.reviews == "approved" then return "you", "the PR is approved: merge it", "green" end
+  return "others", "the PR waits for a review", "dim"
+end
+
+local function find_stage(item, over)
+  local pr = item.pr
+  if item.kind == "issue" then return "issue" end
+  if over then return "finished" end
+  if pr == nil or pr.draft then return "build" end
+  return pr.reviews == "approved" and "merge" or "review"
+end
+
+-- Sets the `group` of the Inbox and the `stage` of the Board, and the `reason` for the
+-- group with its style.
+function M.judge(item)
+  local over = item.kind == "worktree" and find_end(item) or nil
+  item.group, item.reason, item.reason_style = find_group(item, over)
+  item.stage = find_stage(item, over)
+end
+
+return M

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::http::{COLLEAGUE_ID, Orbit, USER_ID, fixture};
-use crate::sandbox::{Run, Sandbox, sandbox, writes};
+use crate::sandbox::{Run, Sandbox, error, sandbox, share_the_scope, writes};
 
 fn start(sandbox: &Sandbox, key: &str) -> Run {
     sandbox.moira_in("home/moira", &["start", key, "--json"])
@@ -433,4 +433,38 @@ fn list_shows_the_issue_as_start_left_it() {
     let issue = &list["projects"][0]["issues"][0];
     assert_eq!(issue["key"], "MOIRA-9");
     assert_eq!(issue["state"], "In Progress");
+}
+
+/// Projects that share an Issue Start it in the same way, unless the config says otherwise.
+#[test]
+fn several_projects_have_to_start_the_issue_alike() {
+    let orbit = Orbit::start();
+    orbit.has_issue_9();
+    let sandbox = sandbox(&orbit);
+    share_the_scope(&sandbox);
+    let args = [
+        "start",
+        "MOIRA-9",
+        "--project",
+        "moira",
+        "--project",
+        "other",
+        "--json",
+    ];
+
+    let run = sandbox.moira(&args);
+    assert_eq!(run.json()["project"], "moira");
+    assert_eq!(orbit.take_changes().len(), 1);
+
+    let config = sandbox.read_config();
+    // The table of the other Project is the last one.
+    sandbox.config(&format!("{config}start_state = \"In Review\"\n"));
+    let (kind, message) = error(&sandbox.moira(&args));
+    assert_eq!(kind, "usage");
+    assert_eq!(
+        message,
+        "moira, other share MOIRA-9 and Start it differently: make its Worktree to choose one \
+         of them"
+    );
+    assert!(orbit.take_changes().is_empty());
 }
