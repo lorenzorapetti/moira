@@ -40,21 +40,43 @@ function M.find(windows)
   return found.results
 end
 
--- The app to switch: the one that ran the action, or else the one connected
--- last, since Rex can't tell which one the user looks at.
+-- Whether the app shows this session, which is nil when the action ran outside one.
+local function is_showing(app, session_id)
+  for _, shown in ipairs(app.session_ids or {}) do
+    if shown == session_id then return true end
+  end
+  return false
+end
+
+-- Whether the app runs on the machine of the Rex server.
+local function is_local(app)
+  return app.principal ~= nil and app.principal.transport == "unix"
+end
+
+-- Whether the user is more likely to look at `app` than at `other`.
+local function is_likelier(app, other, session_id)
+  local shows = is_showing(app, session_id)
+  if shows ~= is_showing(other, session_id) then return shows end
+  if is_local(app) ~= is_local(other) then return is_local(app) end
+  return app.connected_at > other.connected_at
+end
+
+-- The app to switch: the one that ran the action, or else a guess, since Rex can't
+-- tell which one the user looks at. An app that shows the session the action ran in
+-- goes first, then one on this machine, then the one connected last.
 local function find_app(ctx)
   local list, err = rex.call("client.list", { kinds = { "app" } })
   if err then return nil, err end
-  local newest
+  local best
   for _, app in ipairs(list.clients or {}) do
     if app.client_id == ctx.client_id then return app end
     if app.connection_state == "connected"
-      and (newest == nil or app.connected_at > newest.connected_at) then
-      newest = app
+      and (best == nil or is_likelier(app, best, ctx.session_id)) then
+      best = app
     end
   end
-  if newest == nil then return nil, "no Rex app is connected" end
-  return newest
+  if best == nil then return nil, "no Rex app is connected" end
+  return best
 end
 
 -- Switches the app to a session, and to a window of it if there is one. Returns

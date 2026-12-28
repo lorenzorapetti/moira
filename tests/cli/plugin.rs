@@ -318,6 +318,55 @@ fn from_the_cli_the_app_connected_last_is_switched() {
 }
 
 #[test]
+fn from_the_cli_the_app_the_user_likely_looks_at_is_switched() {
+    let app_in = |id: &str, day: u8, transport: &str, sessions: &[&str]| {
+        let mut app = app(id, &format!("2026-01-0{day}T00:00:00Z"));
+        app["principal"] = json!({"transport": transport});
+        app["session_ids"] = json!(sessions);
+        app
+    };
+    let here = ["session:x", "session:b"];
+    for (case, session, desktop, phone, expected) in [
+        (
+            "both show the session, and the phone connected last",
+            Some("session:x"),
+            app_in("client:desktop", 1, "unix", &here),
+            app_in("client:phone", 2, "tailscale", &here),
+            "client:desktop",
+        ),
+        (
+            "only the phone shows the session",
+            Some("session:x"),
+            app_in("client:desktop", 2, "unix", &["session:b"]),
+            app_in("client:phone", 1, "tailscale", &here),
+            "client:phone",
+        ),
+        (
+            "it ran outside a session",
+            None,
+            app_in("client:desktop", 1, "unix", &[]),
+            app_in("client:phone", 2, "tailscale", &here),
+            "client:desktop",
+        ),
+    ] {
+        for apps in [[&desktop, &phone], [&phone, &desktop]] {
+            let mut scenario = Scenario::new().with_session("session:a").run_by_the_cli();
+            if let Some(session) = session {
+                scenario.ctx["session_id"] = session.into();
+            }
+            scenario.replies["client.list"] = json!({"ok": {"clients": apps}});
+
+            let outcome = scenario.run();
+
+            assert_eq!(outcome.error, None, "{case}");
+            let performed = outcome.calls("client.perform");
+            assert_eq!(performed.len(), 1, "{case}");
+            assert_eq!(performed[0]["client_id"], expected, "{case}");
+        }
+    }
+}
+
+#[test]
 fn a_tab_no_app_switches_to_is_still_made_and_recorded() {
     for (apps, warning) in [
         (json!([]), "no Rex app is connected"),
