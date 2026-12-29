@@ -261,10 +261,10 @@ function M.setup(opts)
     title = "Dashboard",
     description = "Show every Worktree and Issue by what needs you.",
     category = "moira",
-    keywords = "moira dashboard inbox board rail worktree issue agent pr",
+    keywords = "moira dashboard inbox board rail cleanup worktree issue agent pr",
     args = {
-      -- `inbox`, `board` or `rail`. It starts there, and `tab` goes to the next. A split
-      -- starts with the rail, and everything else with the inbox.
+      -- `inbox`, `board`, `rail` or `cleanup`. It starts there, and `tab` goes to the next.
+      -- A split starts with the rail, and everything else with the inbox.
       view = "string?",
       -- `tab`, which is the default, `popup` or `split`.
       place = "string?",

@@ -8,7 +8,7 @@ use crate::cleanup::{
     commit_file, fetch, merge, project_hooks, prs, remove_with_git, rev, sandbox, user_hook,
     with_prs, with_tabs, work,
 };
-use crate::dashboard::{Block, color, no_sessions};
+use crate::dashboard::{Block, Screen, color, no_sessions};
 use crate::http::{Github, Orbit};
 use crate::sandbox::{Sandbox, close_windows, refresh};
 
@@ -86,7 +86,7 @@ fn only_the_selected_worktrees_are_removed() {
     assert!(screen.has("✓one"), "{}", screen.text());
     assert!(block.key(" ").has("1 selected"));
     assert!(block.key(" ").has("2 selected"));
-    for view in ["board", "rail"] {
+    for view in ["board", "rail", "cleanup"] {
         let screen = block.key("tab");
         assert!(screen.has("2 selected"), "{view}: {}", screen.text());
     }
@@ -104,6 +104,101 @@ fn only_the_selected_worktrees_are_removed() {
     assert!(!block.key("esc").has("selected"));
     assert!(!exists(&sandbox, "one") && !exists(&sandbox, "new"));
     assert!(exists(&sandbox, "two"));
+}
+
+/// The titles of the groups with the branches in them.
+fn safety(screen: &Screen) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for line in screen.text().lines().skip(1) {
+        if let Some(title) = line.strip_prefix(" ● ") {
+            let title = title.split_once("  ").unwrap().0;
+            groups.push((title.to_owned(), Vec::new()));
+        } else if let Some((_, branches)) = groups.last_mut() {
+            let text = line.trim_start_matches(['▌', ' ']);
+            if !text.is_empty() && !text.contains(" · ") && !text.contains("␣ select") {
+                branches.push(text.to_owned());
+            }
+        }
+    }
+    groups
+}
+
+fn group(title: &str, branches: &[&str]) -> (String, Vec<String>) {
+    let branches = branches.iter().map(|branch| (*branch).to_owned());
+    (title.to_owned(), branches.collect())
+}
+
+#[test]
+fn a_view_has_every_worktree_by_whether_it_is_safe_to_remove() {
+    let sandbox = with_tabs(&[("agent", &["window:1"])]);
+    for branch in ["dirty", "locked", "merged", "unmerged"] {
+        work(&sandbox, branch);
+    }
+    sandbox.worktree("home/moira", "new");
+    merge(&sandbox, "merged");
+    fetch(&sandbox);
+    fs::write(sandbox.dir("home/moira.dirty/notes"), "").unwrap();
+    let lock = ["worktree", "lock", "../moira.locked"];
+    sandbox.run_in("home/moira", "git", &lock);
+    let folder = sandbox.path("home/moira.agent");
+    let agents = json!([{"app": "claude", "state": "working"}]);
+    let panes = json!([{"block_id": "block:1", "folder": folder, "agents": agents}]);
+    sandbox.rex_panes(&["window:1"], &[("window:1", panes)]);
+
+    let mut block = Block::open(&sandbox, &json!({"view": "cleanup"}), &no_sessions());
+    let screen = block.size(90, 24);
+    assert_eq!(
+        safety(&screen),
+        [
+            group("Finished and safe to remove", &["merged"]),
+            group("Safe to remove, but not finished", &["new"]),
+            group("Uncommitted work", &["dirty"]),
+            group("Unmerged commits", &["unmerged"]),
+            group("In use", &["agent"]),
+            group("Can't be removed", &["locked"]),
+        ],
+        "{}",
+        screen.text()
+    );
+    insta::assert_snapshot!("the_cleanup_view", screen.text());
+
+    // The filter goes by the reasons that show here.
+    block.key("/");
+    for key in ["1", " ", "c", "o", "m", "m", "i", "t", "enter"] {
+        block.key(key);
+    }
+    let screen = block.screen();
+    assert_eq!(safety(&screen), [group("Unmerged commits", &["unmerged"])]);
+    block.key("esc");
+
+    // It follows what changes.
+    fs::remove_file(sandbox.dir("home/moira.dirty/notes")).unwrap();
+    block.wait(30.0);
+    block.until(|screen| !screen.has("Uncommitted work"));
+
+    block.select("new");
+    block.key(" ");
+    block.key("c");
+    block.until_it_has("Remove 1 Worktree?");
+    block.key("y");
+    block.until_it_has("Removed 1");
+    assert!(!block.key("esc").has("Safe to remove, but not finished"));
+    assert!(!exists(&sandbox, "new"));
+}
+
+#[test]
+fn the_cleanup_view_says_why_it_could_not_check() {
+    let mut sandbox = merged(&["one"]);
+    sandbox.moira_in("home/moira", &["list"]);
+    sandbox.stub_wt_list("echo broken >&2; exit 1");
+    let mut block = Block::open(&sandbox, &json!({"view": "cleanup"}), &no_sessions());
+    let screen = block.size(110, 24);
+    assert_eq!(safety(&screen)[0].0, "Couldn't be checked");
+    assert!(
+        screen.has("moira · ") && screen.has("broken"),
+        "{}",
+        screen.text()
+    );
 }
 
 #[test]

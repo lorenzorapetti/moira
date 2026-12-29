@@ -1,5 +1,5 @@
--- The dashboard as a block of Rex: the Inbox, the Board and the Rail. Rex runs it in a
--- process of its own, which `setup` registers with the `bin` as a setting. It changes
+-- The dashboard as a block of Rex: the Inbox, the Board, the Rail and the Cleanup view.
+-- Rex runs it in a process of its own, which `setup` registers with the `bin` as a setting. It changes
 -- nothing itself: moira and the action `moira_open` do. The screen for cleanup shows
 -- instead of a view.
 local agents = require("moira.dashboard.agents")
@@ -12,6 +12,7 @@ local jobs = require("moira.dashboard.jobs")
 local judge = require("moira.dashboard.judge")
 local list = require("moira.dashboard.list")
 local look = require("moira.dashboard.look")
+local safety = require("moira.dashboard.safety")
 
 binary.bin = rex.settings.bin or binary.bin
 
@@ -20,6 +21,7 @@ local VIEWS = {
   require("moira.dashboard.inbox"),
   require("moira.dashboard.board"),
   require("moira.dashboard.rail"),
+  safety,
 }
 
 -- How often to look, in seconds: for answers, at the agents, and at everything.
@@ -59,9 +61,10 @@ end
 
 -- The items to show, and their groups in the view.
 local function arrange(self)
-  local shown =
-    items.choose(self.model, find_account(self), shows_current_cycle(self), self.state.query)
-  return find_view(self).group(shown), shown
+  local view = find_view(self)
+  local shown = items.choose(self.model, find_account(self), shows_current_cycle(self),
+    self.state.query, view.find_reason)
+  return view.group(shown), shown
 end
 
 -- Puts what the windows say into the Worktrees.
@@ -80,6 +83,12 @@ local function judge_all(self)
     end
     judge.judge(item)
   end
+  safety.judge(self)
+end
+
+-- Only the Cleanup view needs it, and it takes a moment.
+local function check_safety(self)
+  if find_view(self) == safety then safety.check(self) end
 end
 
 local function look_at_agents(self)
@@ -118,6 +127,7 @@ local function show(self, listed)
   if worktree then self.state.selected = worktree end
   drop_marks(self, before)
   look_at_agents(self)
+  check_safety(self)
 end
 
 local load
@@ -286,6 +296,7 @@ local function next_view(by)
   return function(self)
     local _, i = find_view(self)
     self.state.view = VIEWS[(i - 1 + by) % #VIEWS + 1].name
+    check_safety(self)
   end
 end
 
@@ -442,6 +453,8 @@ local function draw_body(self, view, frame, y)
     if self.load_problem then return note(look.red, self.load_problem) end
     return note(look.dim, "Reading…")
   end
+  local wait = view.describe_wait and view.describe_wait(self)
+  if wait then return note(look.dim, wait) end
   local groups, shown = arrange(self)
   list.settle(self, groups)
   view.draw(self, frame, y, groups, shown)
@@ -458,8 +471,9 @@ end
 rex.block_type{
   name = "dev.moira.dashboard",
   title = "moira",
-  description = "Every Worktree and Issue by what needs you: an inbox, a board and a rail.",
-  -- The view it starts in: `inbox`, `board` or `rail`.
+  description = "Every Worktree and Issue by what needs you: an inbox, a board and a rail. "
+    .. "And every Worktree by whether it is safe to remove.",
+  -- The view it starts in: `inbox`, `board`, `rail` or `cleanup`.
   options = { view = "string?" },
   create = function(self)
     -- Rex keeps the state when it starts the block again.

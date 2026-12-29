@@ -6,7 +6,7 @@ local terminal = require("moira.terminal")
 local M = {}
 
 local FLAVOR = "dev.moira.dashboard"
-local VIEWS = { inbox = true, board = true, rail = true }
+local VIEWS = { inbox = true, board = true, rail = true, cleanup = true }
 -- The width of the split in columns, and its share where Rex can't tell the size.
 local COLUMNS, SHARE = 40, 0.22
 
@@ -95,7 +95,9 @@ end
 function M.dashboard(ctx, args)
   local place = args.place or "tab"
   local name = args.view or (place == "split" and "rail" or "inbox")
-  if not VIEWS[name] then binary.fail("there is no view " .. name .. ": use inbox, board or rail") end
+  if not VIEWS[name] then
+    binary.fail("there is no view " .. name .. ": use inbox, board, rail or cleanup")
+  end
   if ctx.session_id == nil then binary.fail("the dashboard opens in a session, and none is shown") end
   local layout = rex.layout.block{ flavor = FLAVOR, options = { view = name } }
   local view = check(rex.session.view{})

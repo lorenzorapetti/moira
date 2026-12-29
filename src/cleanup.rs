@@ -31,6 +31,8 @@ pub struct Request<'a> {
     /// Without any, it is about the Cleanup candidates.
     pub branches: &'a [String],
     pub scope: Scope<'a>,
+    /// Without branches, it is about every Worktree, as if the user had named each.
+    pub includes_unfinished: bool,
     /// Only warns about a branch without a Worktree.
     pub skips_missing: bool,
     pub basis: Basis,
@@ -224,7 +226,7 @@ pub fn plan(config: &Config, request: &Request) -> Result<Plan, Error> {
             began,
             myself: &myself,
         };
-        context.plan(found, request.branches)
+        context.plan(found, request.branches, request.includes_unfinished)
     });
 
     let mut known = BTreeMap::new();
@@ -436,13 +438,23 @@ struct ProjectContext<'a> {
 }
 
 impl ProjectContext<'_> {
-    /// Decides about the worktrees of these branches, or else about all. Also returns what
-    /// it decided by.
-    fn plan(&self, wt: &Wt, branches: &[String]) -> Result<(Vec<Entry>, Known), Error> {
+    /// Decides about the worktrees of these branches, or else about all, of which it only has
+    /// something to say about the Finished ones unless it `includes_unfinished`. Also returns
+    /// what it decided by.
+    fn plan(
+        &self,
+        wt: &Wt,
+        branches: &[String],
+        includes_unfinished: bool,
+    ) -> Result<(Vec<Entry>, Known), Error> {
         let mut worktrees = wt.worktrees(self.path)?;
         worktrees.retain(|worktree| {
             let is_named = |branch| branches.contains(branch);
-            branches.is_empty() || worktree.branch.as_ref().is_some_and(is_named)
+            if branches.is_empty() {
+                // Nobody named the main one, which isn't a Worktree to moira.
+                return !(includes_unfinished && worktree.is_main);
+            }
+            worktree.branch.as_ref().is_some_and(is_named)
         });
         worktrees.sort_by(|a, b| (&a.branch, &a.path).cmp(&(&b.branch, &b.path)));
         let known = Known {
@@ -456,9 +468,10 @@ impl ProjectContext<'_> {
             .flat_map(|branch| self.records.tabs(branch).to_vec());
         // Without a server, nothing runs in them.
         let open = tabs::read(&recorded.collect::<Vec<_>>()).map(Option::unwrap_or_default);
-        let entries = worktrees.into_iter().filter_map(|worktree| {
-            self.decide(worktree, &known, open.as_deref(), !branches.is_empty())
-        });
+        let is_named = includes_unfinished || !branches.is_empty();
+        let entries = worktrees
+            .into_iter()
+            .filter_map(|worktree| self.decide(worktree, &known, open.as_deref(), is_named));
         let entries = entries.collect();
         Ok((entries, known))
     }

@@ -39,7 +39,8 @@ function M.group(items)
   return groups
 end
 
-local function row(self, item)
+-- `describe(item)` is what the second line says.
+local function row(self, item, describe)
   return { height = 2, item = item, draw = function(frame)
     if item.id == self.state.selected then look.selection_bar(frame) end
     if self.marked[item.id] then frame:print(2, 1, look.blue, look.MARK) end
@@ -49,10 +50,7 @@ local function row(self, item)
     local title = { { look.plain, item.title } }
     if agent then table.insert(title, 1, { agent[1], agent[2] .. " " }) end
     look.pieces(frame, 3, 1, right - 1, title)
-    local key = item.issue and item.issue.key .. " · " or ""
-    look.pieces(frame, 3, 2, right - 1, {
-      { look.dim, key .. items.describe_project(item) },
-    })
+    look.pieces(frame, 3, 2, right - 1, { { look.dim, describe(item) } })
     look.pr(frame, right + 1, 1, item.pr)
   end }
 end
@@ -141,10 +139,10 @@ local function write_worktree(self, w, item)
   end
 end
 
-local function draw_details(self, frame, item)
+local function draw_details(self, frame, item, write_reason)
   local w = writer(frame)
   w.text(look.bold, item.title)
-  w.text(item.reason_style, "→ " .. item.reason)
+  write_reason(w, item)
   if item.mismatch then w.text(look.yellow, "⚠ " .. item.mismatch) end
   local agent = look.agent(self, item)
   if agent then
@@ -163,12 +161,15 @@ local function draw_details(self, frame, item)
   write_worktree(self, w, item)
 end
 
--- `y` is where the frame is in the block.
-function M.draw(self, frame, y, groups)
+-- Draws groups of items with the details next to them, also for a view that has the same
+-- look. `view` has its `name`, `describe(item)` for the second line of a row, and
+-- `write_reason(w, item)` for why the item is in its group. `y` is where the frame is in the
+-- block.
+function M.draw_list(self, frame, y, groups, view)
   local rows = {}
   for _, group in ipairs(groups) do
     rows[#rows + 1] = list.heading(group)
-    for _, item in ipairs(group.items) do rows[#rows + 1] = row(self, item) end
+    for _, item in ipairs(group.items) do rows[#rows + 1] = row(self, item, view.describe) end
   end
   local left, item = frame, self.model.by_id[self.state.selected or ""]
   if frame.width >= WIDE and item then
@@ -176,10 +177,23 @@ function M.draw(self, frame, y, groups)
     left, right = frame:cut_right(math.floor(frame.width * 0.38))
     for line = 1, right.height do right:print(1, line, look.dim, "│") end
     local _, details = right:cut_left(1)
-    draw_details(self, details, item)
+    draw_details(self, details, item, view.write_reason)
     self.shown_path = item.path
   end
-  list.draw(self, left, 1, y, rows, M.name)
+  list.draw(self, left, 1, y, rows, view.name)
+end
+
+local function describe(item)
+  local key = item.issue and item.issue.key .. " · " or ""
+  return key .. items.describe_project(item)
+end
+
+local function write_reason(w, item) w.text(item.reason_style, "→ " .. item.reason) end
+
+function M.draw(self, frame, y, groups)
+  M.draw_list(self, frame, y, groups, {
+    name = M.name, describe = describe, write_reason = write_reason,
+  })
 end
 
 return M

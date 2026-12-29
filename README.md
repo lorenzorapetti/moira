@@ -160,11 +160,12 @@ moira keeps the session for as long as it exists. `moira session use <id>` chang
 
 ## Dashboard
 
-The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the Agents in their Tabs are doing. It has three views, and `tab` goes to the next:
+The dashboard is a block in Rex. It shows every Worktree of all Projects and your Issues without one, by what needs you, and what the Agents in their Tabs are doing. It has four views, and `tab` goes to the next:
 
 - **Inbox:** a list with what needs you first. From 110 columns on, a pane next to it says all about the row you are on: why it is there, what the Agent says, the Issue, the PR, the Worktree and its last five commits.
 - **Board:** a column for each step, from an Issue to a merged PR.
 - **Rail:** one line for each Worktree that has a Tab open or needs you, for a split of 40 columns. A cyan bar marks the Worktree whose Tab you are in.
+- **Cleanup:** a list like the Inbox, but of every Worktree by [whether it is safe to remove](#the-groups-of-the-cleanup-view), and why not.
 
 To use it for the first time:
 
@@ -176,7 +177,7 @@ To use it for the first time:
 `moira_dashboard` takes two arguments, both optional:
 
 - **`place`** is `tab`, `popup` or `split`. The default is `tab`, which goes to the dashboard that has a tab in this session already. A second time in the same tab, `popup` and `split` close theirs again.
-- **`view`** is the view it starts in: `inbox`, `board` or `rail`. The default is the Rail in a split, and the Inbox everywhere else.
+- **`view`** is the view it starts in: `inbox`, `board`, `rail` or `cleanup`. The default is the Rail in a split, and the Inbox everywhere else.
 
 In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.dashboard", options = { view = "rail" } }`.
 
@@ -194,6 +195,22 @@ In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.das
 The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the one you are in.
 
 An Issue of several Projects with the same `scope` is there once. If one of them has a Worktree for it, only that Worktree is there. Issues that are done or cancelled are left out.
+
+### The groups of the Cleanup view
+
+| Group | What is in it |
+| --- | --- |
+| Finished and safe to remove | It is [finished](#cleanup), and nothing would be lost |
+| Safe to remove, but not finished | Nothing would be lost, but nothing says that the work is over, such as in a new Worktree without commits |
+| Uncommitted work | It has uncommitted changes, or a merge or rebase is in progress |
+| Unmerged commits | It has commits that aren't in the default branch |
+| In use | An Agent works or waits for you in its Tab, or the dashboard itself is there |
+| Can't be removed | It is locked, on no branch, or its branch is checked out twice |
+| Couldn't be checked | moira can't tell, and the row says why |
+
+A Worktree is only in one group: what is in use or can't be removed comes before what would be lost. To clean up from here, select rows with `space` and press `c`, as under [Cleaning up in the dashboard](#cleaning-up-in-the-dashboard).
+
+It goes by the last refresh and the last `git fetch`, and looks again every 30 s while you are in it. `c` fetches first, so it can come to another answer.
 
 ### What the glyphs mean
 

@@ -231,6 +231,10 @@ enum Command {
         #[arg(long, hide = true, requires = "dry_run")]
         cached: bool,
 
+        /// Also say about the Worktrees that aren't finished whether they could be removed, for the dashboard
+        #[arg(long, hide = true, requires = "dry_run", conflicts_with = "branches")]
+        include_unfinished: bool,
+
         /// Leave out a branch without a Worktree instead of failing, for the dashboard
         #[arg(long, hide = true, requires = "branches")]
         skip_missing: bool,
@@ -551,6 +555,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             approve_hooks,
             no_hooks,
             cached,
+            include_unfinished,
             skip_missing,
             checked_at,
             head,
@@ -574,6 +579,7 @@ fn execute(cli: &Cli) -> Result<ExitCode, Error> {
             let request = cleanup::Request {
                 branches,
                 scope,
+                includes_unfinished: *include_unfinished,
                 skips_missing: *skip_missing,
                 basis,
             };

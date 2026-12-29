@@ -224,7 +224,7 @@ impl Block {
 
     /// Lets time pass until the screen is as it should be. What runs in the background
     /// takes its real time.
-    fn until(&mut self, is_there: impl Fn(&Screen) -> bool) -> Screen {
+    pub fn until(&mut self, is_there: impl Fn(&Screen) -> bool) -> Screen {
         let start = Instant::now();
         loop {
             let screen = self.wait(0.25);
@@ -1063,6 +1063,8 @@ fn the_rail_has_the_worktrees_with_a_tab_and_those_that_need_me() {
 fn tab_goes_through_the_views() {
     let (orbit, github) = (Orbit::start(), Github::start());
     let sandbox = full_sandbox(&orbit, &github);
+    // The Cleanup view asks what is in them.
+    sandbox.rex_panes(&["window:1", "window:2"], &[]);
     let mut block = Block::inbox(&sandbox);
     block.size(160, 24);
     block.select("Fix the login");
@@ -1071,7 +1073,10 @@ fn tab_goes_through_the_views() {
     // The selection stays.
     assert!(screen.has("▌  Fix the login"));
     assert!(block.key("tab").has("3 more Worktrees"));
+    block.key("tab");
+    block.until_it_has(" ● Safe to remove, but not finished");
     assert_eq!(block.key("tab").groups().len(), 4);
+    block.key("shift+tab");
     assert!(block.key("shift+tab").has("3 more Worktrees"));
 }
 

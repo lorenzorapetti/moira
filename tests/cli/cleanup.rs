@@ -162,6 +162,35 @@ moira  merged  would be removed with its branch: its changes are in main
 }
 
 #[test]
+fn the_unfinished_ones_can_be_included() {
+    let sandbox = sandbox();
+    for branch in ["dirty", "merged", "unmerged"] {
+        work(&sandbox, branch);
+    }
+    sandbox.worktree("home/moira", "new");
+    merge(&sandbox, "merged");
+    fs::write(sandbox.dir("home/moira.dirty/notes"), "").unwrap();
+
+    let run = cleanup(&sandbox, &["--include-unfinished"]);
+
+    assert_eq!(
+        short(&run),
+        json!([
+            ["dirty", "kept", "uncommitted_changes", null],
+            [
+                "merged",
+                "would_remove",
+                "changes_in_default_branch",
+                "deleted"
+            ],
+            ["new", "would_remove", "safe_to_remove", "deleted"],
+            ["unmerged", "kept", "unmerged_commits", null],
+        ])
+    );
+    assert_eq!(run.code, Some(0));
+}
+
+#[test]
 fn says_when_nothing_is_finished() {
     let sandbox = sandbox();
     sandbox.worktree("home/moira", "new");

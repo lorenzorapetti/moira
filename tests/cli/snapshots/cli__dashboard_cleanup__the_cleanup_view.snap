@@ -1,0 +1,28 @@
+---
+source: tests/cli/dashboard_cleanup.rs
+expression: screen.text()
+---
+ / filter
+ ● Finished and safe to remove  1
+▌ merged
+▌ moira · its changes are in main
+ ● Safe to remove, but not finished  1
+  new
+  moira · nothing would be lost
+ ● Uncommitted work  1
+  dirty
+  moira · it has uncommitted changes
+ ● Unmerged commits  1
+  unmerged
+  moira · 1 commit not in main
+ ● In use  1
+  agent
+  moira · claude is working in its Tab
+ ● Can't be removed  1
+  locked
+  moira · it is locked
+
+
+
+
+ ␣ select  c clean up  ? help  ⇥ inbox  x select finished  j/k move  [ ] group  ⏎ open

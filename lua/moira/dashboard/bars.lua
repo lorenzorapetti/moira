@@ -41,7 +41,7 @@ end
 -- `account` is the chosen one, if any. The spinner turns until what shows is up to date.
 function M.draw_top(self, frame, account, is_this_cycle)
   local parts, width = describe_listing(self, account, is_this_cycle), 1
-  if self.is_updating then
+  if self.is_updating or self.is_checking then
     table.insert(parts, 1, look.spinner(self))
     table.insert(parts, 2, { look.dim, " " })
   end

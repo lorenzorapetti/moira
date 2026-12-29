@@ -122,12 +122,13 @@ function M.describe_project(item)
   return item.projects[1].name
 end
 
--- Whether every word of the query is somewhere in what is known about the item.
-local function matches(item, query)
+-- Whether every word of the query is somewhere in what is known about the item, with the
+-- `reason` why it is where it is.
+local function matches(item, query, reason)
   local pr = item.pr
   local known = {
     item.title, item.branch or "", item.issue and item.issue.key or "",
-    pr and "#" .. string.format("%d", pr.number) or "", item.reason,
+    pr and "#" .. string.format("%d", pr.number) or "", reason,
     table.concat(M.list_projects(item, "name"), " "),
   }
   local text = table.concat(known, " "):lower()
@@ -139,14 +140,15 @@ end
 
 -- The items to show: those of one `account`, or of all without one, that match the
 -- `query`. `current_cycle` leaves out Issues of other cycles, unless they have a Worktree.
--- Those of a team or project without a current cycle stay.
-function M.choose(model, account, current_cycle, query)
+-- Those of a team or project without a current cycle stay. A view that has reasons of its
+-- own gives `find_reason(item)`.
+function M.choose(model, account, current_cycle, query, find_reason)
   local chosen = {}
   for _, item in ipairs(model.items) do
     local other_cycle = item.kind == "issue" and item.issue.is_in_current_cycle == false
     if (account == nil or item.account == account)
       and not (current_cycle and other_cycle)
-      and matches(item, query) then
+      and matches(item, query, find_reason and find_reason(item) or item.reason) then
       chosen[#chosen + 1] = item
     end
   end

@@ -14,7 +14,7 @@ local look = require("moira.dashboard.look")
 local M = {}
 
 -- What scrolls alone, for `list.draw`.
-local NAME = "cleanup"
+local NAME = "cleanup screen"
 
 local function count(entries, outcome)
   local number = 0

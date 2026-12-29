@@ -1084,7 +1084,7 @@ fn a_dashboard_that_cannot_open_says_why() {
     for (args, message) in [
         (
             json!({"view": "list"}),
-            "there is no view list: use inbox, board or rail",
+            "there is no view list: use inbox, board, rail or cleanup",
         ),
         (
             json!({"place": "left"}),
