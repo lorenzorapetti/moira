@@ -56,6 +56,7 @@ $ moira list --json
           ],
           "category": "Open",
           "is_in_current_cycle": null,
+          "is_waiting": false,
           "key": "MOIRA-9",
           "kind": "open",
           "labels": [
@@ -73,6 +74,7 @@ $ moira list --json
           ],
           "category": "Review",
           "is_in_current_cycle": null,
+          "is_waiting": false,
           "key": "MOIRA-6",
           "kind": "started",
           "labels": [],

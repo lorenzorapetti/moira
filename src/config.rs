@@ -139,6 +139,9 @@ pub struct Account {
     /// The Tracker's own names of the states whose Issues are never listed.
     #[serde(default)]
     hidden_states: Vec<Text>,
+    /// Its own names of the states in which an Issue waits for others.
+    #[serde(default)]
+    waiting_states: Vec<Text>,
     #[serde(default)]
     state_map: StateMap,
     #[serde(skip)]
@@ -561,6 +564,13 @@ impl Config {
     pub fn is_hidden(&self, project: &str, state: &str) -> bool {
         let account = self.account(project);
         account.is_some_and(|account| account.hidden_states.iter().any(|name| name.is(state)))
+    }
+
+    /// Whether Issues in this state of the Tracker of the Project at this path wait for
+    /// others, such as for QA.
+    pub fn is_waiting(&self, project: &str, state: &str) -> bool {
+        let account = self.account(project);
+        account.is_some_and(|account| account.waiting_states.iter().any(|name| name.is(state)))
     }
 
     fn category_named(&self, name: &str) -> Option<&StateCategory> {

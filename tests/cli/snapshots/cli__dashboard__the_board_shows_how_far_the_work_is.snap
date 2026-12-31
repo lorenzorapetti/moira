@@ -3,11 +3,11 @@ source: tests/cli/dashboard.rs
 expression: screen.text()
 ---
  / filter                                                                                                                                                                                      just now
- ● To start  2                           ● Building  1                           ● In review  1                          ● To merge  0                           ● Finished  1
+ ● To start  1                           ● Building  2                           ● In review  1                          ● To merge  0                           ● Finished  1
 ▌  Write the guide                         unpushed                                Fix the login                                                                   Rotate the keys
 ▌  MOIRA-9                                 moira                                   moira                          ◌                                               moira                         
-   Domain model
-   MOIRA-6
+                                           Domain model
+                                           MOIRA-6
 
 
 

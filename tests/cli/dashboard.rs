@@ -629,7 +629,7 @@ fn enter_on_an_issue_asks_for_its_branch_and_selects_the_new_worktree() {
     block.key("enter");
     block.until_it_has("no Rex app is connected");
     let screen = block.until_it_has("branch    guide");
-    assert_eq!(screen.groups(), ["In progress", "Ready to start"]);
+    assert_eq!(screen.groups(), ["In progress"]);
     // It stays until the next key.
     assert!(block.wait(60.0).has("no Rex app is connected"));
     assert!(!block.key("j").has("no Rex app is connected"));
@@ -749,13 +749,14 @@ fn the_keys_move_the_selection() {
     for (key, title) in [
         ("G", "Rotate the keys"),
         ("j", "Rotate the keys"),
-        ("k", "Domain model"),
-        ("up", "Write the guide"),
-        ("[", "Fix the login"),
-        ("]", "Write the guide"),
+        ("k", "Write the guide"),
+        ("up", "Fix the login"),
+        ("[", "unpushed"),
+        ("]", "Fix the login"),
         ("g", "unpushed"),
         ("k", "unpushed"),
-        ("down", "Fix the login"),
+        ("down", "Domain model"),
+        ("j", "Fix the login"),
         // There are no columns here.
         ("l", "Fix the login"),
     ] {
@@ -947,6 +948,32 @@ fn shift_c_leaves_out_other_cycles() {
     assert!(block.key("C").has("MOIRA-21"));
 }
 
+#[test]
+fn an_issue_without_a_worktree_goes_by_its_state() {
+    let orbit = Orbit::start();
+    let sandbox = sandbox(&orbit);
+    refresh(&sandbox);
+    let mut block = Block::inbox(&sandbox);
+    block.size(120, 24);
+    block.select("Domain model");
+    let screen = block.screen();
+    assert_eq!(screen.groups(), ["In progress", "Ready to start"]);
+    assert!(screen.has("→ started, but it has no Worktree here"));
+
+    sandbox.configure_start("waiting_states = [\"in progress\"]", "");
+    let mut block = Block::inbox(&sandbox);
+    block.size(120, 24);
+    block.select("Domain model");
+    let screen = block.screen();
+    assert_eq!(screen.groups(), ["Waiting for others", "Ready to start"]);
+    assert!(screen.has("→ the Issue waits: In Progress"));
+    let mut block = Block::open(&sandbox, &json!({"view": "board"}), &no_sessions());
+    assert_eq!(
+        columns(&block.size(200, 24)),
+        "● To start 1 ● Building 0 ● In review 1 ● To merge 0 ● Finished 0"
+    );
+}
+
 /// The titles in the top line of the Board.
 fn columns(screen: &Screen) -> String {
     let line = &screen.lines()[1];
@@ -961,7 +988,7 @@ fn the_board_shows_how_far_the_work_is() {
     let screen = block.size(200, 24);
     assert_eq!(
         columns(&screen),
-        "● To start 2 ● Building 1 ● In review 1 ● To merge 0 ● Finished 1"
+        "● To start 1 ● Building 2 ● In review 1 ● To merge 0 ● Finished 1"
     );
     insta::assert_snapshot!(screen.text());
 
@@ -969,7 +996,7 @@ fn the_board_shows_how_far_the_work_is() {
     let screen = block.size(90, 24);
     assert_eq!(
         columns(&screen),
-        "● To start 2 ● Building 1 ● In review 1 ›"
+        "● To start 1 ● Building 2 ● In review 1 ›"
     );
     assert_eq!(selected(&screen), "Write the guide");
 }
@@ -986,10 +1013,10 @@ fn the_keys_go_through_the_columns_of_the_board() {
         (title, columns(&screen))
     };
     let at = |title: &str, column: &str| (title.to_owned(), column.to_owned());
-    assert_eq!(after("j"), at("Domain model", "● To start 2 ›"));
+    assert_eq!(after("l"), at("unpushed", "‹ Building 2 ›"));
+    assert_eq!(after("j"), at("Domain model", "‹ Building 2 ›"));
     // It stays in the column.
-    assert_eq!(after("j"), at("Domain model", "● To start 2 ›"));
-    assert_eq!(after("l"), at("unpushed", "‹ Building 1 ›"));
+    assert_eq!(after("j"), at("Domain model", "‹ Building 2 ›"));
     assert_eq!(after("l"), at("Fix the login", "‹ In review 1 ›"));
     // Nothing is in To merge.
     assert_eq!(after("l"), at("Rotate the keys", "‹ Finished 1"));
@@ -1069,7 +1096,7 @@ fn tab_goes_through_the_views() {
     block.size(160, 24);
     block.select("Fix the login");
     let screen = block.key("tab");
-    assert!(columns(&screen).starts_with("● To start 2"));
+    assert!(columns(&screen).starts_with("● To start 1"));
     // The selection stays.
     assert!(screen.has("▌  Fix the login"));
     assert!(block.key("tab").has("3 more Worktrees"));

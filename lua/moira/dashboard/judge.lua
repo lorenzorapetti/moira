@@ -28,8 +28,11 @@ end
 local function find_group(item, end_reason)
   local pr, agent = item.pr, item.agent
   if item.kind == "issue" then
+    if item.issue.is_waiting then
+      return "others", "the Issue waits: " .. item.issue.state, look.dim
+    end
     if item.issue.kind == "started" then
-      return "ready", "started, but it has no Worktree here", look.yellow
+      return "progress", "started, but it has no Worktree here", look.yellow
     end
     return "ready", "nobody started it yet", look.blue
   end
@@ -73,7 +76,10 @@ end
 
 local function find_stage(item, end_reason)
   local pr = item.pr
-  if item.kind == "issue" then return "issue" end
+  if item.kind == "issue" then
+    if item.issue.is_waiting then return "review" end
+    return item.issue.kind == "started" and "build" or "issue"
+  end
   if end_reason then return "finished" end
   if pr == nil or pr.draft then return "build" end
   return pr.reviews == "approved" and "merge" or "review"

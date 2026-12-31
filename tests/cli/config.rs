@@ -34,6 +34,7 @@ token_file = "/run/secrets/orbit_token"
 start_state = "In Progress"
 start_on_open = true
 hidden_states = ["Icebox"]
+waiting_states = ["Ready for QA"]
 
 [forge."github.com"]
 token_command = "gh auth token"

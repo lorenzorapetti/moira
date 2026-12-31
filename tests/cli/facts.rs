@@ -136,6 +136,21 @@ fn the_current_cycle_of_linear_is_the_one_of_the_team() {
 }
 
 #[test]
+fn an_issue_in_a_waiting_state_waits() {
+    let linear = Linear::start();
+    let sandbox = linear::sandbox(&linear);
+    refreshed(&sandbox);
+    let waiting = || {
+        let row = row(&sandbox);
+        [0, 1].map(|at| row["issues"][at]["is_waiting"].clone())
+    };
+    assert_eq!(waiting(), [false, false]);
+    sandbox.configure_start("waiting_states = [\"in progress\"]", "");
+    // Without another refresh.
+    assert_eq!(waiting(), [false, true]);
+}
+
+#[test]
 fn a_done_issue_is_a_mismatch_until_the_commits_are_merged() {
     let orbit = Orbit::start();
     orbit.has_issue_3();

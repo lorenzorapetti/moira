@@ -187,12 +187,12 @@ In a layout of your own, the block is `rex.layout.block{ flavor = "dev.moira.das
 | --- | --- |
 | Needs you | An Agent waits for you, failed or is done. Or the PR has conflicts, failed checks or a review that asks for changes, or is approved and nothing runs any more: merge it, or run cancelled checks again |
 | An agent is on it | An Agent works, and nothing needs you |
-| In progress | There is no PR yet, or it is a draft |
-| Waiting for others | The checks run, or the PR waits for a review |
-| Ready to start | Your Issues without a Worktree |
+| In progress | There is no PR yet, or it is a draft. Or your Issue is started, but has no Worktree |
+| Waiting for others | The checks run, or the PR waits for a review. Or your Issue has no Worktree and is in one of the [waiting states](#waiting-states) |
+| Ready to start | Your Issues that nobody started, without a Worktree |
 | Finished | The PR is merged or closed. Or moira knows of none, and the Issue is done or cancelled |
 
-The columns of the Board are To start, Building, In review, To merge and Finished. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the one you are in.
+The columns of the Board are To start, Building, In review, To merge and Finished. An Issue without a Worktree is in To start, in Building once it is started, or in In review if it is in a waiting state. In each, what needs you comes first. If they don't all fit, it shows as many as it can, with the one you are in.
 
 An Issue of several Projects with the same `scope` is there once. If one of them has a Worktree for it, only that Worktree is there. Issues that are done or cancelled are left out.
 
@@ -412,6 +412,18 @@ hidden_states = ["Icebox"]
 ```
 
 Their Issues are left out of the dashboard, of `moira list` and of the picker in Rex. A Worktree is always shown, with its Issue, and `moira open ENG-12` still works for a hidden one.
+
+### Waiting states
+
+Trackers often have started states in which others have to act, such as for QA. Name those in the `[tracker]` table, as the Tracker calls them. Case doesn't matter:
+
+```toml
+[tracker.work]
+kind = "linear"
+waiting_states = ["Ready for QA", "In Testing", "Ready for Production"]
+```
+
+The Inbox then has their Issues under Waiting for others, and the Board under In review. A Worktree still goes by its Agent and its PR. A state that is also in `hidden_states` is hidden.
 
 ### Commands
 

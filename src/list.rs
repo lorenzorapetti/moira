@@ -157,6 +157,8 @@ pub struct Issue {
 #[derive(Serialize)]
 pub struct ListedIssue {
     pub key: String,
+    /// Its state is one in which it waits for others, as the config says.
+    pub is_waiting: bool,
     #[serde(flatten)]
     pub details: Details,
 }
@@ -521,6 +523,7 @@ fn row(
             .filter(|issue| !config.is_hidden(path, &issue.state))
             .map(|issue| ListedIssue {
                 key: issue.key.clone(),
+                is_waiting: config.is_waiting(path, &issue.state),
                 details: Details::of(config, path, issue),
             })
             .collect()
