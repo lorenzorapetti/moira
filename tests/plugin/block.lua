@@ -9,7 +9,8 @@
 -- and each other one an event, which it answers with how the block looks then:
 --
 --   {size = {width, height}}, {key = ..., text = ...}, {mouse = {...}}, {paste = ...},
---   {replies = ...}, or {wait = seconds}, which pass at once
+--   {replies = ...}, {action = ...}, a method the user runs from Rex's palette, or
+--   {wait = seconds}, which pass at once
 --
 -- An answer has `rows`, each a list of {text, style}, or `closed`. `rex.exec` runs the real
 -- program. What the scenario didn't prepare is an error in the test.
@@ -20,7 +21,7 @@ local broken, json = common.broken, common.json
 package.path = folder .. "/?.lua;" .. folder .. "/?/init.lua"
 
 local scenario = assert(json.decode(io.read("*l")))
-local clock, timers, closed, definition = 0, {}, false, nil
+local clock, timers, closed, definition, block = 0, {}, false, nil, nil
 
 -- A letter with its marks, or an icon: here each takes one cell.
 local function letters(text)
@@ -136,6 +137,23 @@ function Frame:apply(style)
   end
 end
 
+-- As Rex draws them: what applies now, the highest priority first, as far as it fits.
+function Frame:hints()
+  local hints = {}
+  for _, method in pairs(definition.methods) do
+    if method.hint and method.when(block) then hints[#hints + 1] = method end
+  end
+  table.sort(hints, function(a, b) return a.hint_priority > b.hint_priority end)
+  local line = ""
+  for i, method in ipairs(hints) do
+    local key = type(method.keys) == "table" and method.keys[1] or method.keys
+    local longer = line .. (i > 1 and " · " or "") .. key .. " " .. method.hint
+    if text.width(longer) > self.width then break end
+    line = longer
+  end
+  self:print(1, 1, {}, line)
+end
+
 function Frame:field(field) self:print(1, 1, {}, field.text) end
 
 local Field = {}
@@ -186,7 +204,7 @@ rex = {
 
 require("moira.dashboard")
 
-local block = {
+block = {
   id = "block:dashboard",
   options = scenario.options,
   state = scenario.state or {},
@@ -249,13 +267,28 @@ local function draw()
   return rows
 end
 
+-- As Rex does: the block type's own function goes first, and can keep the key.
+local function press(event)
+  if event.key == " " then event.key = "space" end
+  if definition.key(block, event) then return end
+  for _, method in pairs(definition.methods) do
+    local keys = type(method.keys) == "table" and method.keys or { method.keys }
+    for _, key in ipairs(keys) do
+      if key == event.key and method.when(block) then return method.run(block, {}) end
+    end
+  end
+end
+
 definition.create(block)
 for line in io.lines() do
   local event = assert(json.decode(line))
   if event.size then
     width, height = event.size[1], event.size[2]
   elseif event.key then
-    definition.key(block, event)
+    press(event)
+  elseif event.action then
+    local method = definition.methods[event.action]
+    if method.when(block) then method.run(block, {}) end
   elseif event.mouse then
     definition.on.mouse(block, event.mouse)
   elseif event.paste then

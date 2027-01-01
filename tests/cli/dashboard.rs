@@ -191,6 +191,11 @@ impl Block {
         self.send(&json!({"key": key, "text": is_text.then_some(key)}))
     }
 
+    /// Runs one of the block's actions from Rex's palette.
+    pub fn action(&mut self, name: &str) -> Screen {
+        self.send(&json!({"action": name}))
+    }
+
     fn keys(&mut self, keys: &str) -> Screen {
         for key in keys.chars() {
             self.key(&key.to_string());
@@ -606,7 +611,7 @@ fn enter_goes_to_the_tab_of_a_worktree() {
     block.key("?");
     block.until_it_has("Opened login");
     // The keys are back after a moment.
-    assert!(block.wait(7.0).has("⏎ open"));
+    assert!(block.wait(7.0).has("enter open"));
 }
 
 #[test]
@@ -1125,7 +1130,7 @@ fn the_question_mark_explains_every_glyph() {
     // Another key only closes it too.
     block.key("?");
     let screen = block.key("tab");
-    assert!(!screen.has("Pull request") && screen.has("⇥ board"));
+    assert!(!screen.has("Pull request") && screen.has("tab view"));
     // It fits in the Rail too.
     block.size(40, 40);
     let screen = block.key("?");

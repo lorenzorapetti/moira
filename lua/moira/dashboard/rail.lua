@@ -5,10 +5,6 @@ local look = require("moira.dashboard.look")
 
 local M = {
   name = "rail",
-  hints = {
-    { "⏎", "go" }, { "?", "help" }, { "⇥", "cleanup" }, { "/", "filter" }, { "j/k", "move" },
-    { "o", "PR" }, { "O", "issue" }, { "c", "clean up" }, { "r", "reload" }, { "q", "close" },
-  },
 }
 
 -- One for each Project, in their order.

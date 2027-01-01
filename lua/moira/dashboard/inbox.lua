@@ -5,11 +5,6 @@ local look = require("moira.dashboard.look")
 
 local M = {
   name = "inbox",
-  hints = {
-    { "⏎", "open" }, { "?", "help" }, { "⇥", "board" }, { "s", "start" }, { "j/k", "move" },
-    { "[ ]", "group" }, { "/", "filter" }, { "c", "clean up" }, { "o", "PR" }, { "O", "issue" },
-    { "a", "account" }, { "C", "cycle" }, { "r", "reload" }, { "q", "close" },
-  },
 }
 
 -- From this width on, there is room for the details.

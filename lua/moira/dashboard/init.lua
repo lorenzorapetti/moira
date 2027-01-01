@@ -357,58 +357,101 @@ local function clean_up(self)
   end)
 end
 
--- What the keys do once there is something to show.
-local KEYS = {
-  j = move(1), down = move(1), k = move(-1), up = move(-1),
-  g = move(-math.huge), home = move(-math.huge), G = move(math.huge), ["end"] = move(math.huge),
-  ["]"] = jump(1), ["["] = jump(-1),
-  l = go_sideways(1), right = go_sideways(1), h = go_sideways(-1), left = go_sideways(-1),
-  enter = open,
-  s = start,
-  o = browse("pr", "PR"),
-  O = browse("issue", "Issue"),
-  a = next_account,
-  C = function(self) self.state.current_cycle = not shows_current_cycle(self) end,
-  ["/"] = function(self) filter(self, self.state.query) end,
-  esc = clear,
-  space = mark, [" "] = mark,
-  x = mark_finished,
-  c = clean_up,
-}
--- And what they always do.
-local ANY_TIME = {
-  tab = next_view(1), ["shift+tab"] = next_view(-1), backtab = next_view(-1),
-  r = refresh,
-  ["?"] = function(self) self.explains = true end,
-  q = function(self) self:close() end,
-}
-
-local function press(self, key)
-  local does = ANY_TIME[key] or self.model and KEYS[key]
-  if does then does(self) end
+-- What a key or Rex's palette does here. Nothing shows behind the cleanup screen, which has
+-- keys of its own, and most need something to show.
+local function method(title, keys, run, more)
+  local made = { title = title, keys = keys }
+  for name, value in pairs(more) do made[name] = value end
+  function made.when(self)
+    if self.cleanup or not more.any_time and self.model == nil then return false end
+    return not more.needs_columns or find_view(self).has_columns == true
+  end
+  function made.run(self)
+    -- The palette doesn't go through `on_key`.
+    self.clicked, self.explains = nil, false
+    if self.message and self.message.how == "problem" then say(self, nil) end
+    run(self)
+  end
+  made.any_time, made.needs_columns = nil, nil
+  return made
 end
 
+-- One that moves the selection, which is of no use in the palette.
+local function movement(title, keys, run, more)
+  local all = { palette = false, repeats = true }
+  for name, value in pairs(more or {}) do all[name] = value end
+  return method(title, keys, run, all)
+end
+
+-- The actions `dev.moira.<name>`, whose keys the user can change with `rex.bind`. Their names
+-- are a public API. The hints show at the bottom, as many as fit, the highest priority first.
+local METHODS = {
+  open = method("Open", "enter", open, { hint = "open", hint_priority = 150 }),
+  help = method("Explain Glyphs and Keys", "?", function(self) self.explains = true end,
+    { hint = "help", hint_priority = 140, any_time = true }),
+  next_view = method("Next View", "tab", next_view(1),
+    { hint = "view", hint_priority = 130, any_time = true }),
+  previous_view = method("Previous View", "shift+tab", next_view(-1), { any_time = true }),
+  start = method("Start Issue", "s", start, { hint = "start", hint_priority = 120 }),
+  select = method("Select for Cleanup", "space", mark, { hint = "select", hint_priority = 110 }),
+  clean_up = method("Clean Up", "c", clean_up, { hint = "clean up", hint_priority = 100 }),
+  select_finished = method("Select Finished", "x", mark_finished,
+    { hint = "select finished", hint_priority = 95 }),
+  filter = method("Filter", "/", function(self) filter(self, self.state.query) end,
+    { hint = "filter", hint_priority = 90 }),
+  open_pr = method("Open PR in Browser", "o", browse("pr", "PR"),
+    { hint = "PR", hint_priority = 80 }),
+  open_issue = method("Open Issue in Browser", "O", browse("issue", "Issue"),
+    { hint = "issue", hint_priority = 70 }),
+  next_account = method("Next Account", "a", next_account,
+    { hint = "account", hint_priority = 50 }),
+  current_cycle = method("Only Current Cycle", "C",
+    function(self) self.state.current_cycle = not shows_current_cycle(self) end, {
+      hint = "cycle", hint_priority = 40,
+      checked = function(self) return self.model ~= nil and shows_current_cycle(self) == true end,
+    }),
+  refresh = method("Fetch Again", "r", refresh,
+    { hint = "reload", hint_priority = 30, any_time = true }),
+  close = method("Close Dashboard", "q", function(self) self:close() end,
+    { hint = "close", hint_priority = 20, any_time = true }),
+  -- Not `clear`, which Rex gives every block and doesn't let one replace.
+  take_back = method("Clear Filter or Selection", "esc", clear, { palette = false }),
+  down = movement("Move Down", { "j", "down" }, move(1)),
+  up = movement("Move Up", { "k", "up" }, move(-1)),
+  first = movement("Move to Start", { "g", "home" }, move(-math.huge), { repeats = false }),
+  last = movement("Move to End", { "G", "end" }, move(math.huge), { repeats = false }),
+  next_group = movement("Next Group", "]", jump(1)),
+  previous_group = movement("Previous Group", "[", jump(-1)),
+  next_column = movement("Next Column", { "l", "right" }, go_sideways(1),
+    { hint = "column", hint_priority = 115, needs_columns = true }),
+  previous_column = movement("Previous Column", { "h", "left" }, go_sideways(-1),
+    { needs_columns = true }),
+}
+
+-- Rex calls this for each key before the methods, which don't get it if this returns true.
 local function on_key(self, event)
   self.clicked = nil
   if self.message and self.message.how == "problem" then say(self, nil) end
-  if self.cleanup then return cleanup.press(self, event.key) end
+  if self.cleanup then
+    cleanup.press(self, event.key)
+    return true
+  end
   -- What the other keys do wouldn't show behind it.
   if self.explains then
     self.explains = false
-    return
+    return true
   end
-  if self.field then
-    if event.key == "esc" then return clear_filter(self) end
-    if event.key == "enter" then
-      self.field = nil
-    elseif event.key == "up" or event.key == "down" then
-      press(self, event.key)
-    elseif self.field:key(event) then
-      self.state.query = self.field.text
-    end
-    return
+  if self.field == nil then return false end
+  -- These move the selection meanwhile.
+  if event.key == "up" or event.key == "down" then return false end
+  if event.key == "esc" then
+    clear_filter(self)
+  elseif event.key == "enter" then
+    self.field = nil
+  elseif self.field:key(event) then
+    self.state.query = self.field.text
   end
-  press(self, event.key)
+  return true
 end
 
 local function on_mouse(self, event)
@@ -490,6 +533,7 @@ rex.block_type{
     self:every(AGENTS, look_at_agents)
     self:every(LIST, function(block) load(block) end)
   end,
+  methods = METHODS,
   key = on_key,
   on = {
     mouse = on_mouse,
@@ -503,8 +547,7 @@ rex.block_type{
   draw = function(self, frame)
     self.hits, self.shown_path = {}, nil
     local view = find_view(self)
-    local hints = self.cleanup and cleanup.hints(self) or view.hints
-    local bottom = bars.describe_bottom(self, hints, frame.width)
+    local bottom = bars.describe_bottom(self, self.cleanup and cleanup.hints(self), frame.width)
     local top, rest = frame:cut_top(1)
     local body, last = rest:cut_bottom(math.min(#bottom, math.max(0, rest.height - 1)))
     local account = self.model and find_account(self)
@@ -512,6 +555,12 @@ rex.block_type{
     draw_body(self, view, body, 2)
     for y, line in ipairs(bottom) do
       if y <= last.height then look.pieces(last, 2, y, last.width, line) end
+    end
+    -- Rex knows the keys as the user changed them.
+    if self.message == nil and not self.cleanup and last.height == #bottom then
+      local _, line = last:cut_bottom(1)
+      local _, indented = line:cut_left(1)
+      indented:hints()
     end
   end,
 }

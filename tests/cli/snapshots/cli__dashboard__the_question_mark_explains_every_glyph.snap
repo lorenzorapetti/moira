@@ -25,4 +25,4 @@ expression: screen.text()
  Cleanup
   ✓   selected
 
- ⏎ open  ? help  ⇥ board  s start  j/k move  [ ] group  / filter  c clean up  o PR
+ enter open · ? help · tab view · s start · space select · c clean up · x select finished

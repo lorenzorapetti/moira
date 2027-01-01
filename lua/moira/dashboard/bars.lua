@@ -57,7 +57,8 @@ function M.draw_top(self, frame, account, is_this_cycle)
   })
 end
 
--- The problems, and then the message or the keys.
+-- The problems, and then the message or the keys. Without `hints`, the last line is left empty
+-- for those of Rex.
 function M.describe_bottom(self, hints, width)
   local lines = {}
   local function add(style, text)
@@ -76,7 +77,7 @@ function M.describe_bottom(self, hints, width)
   end
   if message == nil then
     local keys, used = {}, 0
-    for _, hint in ipairs(hints) do
+    for _, hint in ipairs(hints or {}) do
       used = used + rex.text.width(hint[1] .. hint[2]) + 3
       if used > width then break end
       keys[#keys + 1] = { look.bold, hint[1] }

@@ -7,7 +7,7 @@ It is still being built. Today it shows Projects, their Worktrees with their PRs
 ## Requirements
 
 - `git` and `wt` (worktrunk) 0.84.0 to 0.85.1. The [Nix package](#with-nix-and-home-manager) brings its own, and prefers yours.
-- A local Rex. Sessions on another machine aren't supported.
+- A local Rex, with a server of 1.1.0-preview.5 or later. Its blocks in Lua are still experimental, so a later preview can break the dashboard. Sessions on another machine aren't supported.
 - `moira`, `git`, `wt` and `rex` on the PATH of the Rex server
 - Optional: [gh](https://cli.github.com), as a source of the token for GitHub
 - Optional: [zoxide](https://github.com/ajeetdsouza/zoxide), also on that PATH, to pick folders that aren't Projects yet
@@ -256,6 +256,15 @@ The Agent of a Worktree is the most urgent one in its Tabs. moira knows of every
 | `q` | Close the dashboard |
 
 A click moves to a row, and a second one opens it.
+
+You can change these keys in Rex's `init.lua`. `rex actions` lists the actions, which all start with `dev.moira.`, and their keys:
+
+```lua
+rex.bind("ctrl+r", "dev.moira.refresh")
+rex.unbind("r", "dev.moira.refresh")
+```
+
+The line at the bottom shows your keys, but `?` and this table only the default ones. While the dashboard has the focus, Rex's palette has most of its actions too. The keys of the filter and of the [cleanup screen](#cleaning-up-in-the-dashboard) can't be changed.
 
 **Starting work on an Issue:** `⏎` suggests a branch in Rex's palette, which you can change: one that is still linked to the Issue, else the name Linear has for it, or one made from its title. Then moira makes the Worktree, links and [Starts](#start) the Issue as `moira open` does, and opens the Tab. If several Projects share the Issue, it first asks which one. If one of them got a Worktree for the Issue in the meantime, it opens that one. It refuses a branch that already has a Worktree: [link](#issue-links) that to the Issue instead.
 

@@ -49,6 +49,9 @@ fn it_asks_once_and_the_report_stays() {
     // Other keys do nothing.
     block.key("enter");
     assert!(block.key("x").has("Remove 1 Worktree?"));
+    // And neither do the actions of the dashboard, from the palette.
+    assert!(block.action("close").has("Remove 1 Worktree?"));
+    assert!(!block.action("help").has("Pull request"));
     assert!(!block.key("esc").has("Remove 1 Worktree?"));
     assert!(exists(&sandbox, "login"));
 

@@ -8,12 +8,6 @@ local look = require("moira.dashboard.look")
 
 local M = {
   name = "cleanup",
-  hints = {
-    { "␣", "select" }, { "c", "clean up" }, { "?", "help" }, { "⇥", "inbox" },
-    { "x", "select finished" }, { "j/k", "move" }, { "[ ]", "group" }, { "⏎", "open" },
-    { "/", "filter" }, { "o", "PR" }, { "O", "issue" }, { "a", "account" }, { "r", "reload" },
-    { "q", "close" },
-  },
 }
 
 local GROUPS = {
